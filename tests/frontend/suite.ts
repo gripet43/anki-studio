@@ -23,6 +23,7 @@ import './specs/occlusionPreview.spec';
 import './specs/imageOcclusionPolicy.spec';
 import './specs/editorTable.spec';
 import './specs/domTarget.spec';
+import './specs/windowDrag.spec';
 import './specs/cardDebugInfo.spec';
 import './specs/learningTips.spec';
 import './specs/clozeMode.spec';

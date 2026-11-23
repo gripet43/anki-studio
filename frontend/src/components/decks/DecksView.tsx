@@ -4,6 +4,7 @@ import { usePresence } from '../../hooks/usePresence';
 import { translate } from '../../i18n/translations';
 import { appActions, useAppStore } from '../../stores/useAppStore';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
+import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import { EmptyStateIllustration } from '../common/ThemeIllustrations';
 import { StudioSelect } from '../common/StudioSelect';
 import { Tooltip } from '../common/Tooltip';
@@ -111,7 +112,11 @@ export const DecksView: React.FC = () => {
   return (
     <div className="flex-1 h-screen overflow-y-auto px-8 py-6 space-y-6 select-none">
       {/* Header */}
-      <header className="flex items-center justify-between">
+      <header
+        onMouseDown={startWindowDrag}
+        onDoubleClick={handleWindowDoubleClick}
+        className="flex items-center justify-between select-none cursor-default"
+      >
         <div>
           <h1 className="text-[22px] font-bold tracking-tight">
             {t('navDecks')}
@@ -140,6 +145,7 @@ export const DecksView: React.FC = () => {
         <div className="flex items-center gap-2.5">
           <button
             type="button"
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={() => appActions.openSettings('maintenance')}
             className="btn-secondary !h-10 !px-3.5 flex items-center gap-1.5"
           >
@@ -153,6 +159,7 @@ export const DecksView: React.FC = () => {
 
           <button
             type="button"
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={() => appActions.openCustomStudyModal('mistakes')}
             className="btn-secondary !h-10 !px-4 flex items-center gap-1.5"
           >
@@ -165,6 +172,7 @@ export const DecksView: React.FC = () => {
 
           <button
             type="button"
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={() => setShowCreateModal((prev) => !prev)}
             className="btn-primary !h-10 !px-4"
           >

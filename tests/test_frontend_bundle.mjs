@@ -2008,4 +2008,20 @@ assert(
   'Linux compatibility guards (Wayland/X11 drag fallback skip, CJK & Color Emoji font fallbacks) must exist in source and compiled web/'
 );
 
+const reviewerHeaderDragMatches = reviewerSrc.match(
+  /<header[\s\S]{0,160}onMouseDown=\{startWindowDrag\}[\s\S]{0,160}onDoubleClick=\{handleWindowDoubleClick\}[\s\S]{0,200}reviewer-header/g
+);
+assert(
+  windowDragSrc.includes('[popover]') &&
+    windowDragSrc.includes('[role="dialog"]') &&
+    Array.isArray(reviewerHeaderDragMatches) &&
+    reviewerHeaderDragMatches.length >= 2 &&
+    reviewerSrc.includes('isSideStageTopDragTarget') &&
+    decksViewSrc.includes('onMouseDown={startWindowDrag}') &&
+    decksViewSrc.includes('onDoubleClick={handleWindowDoubleClick}') &&
+    statsViewSrc.includes('onMouseDown={startWindowDrag}') &&
+    statsViewSrc.includes('onDoubleClick={handleWindowDoubleClick}'),
+  'ReviewerView (active + session-complete headers + side-stage top strip), DecksView, and StatsView headers must bind window drag + double-click maximize with popover protection'
+);
+
 console.log('[Part 1 Guardrails + 9 UX Enhancements Audit Suite] ALL CHECKS PASSED!');

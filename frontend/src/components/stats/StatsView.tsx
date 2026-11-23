@@ -2,6 +2,7 @@ import React, { useId, useMemo, useState } from 'react';
 import { translate } from '../../i18n/translations';
 import { useAppStore } from '../../stores/useAppStore';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
+import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import { HoverCard } from '../common/HoverCard';
 import {
   ChartTooltipContent,
@@ -474,7 +475,11 @@ export const StatsView: React.FC = () => {
     <div className="flex-1 h-full overflow-y-auto select-none">
       <div className="max-w-[1440px] mx-auto px-6 sm:px-8 py-6 pb-20 space-y-5">
         {/* Minimal Single-Row Header — Zero marketing copy */}
-        <header className="flex flex-wrap items-center justify-between gap-3">
+        <header
+          onMouseDown={startWindowDrag}
+          onDoubleClick={handleWindowDoubleClick}
+          className="flex flex-wrap items-center justify-between gap-3 select-none cursor-default"
+        >
           <div className="flex items-center gap-3 min-w-0">
             <h1 className="text-[20px] font-bold tracking-tight text-[var(--text-primary)]">
               {t('statsPageTitle')}

@@ -2,6 +2,13 @@ import React from 'react';
 import { appActions, getAppState } from '../stores/useAppStore';
 import { getClosestFromTarget } from './domTarget';
 
+export const WINDOW_NON_DRAG_SELECTOR =
+  'button, input, textarea, select, a, label, [data-no-drag], [popover], [role="dialog"], [role="listbox"], [role="menu"]';
+
+export function isNonDragTarget(target: EventTarget | null): boolean {
+  return Boolean(getClosestFromTarget(target, WINDOW_NON_DRAG_SELECTOR));
+}
+
 /**
  * Handles window dragging from custom web titlebars / drag regions across desktop platforms.
  * Prefers Qt 6 native `QWindow.startSystemMove()` (required on Wayland, smooth on macOS/Win/X11)
@@ -12,8 +19,8 @@ export function startWindowDrag(e: React.MouseEvent) {
   // Only respond to primary left-click
   if (e.button !== 0) return;
 
-  // Do not initiate drag if user interacted with a button, link, input, or explicit no-drag area
-  if (getClosestFromTarget(e.target, 'button, input, textarea, select, a, [data-no-drag]')) {
+  // Do not initiate drag if user interacted with a button, link, input, popover, or explicit no-drag area
+  if (isNonDragTarget(e.target)) {
     return;
   }
 
@@ -97,7 +104,7 @@ export function startWindowDrag(e: React.MouseEvent) {
  * Double-click on window titlebar / drag area to maximize or restore (standard macOS behavior)
  */
 export function handleWindowDoubleClick(e: React.MouseEvent) {
-  if (getClosestFromTarget(e.target, 'button, input, textarea, select, a, [data-no-drag]')) {
+  if (isNonDragTarget(e.target)) {
     return;
   }
   appActions.toggleMaximize();

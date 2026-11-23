@@ -64,7 +64,11 @@ import {
 } from '../common/ThemeIllustrations';
 import { Tooltip } from '../common/Tooltip';
 import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, CloseIcon } from '../common/Icons';
-import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
+import {
+  handleWindowDoubleClick,
+  isNonDragTarget,
+  startWindowDrag,
+} from '../../utils/windowDrag';
 import { LightboxTarget, ReviewerImageLightbox } from './ReviewerImageLightbox';
 import { SandboxCardFrame } from './SandboxCardFrame';
 
@@ -1809,15 +1813,18 @@ export const ReviewerView: React.FC = () => {
     return (
       <div className={`fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ui-view-enter ${screenBg}`}>
         <header
+          onMouseDown={startWindowDrag}
+          onDoubleClick={handleWindowDoubleClick}
           className={`reviewer-header relative ${
             isMac ? 'ps-[82px] pe-7' : 'px-7'
-          } flex items-center justify-between gap-4 border-b ${
+          } flex items-center justify-between gap-4 border-b select-none cursor-default ${
             isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
           }`}
         >
           <div className="flex items-center gap-3.5 min-w-0">
             <button
               type="button"
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={() => appActions.exitReview()}
               aria-label={t('backBtn')}
               className={`reviewer-toolbar-btn w-8 h-8 rounded-xl border flex items-center justify-center cursor-pointer ${headerBtnSurface}`}
@@ -1836,6 +1843,7 @@ export const ReviewerView: React.FC = () => {
 
           <button
             type="button"
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={() => appActions.undoLastReview()}
             className={`reviewer-toolbar-btn h-8 px-3 rounded-lg border text-[12px] cursor-pointer shrink-0 ${headerBtnSurface}`}
           >
@@ -2165,11 +2173,11 @@ export const ReviewerView: React.FC = () => {
   const leftSwipeVisual = resolveSwipeVisual(reviewSwipeLeftAction);
   const rightSwipeVisual = resolveSwipeVisual(reviewSwipeRightAction);
 
-  const renderBackButton = (stopDrag = false) => (
+  const renderBackButton = (compact = false) => (
     <Tooltip variant="compact" content={t('backBtn')} side="bottom">
       <button
         type="button"
-        onMouseDown={stopDrag ? (e) => e.stopPropagation() : undefined}
+        onMouseDown={(e) => e.stopPropagation()}
         onClick={() => {
           if (inlineEditing) {
             setFieldsDraft({ ...originalFieldsDraft });
@@ -2180,7 +2188,7 @@ export const ReviewerView: React.FC = () => {
         }}
         aria-label={t('backBtn')}
         className={`reviewer-toolbar-btn ${
-          stopDrag ? 'w-7 h-7 rounded-lg' : 'w-8 h-8 rounded-xl'
+          compact ? 'w-7 h-7 rounded-lg' : 'w-8 h-8 rounded-xl'
         } border flex items-center justify-center cursor-pointer transition-colors shrink-0 ${headerBtnSurface}`}
       >
         <ChevronLeftIcon className="w-4 h-4 rtl:rotate-180" strokeWidth={2.1} />
@@ -2353,6 +2361,8 @@ export const ReviewerView: React.FC = () => {
                 id={audioPopoverId}
                 ref={audioPopoverRef}
                 popover="auto"
+                onMouseDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
                 onToggle={(e) => {
                   const el = e.currentTarget;
                   const open =
@@ -2535,6 +2545,8 @@ export const ReviewerView: React.FC = () => {
                 id={flagPopoverId}
                 ref={flagPopoverRef}
                 popover="auto"
+                onMouseDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
                 onToggle={(e) => {
                   const el = e.currentTarget;
                   const open =
@@ -2609,6 +2621,8 @@ export const ReviewerView: React.FC = () => {
                 id={displayPopoverId}
                 ref={displayPopoverRef}
                 popover="auto"
+                onMouseDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
                 onToggle={(e) => {
                   const el = e.currentTarget;
                   const open =
@@ -2888,9 +2902,11 @@ export const ReviewerView: React.FC = () => {
 
   const bottomHeaderNode = (
       <header
+        onMouseDown={startWindowDrag}
+        onDoubleClick={handleWindowDoubleClick}
         className={`reviewer-header relative ${
           isMac ? 'ps-[82px] pe-7' : 'px-7'
-        } flex items-center justify-between gap-4 border-b ${
+        } flex items-center justify-between gap-4 border-b select-none cursor-default ${
           isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
         }`}
       >
@@ -2915,6 +2931,7 @@ export const ReviewerView: React.FC = () => {
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={() => {
                   setFieldsDraft({ ...originalFieldsDraft });
                   appActions.exitInlineEdit();
@@ -2930,6 +2947,7 @@ export const ReviewerView: React.FC = () => {
 
               <button
                 type="button"
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={() => {
                   commitInlineChanges();
                   appActions.exitInlineEdit();
@@ -2973,6 +2991,7 @@ export const ReviewerView: React.FC = () => {
                         <button
                           type="button"
                           data-toolbar-item="true"
+                          onMouseDown={(e) => e.stopPropagation()}
                           onClick={() => appActions.playAudio(manualAudioFiles)}
                           className={`reviewer-toolbar-btn h-full px-2.5 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
                             playingAudioFile
@@ -3021,6 +3040,7 @@ export const ReviewerView: React.FC = () => {
                           ref={audioAnchorRef}
                           type="button"
                           data-toolbar-item="true"
+                          onMouseDown={(e) => e.stopPropagation()}
                           popoverTarget={audioPopoverId}
                           aria-label={t('reviewAudioQuickBtn')}
                           aria-expanded={audioPopoverOpen}
@@ -3064,6 +3084,7 @@ export const ReviewerView: React.FC = () => {
                         ref={audioAnchorRef}
                         type="button"
                         data-toolbar-item="true"
+                        onMouseDown={(e) => e.stopPropagation()}
                         popoverTarget={audioPopoverId}
                         aria-label={t('reviewAudioQuickBtn')}
                         aria-expanded={audioPopoverOpen}
@@ -3114,6 +3135,7 @@ export const ReviewerView: React.FC = () => {
                       ref={flagAnchorRef}
                       type="button"
                       data-toolbar-item="true"
+                      onMouseDown={(e) => e.stopPropagation()}
                       popoverTarget={flagPopoverId}
                       aria-label={
                         activeFlagSpec
@@ -3175,6 +3197,7 @@ export const ReviewerView: React.FC = () => {
                       ref={displayAnchorRef}
                       type="button"
                       data-toolbar-item="true"
+                      onMouseDown={(e) => e.stopPropagation()}
                       popoverTarget={displayPopoverId}
                       aria-label={t('reviewDisplayBtn')}
                       aria-expanded={displayPopoverOpen}
@@ -3199,6 +3222,7 @@ export const ReviewerView: React.FC = () => {
                     <button
                       type="button"
                       data-toolbar-item="true"
+                      onMouseDown={(e) => e.stopPropagation()}
                       onClick={() => {
                         if (currentCard) appActions.openCardEditor(currentCard);
                       }}
@@ -3216,6 +3240,7 @@ export const ReviewerView: React.FC = () => {
                     <button
                       type="button"
                       data-toolbar-item="true"
+                      onMouseDown={(e) => e.stopPropagation()}
                       onClick={() => setAppState((prev) => ({ inspectorOpen: !prev.inspectorOpen }))}
                       aria-label={t('cardInfoTitle')}
                       aria-expanded={inspectorOpen}
@@ -3243,6 +3268,26 @@ export const ReviewerView: React.FC = () => {
         {renderProgressBar()}
       </header>
   );
+
+  const isSideStageTopDragTarget = (e: React.MouseEvent<HTMLDivElement>): boolean => {
+    if (!isSideDock) return false;
+    if (isNonDragTarget(e.target) || getClosestFromTarget(e.target, '.reviewer-card-shell')) {
+      return false;
+    }
+    const stageEl = e.currentTarget;
+    const rect = stageEl.getBoundingClientRect();
+    if (e.clientY - rect.top > 44) return false;
+    const scrollbarWidth = Math.max(0, rect.width - stageEl.clientWidth);
+    if (scrollbarWidth > 0) {
+      const isRtlDir =
+        typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
+      const hitScrollbar = isRtlDir
+        ? e.clientX < rect.left + scrollbarWidth
+        : e.clientX >= rect.left + stageEl.clientWidth;
+      if (hitScrollbar) return false;
+    }
+    return true;
+  };
 
   const cardStageMainNode = (
         <main className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -3292,6 +3337,20 @@ export const ReviewerView: React.FC = () => {
             data-shifted={isSideDock ? 'false' : inspectorOpen ? 'true' : 'false'}
             data-mac={isSideDock ? (isMac ? 'true' : 'false') : undefined}
             data-stage-width={isSideDock ? reviewStageWidth : undefined}
+            onMouseDown={
+              isSideDock
+                ? (e) => {
+                    if (isSideStageTopDragTarget(e)) startWindowDrag(e);
+                  }
+                : undefined
+            }
+            onDoubleClick={
+              isSideDock
+                ? (e) => {
+                    if (isSideStageTopDragTarget(e)) handleWindowDoubleClick(e);
+                  }
+                : undefined
+            }
             className={`reviewer-stage-shift reviewer-gesture-stage relative z-10 flex-1 overflow-y-auto overflow-x-hidden px-6 ${
               isSideDock
                 ? 'reviewer-side-stage'
@@ -3929,7 +3988,7 @@ export const ReviewerView: React.FC = () => {
       <div
         onMouseDown={startWindowDrag}
         onDoubleClick={handleWindowDoubleClick}
-        className={`relative px-3.5 pt-3.5 pb-3.5 flex flex-col gap-2.5 border-b ${
+        className={`relative px-3.5 pt-3.5 pb-3.5 flex flex-col gap-2.5 border-b select-none cursor-default ${
           isDark ? 'border-white/[0.06]' : 'border-[var(--border-subtle)]'
         }`}
       >
