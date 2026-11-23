@@ -40,6 +40,41 @@ export const LIBRARY_SORT_OPTIONS: readonly LibrarySortOption[] = [
   'front_asc',
 ];
 
+export type LibraryStatusFilterKey =
+  | 'all'
+  | 'due'
+  | 'new'
+  | 'completed'
+  | 'review'
+  | 'suspended'
+  | 'buried';
+
+/**
+ * Distinct, theme-independent semantic dot indicators for every Library status filter.
+ * Uses fixed semantic status tokens (never `--brand`) so switching among the 8 accent
+ * palettes never causes two statuses to collide; `all` uses a hollow ring to distinguish
+ * the unfiltered meta-option from concrete card states like `buried`.
+ */
+export const LIBRARY_STATUS_DOT_CLASSES: Record<LibraryStatusFilterKey, string> = {
+  all: 'border-[1.5px] border-[var(--text-muted)] bg-transparent',
+  due: 'bg-[var(--status-info)]',
+  new: 'bg-[var(--status-warning)]',
+  completed: 'bg-[var(--status-success)]',
+  review: 'bg-[var(--status-violet)]',
+  suspended: 'bg-[var(--status-danger)]',
+  buried: 'bg-[var(--text-muted)]',
+};
+
+const LIBRARY_STATUS_FILTER_KEYS: readonly LibraryStatusFilterKey[] = [
+  'all',
+  'due',
+  'new',
+  'completed',
+  'review',
+  'suspended',
+  'buried',
+];
+
 function compareNewestCardIds(aId: string, bId: string): number {
   const aTrim = String(aId).trim();
   const bTrim = String(bId).trim();
@@ -738,18 +773,9 @@ export const LibraryView: React.FC = () => {
                 }`}
               >
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    filterStatus === 'due'
-                      ? 'bg-[var(--brand)]'
-                      : filterStatus === 'new'
-                      ? 'bg-[var(--status-warning)]'
-                      : filterStatus === 'completed'
-                      ? 'bg-[var(--status-success)]'
-                      : filterStatus === 'review'
-                      ? 'bg-[var(--brand)]'
-                      : filterStatus === 'suspended'
-                      ? 'bg-[var(--status-warning)]'
-                      : 'bg-[#8E8E93]'
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    LIBRARY_STATUS_DOT_CLASSES[filterStatus as LibraryStatusFilterKey] ||
+                    LIBRARY_STATUS_DOT_CLASSES.all
                   }`}
                 />
                 <span>
@@ -786,46 +812,41 @@ export const LibraryView: React.FC = () => {
                       </button>
                     </div>
                   )}
-                  {(
-                    [
-                      { key: 'all', dot: 'bg-[#8E8E93]' },
-                      { key: 'due', dot: 'bg-[var(--brand)]' },
-                      { key: 'new', dot: 'bg-[var(--status-warning)]' },
-                      { key: 'completed', dot: 'bg-[var(--status-success)]' },
-                      { key: 'review', dot: 'bg-[var(--brand)]' },
-                      { key: 'suspended', dot: 'bg-[var(--status-warning)]' },
-                      { key: 'buried', dot: 'bg-[#8E8E93]' },
-                    ] as const
-                  ).map((opt) => {
-                    const isSelected = filterStatus === opt.key;
-                    const cnt = statusCountsMap[opt.key] ?? 0;
+                  {LIBRARY_STATUS_FILTER_KEYS.map((statusKey) => {
+                    const isSelected = filterStatus === statusKey;
+                    const cnt = statusCountsMap[statusKey] ?? 0;
+                    const dotClass = LIBRARY_STATUS_DOT_CLASSES[statusKey];
                     return (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        onClick={() => {
-                          appActions.searchLibraryDebounced({ status: opt.key });
-                          setStatusDropdownOpen(false);
-                        }}
-                        className={`w-full px-3 py-2 rounded-xl text-[12px] flex items-center justify-between cursor-pointer transition-colors ${
-                          isSelected
-                            ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
-                            : isDark
-                            ? 'hover:bg-white/5'
-                            : 'hover:bg-[#F4F4F6]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className={`w-2 h-2 rounded-full ${opt.dot}`} />
-                          <span>{statusLabels[opt.key]}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="px-1.5 py-0.5 rounded-md bg-black/5 dark:bg-white/5 text-[10px] text-[#8E8E93]">
-                            {cnt}
-                          </span>
-                          {isSelected && <CheckIcon className="w-3.5 h-3.5 text-[var(--brand-text)]" strokeWidth={2.4} />}
-                        </div>
-                      </button>
+                      <React.Fragment key={statusKey}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            appActions.searchLibraryDebounced({ status: statusKey });
+                            setStatusDropdownOpen(false);
+                          }}
+                          className={`w-full px-3 py-2 rounded-xl text-[12px] flex items-center justify-between cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                              : isDark
+                              ? 'hover:bg-white/5'
+                              : 'hover:bg-[#F4F4F6]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
+                            <span>{statusLabels[statusKey]}</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="px-1.5 py-0.5 rounded-md bg-black/5 dark:bg-white/5 text-[10px] text-[#8E8E93] tabular-nums">
+                              {cnt}
+                            </span>
+                            {isSelected && <CheckIcon className="w-3.5 h-3.5 text-[var(--brand-text)]" strokeWidth={2.4} />}
+                          </div>
+                        </button>
+                        {statusKey === 'all' && (
+                          <div className="my-1 border-t border-black/5 dark:border-white/5" />
+                        )}
+                      </React.Fragment>
                     );
                   })}
                 </div>
@@ -1609,15 +1630,15 @@ export const LibraryView: React.FC = () => {
                               )}
 
                               {isSuspended ? (
-                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-warning-soft)] text-[var(--status-warning)] shrink-0">
+                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-danger-soft)] text-[var(--status-danger-text)] shrink-0">
                                   {t('statusSuspended')}
                                 </span>
                               ) : isBuried ? (
-                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-black/5 dark:bg-white/10 text-[#555558] dark:text-[#A1A1A6] shrink-0">
+                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-black/5 dark:bg-white/10 text-[var(--text-secondary)] shrink-0">
                                   {t('statusBuried')}
                                 </span>
                               ) : card.status === 'new' ? (
-                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-info-soft)] text-[var(--status-info)] shrink-0">
+                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-warning-soft)] text-[var(--status-warning-text)] shrink-0">
                                   {t('statusNew')}
                                 </span>
                               ) : null}
@@ -2229,11 +2250,11 @@ export const LibraryView: React.FC = () => {
                         <td className={`py-3 px-4 text-[12px] ${subText}`}>
                           <div className="flex items-center gap-1.5">
                             {isSuspended ? (
-                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-warning-soft)] text-[var(--status-warning)]">
+                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-danger-soft)] text-[var(--status-danger-text)]">
                                 {t('statusSuspended')}
                               </span>
                             ) : isBuried ? (
-                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-black/5 dark:bg-white/10 text-[#555558] dark:text-[#A1A1A6]">
+                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-black/5 dark:bg-white/10 text-[var(--text-secondary)]">
                                 {t('statusBuried')}
                               </span>
                             ) : (
@@ -2241,10 +2262,12 @@ export const LibraryView: React.FC = () => {
                                 <span
                                   className={`w-1.5 h-1.5 rounded-full ${
                                     card.status === 'due'
-                                      ? 'bg-[var(--status-danger)]'
+                                      ? LIBRARY_STATUS_DOT_CLASSES.due
                                       : card.status === 'new'
-                                      ? 'bg-[var(--status-info)]'
-                                      : 'bg-[var(--status-success)]'
+                                      ? LIBRARY_STATUS_DOT_CLASSES.new
+                                      : card.status === 'completed'
+                                      ? LIBRARY_STATUS_DOT_CLASSES.completed
+                                      : LIBRARY_STATUS_DOT_CLASSES.review
                                   }`}
                                 />
                                 <span>{card.dueText}</span>

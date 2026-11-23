@@ -238,13 +238,25 @@ export const DashboardView: React.FC = () => {
     }
   };
 
-  const wowChangeStr = String(dashboard.heatmap.wowChange || '');
-  const wowToneClass =
-    wowChangeStr.includes('+') && !/\+0(?:\.0+)?%/.test(wowChangeStr)
+  const rawWowDeltaPct = dashboard.heatmap.wowDeltaPct;
+  const hasNumericWowDelta =
+    typeof rawWowDeltaPct === 'number' && Number.isFinite(rawWowDeltaPct);
+  const wowChangeStr = hasNumericWowDelta
+    ? t('vsPrev7Days', {
+        delta: `${rawWowDeltaPct >= 0 ? '+' : ''}${rawWowDeltaPct}%`,
+      })
+    : String(dashboard.heatmap.wowChange || '');
+  const wowToneClass = hasNumericWowDelta
+    ? rawWowDeltaPct > 0
       ? 'dashboard-chart-pill--success'
-      : wowChangeStr.includes('-')
+      : rawWowDeltaPct < 0
       ? 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
-      : 'dashboard-chart-pill';
+      : 'dashboard-chart-pill'
+    : wowChangeStr.includes('+') && !/\+0(?:\.0+)?%/.test(wowChangeStr)
+    ? 'dashboard-chart-pill--success'
+    : wowChangeStr.includes('-')
+    ? 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+    : 'dashboard-chart-pill';
   const displayName = dashboard.userName
     ? /[\u4e00-\u9fff]/.test(dashboard.greeting)
       ? `，${dashboard.userName}`
@@ -1605,7 +1617,7 @@ export const DashboardView: React.FC = () => {
                     </div>
                     <div className="ms-auto">
                       <span className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold tabular-nums whitespace-nowrap ${wowToneClass}`}>
-                        {dashboard.heatmap.wowChange}
+                        {wowChangeStr}
                       </span>
                     </div>
                   </div>

@@ -54,6 +54,8 @@ const REQUIRED_CSS_VARS = [
   '--status-success-soft',
   '--status-info',
   '--status-info-soft',
+  '--status-violet',
+  '--status-violet-soft',
 ];
 
 /** No token may ever leak the string form of a JS bug into the stylesheet. */
@@ -159,7 +161,7 @@ test('getAccentScale falls back to indigo for an unknown accent', () => {
 
 section('theme tokens · CSS variables');
 
-test('buildThemeCssVars emits the complete 22-variable contract for 8×3 combos', () => {
+test('buildThemeCssVars emits the complete 24-variable contract for 8×3 combos', () => {
   for (const id of ACCENT_IDS) {
     for (const theme of THEMES) {
       const vars = buildThemeCssVars(id, theme);

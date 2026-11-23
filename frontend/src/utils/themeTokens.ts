@@ -501,6 +501,8 @@ export interface StatusTextTokens {
   successText: string;
   /** High-contrast info foreground (>= 4.5:1 on --bg-card & --tooltip-bg) */
   infoText: string;
+  /** High-contrast violet foreground (>= 4.5:1 on --bg-card & --tooltip-bg) */
+  violetText: string;
 }
 
 const LIGHT_STATUS_TEXT: StatusTextTokens = {
@@ -508,6 +510,7 @@ const LIGHT_STATUS_TEXT: StatusTextTokens = {
   warningText: '#A25810',
   successText: '#1F7A4D',
   infoText: '#2266A3',
+  violetText: '#6B3DA3',
 };
 
 const DARK_STATUS_TEXT: StatusTextTokens = {
@@ -515,6 +518,7 @@ const DARK_STATUS_TEXT: StatusTextTokens = {
   warningText: '#F0A854',
   successText: '#4CC38A',
   infoText: '#66ACEA',
+  violetText: '#C4A6F5',
 };
 
 /**
@@ -562,5 +566,7 @@ export function buildThemeCssVars(
     '--status-success-soft': isDark ? 'rgba(63, 174, 120, 0.16)' : '#EAF6F0',
     '--status-info': isDark ? '#4693D6' : '#2B7ABF',
     '--status-info-soft': isDark ? 'rgba(70, 147, 214, 0.16)' : '#EBF4FC',
+    '--status-violet': isDark ? '#A57CE0' : '#8854C0',
+    '--status-violet-soft': isDark ? 'rgba(165, 124, 224, 0.16)' : '#F3EEFA',
   };
 }

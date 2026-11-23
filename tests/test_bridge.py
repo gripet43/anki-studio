@@ -721,6 +721,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
                 "reviewContentScale": 130,
                 "reviewDockPosition": "side",
                 "reviewSwipeGestures": False,
+                "reviewSwipeLeftAction": "hard",
+                "reviewSwipeRightAction": "easy",
                 "zenSoundEnabled": False,
                 "zenSfxVolume": 0.35,
                 "zenAmbienceVolume": 0.65,
@@ -742,6 +744,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertEqual(prefs_res["data"]["preferences"]["reviewContentScale"], 130)
         self.assertEqual(prefs_res["data"]["preferences"]["reviewDockPosition"], "side")
         self.assertFalse(prefs_res["data"]["preferences"]["reviewSwipeGestures"])
+        self.assertEqual(prefs_res["data"]["preferences"]["reviewSwipeLeftAction"], "hard")
+        self.assertEqual(prefs_res["data"]["preferences"]["reviewSwipeRightAction"], "easy")
         self.assertFalse(prefs_res["data"]["preferences"]["zenSoundEnabled"])
         self.assertEqual(prefs_res["data"]["preferences"]["zenSfxVolume"], 0.35)
         self.assertEqual(prefs_res["data"]["preferences"]["zenAmbienceVolume"], 0.65)
@@ -761,6 +765,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertEqual(get_prefs["data"]["reviewContentScale"], 130)
         self.assertEqual(get_prefs["data"]["reviewDockPosition"], "side")
         self.assertFalse(get_prefs["data"]["reviewSwipeGestures"])
+        self.assertEqual(get_prefs["data"]["reviewSwipeLeftAction"], "hard")
+        self.assertEqual(get_prefs["data"]["reviewSwipeRightAction"], "easy")
         self.assertFalse(get_prefs["data"]["zenSoundEnabled"])
         self.assertEqual(get_prefs["data"]["zenSfxVolume"], 0.35)
         self.assertEqual(get_prefs["data"]["zenAmbienceVolume"], 0.65)
@@ -776,6 +782,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertTrue(dash_prefs["continuousCardCreation"])
         self.assertEqual(dash_prefs["reviewDockPosition"], "side")
         self.assertFalse(dash_prefs["reviewSwipeGestures"])
+        self.assertEqual(dash_prefs["reviewSwipeLeftAction"], "hard")
+        self.assertEqual(dash_prefs["reviewSwipeRightAction"], "easy")
         self.assertFalse(dash_prefs["zenSoundEnabled"])
         self.assertEqual(dash_prefs["zenSfxVolume"], 0.35)
         self.assertEqual(dash_prefs["zenAmbienceVolume"], 0.65)
@@ -798,6 +806,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
                 "reviewContentScale": 999,
                 "reviewDockPosition": "invalid-pos",
                 "reviewSwipeGestures": "1",
+                "reviewSwipeLeftAction": "bogus",
+                "reviewSwipeRightAction": "4",
             },
         )
         self.assertEqual(fallback_res["data"]["preferences"]["theme"], "auto")
@@ -807,6 +817,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertEqual(fallback_res["data"]["preferences"]["reviewContentScale"], 100)
         self.assertEqual(fallback_res["data"]["preferences"]["reviewDockPosition"], "bottom")
         self.assertTrue(fallback_res["data"]["preferences"]["reviewSwipeGestures"])
+        self.assertEqual(fallback_res["data"]["preferences"]["reviewSwipeLeftAction"], "again")
+        self.assertEqual(fallback_res["data"]["preferences"]["reviewSwipeRightAction"], "easy")
         self.assertFalse(
             self._call("save_preferences", {"reviewSwipeGestures": "false"})["data"]["preferences"][
                 "reviewSwipeGestures"
@@ -927,7 +939,10 @@ class BridgeRouterAuditTest(unittest.TestCase):
             _is_qt_discrete_mouse_wheel,
             _is_qt_linux_discrete_mouse_wheel,
             _is_qt_no_scroll_phase,
+            _is_qt_windows_discrete_mouse_wheel,
+            _is_qt_windows_precision_touchpad_wheel,
             _normalize_qt_wheel_phase,
+            _read_windows_touchpad_natural_scroll,
         )
 
         self.assertEqual(_normalize_qt_wheel_phase(SimpleNamespace(name="ScrollBegin", value=1)), "begin")
@@ -988,6 +1003,67 @@ class BridgeRouterAuditTest(unittest.TestCase):
             _is_qt_linux_discrete_mouse_wheel(
                 SimpleNamespace(name="NoScrollPhase", value=0), (10, 0), (120, 0), 0
             )
+        )
+
+        # Windows notched wheel vs Precision Touchpad helpers
+        self.assertTrue(
+            _is_qt_windows_discrete_mouse_wheel(
+                SimpleNamespace(name="NoScrollPhase", value=0), (0, 0), (0, -120), 0
+            )
+        )
+        self.assertFalse(
+            _is_qt_windows_precision_touchpad_wheel(
+                SimpleNamespace(name="NoScrollPhase", value=0), (0, 0), (0, -120), 0
+            )
+        )
+        self.assertFalse(
+            _is_qt_windows_discrete_mouse_wheel(
+                SimpleNamespace(name="NoScrollPhase", value=0), (0, 0), (-18, 0), 0
+            )
+        )
+        self.assertTrue(
+            _is_qt_windows_precision_touchpad_wheel(
+                SimpleNamespace(name="NoScrollPhase", value=0), (0, 0), (-18, 0), 0
+            )
+        )
+        self.assertTrue(
+            _is_qt_windows_precision_touchpad_wheel(
+                SimpleNamespace(name="NoScrollPhase", value=0), (12, 0), (120, 0), 0
+            )
+        )
+
+        # Windows registry ScrollDirection -> natural scrolling mapping (0 -> True, 1 -> False, error -> True)
+        class _FakeKey:
+            def __init__(self, value, exc=None):
+                self._value = value
+                self._exc = exc
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        def _make_fake_winreg(val=None, exc=None):
+            class _FakeWinreg:
+                HKEY_CURRENT_USER = object()
+
+                @staticmethod
+                def OpenKey(root, subkey):
+                    if exc is not None:
+                        raise exc
+                    return _FakeKey(val)
+
+                @staticmethod
+                def QueryValueEx(key, name):
+                    return (key._value, 4)
+
+            return _FakeWinreg
+
+        self.assertTrue(_read_windows_touchpad_natural_scroll(_make_fake_winreg(val=0)))
+        self.assertFalse(_read_windows_touchpad_natural_scroll(_make_fake_winreg(val=1)))
+        self.assertTrue(
+            _read_windows_touchpad_natural_scroll(_make_fake_winreg(exc=FileNotFoundError("missing")))
         )
 
         # Wayland backend defense: move_window must decline client-side mw.move on Wayland
@@ -5238,6 +5314,154 @@ class BridgeRouterAuditTest(unittest.TestCase):
             bad["data"]["preferences"]["supportPrompt"],
             {"status": "idle", "promptCount": 3, "lastPromptedAt": 0, "lastVersion": "1.8.0"},
         )
+
+    def test_56_heatmap_rolling_7d_wow_delta_pct(self):
+        """Heatmap rolling 7-day comparison must expose structured wowDeltaPct and accurate 7-day labels."""
+        cur = self.mock_col.db.conn.cursor()
+        cur.execute("DELETE FROM revlog")
+        cutoff = self.mock_col.sched.day_cutoff
+        today_start_sec = cutoff - 86400
+        # Seed 3 reviews in rolling last 7 days (today + 2 days ago) and 2 reviews in prior 7 days (9 days ago) -> +50%
+        ts_recent = [
+            (today_start_sec + 3600) * 1000,
+            (today_start_sec + 3700) * 1000,
+            (today_start_sec - 2 * 86400 + 3600) * 1000,
+        ]
+        ts_prev = [
+            (today_start_sec - 9 * 86400 + 3600) * 1000,
+            (today_start_sec - 9 * 86400 + 3700) * 1000,
+        ]
+        for ts in ts_recent + ts_prev:
+            cur.execute(
+                "INSERT INTO revlog VALUES (?, 201, 0, 3, 4, 2, 2500, 4200, 1)",
+                (ts,),
+            )
+        self.mock_col.db.conn.commit()
+
+        dash_zh = self._call("get_dashboard", {"language": "zh-CN"})["data"]
+        hm_zh = dash_zh["heatmap"]
+        self.assertEqual(hm_zh["weekTotalCards"], 3)
+        self.assertEqual(hm_zh["wowDeltaPct"], 50)
+        self.assertEqual(hm_zh["wowChange"], "较前 7 天 +50%")
+
+        dash_en = self._call("get_dashboard", {"language": "en"})["data"]
+        hm_en = dash_en["heatmap"]
+        self.assertEqual(hm_en["wowDeltaPct"], 50)
+        self.assertEqual(hm_en["wowChange"], "vs prev 7d +50%")
+
+        # When prior 7 days had zero reviews, wowDeltaPct is None and wowChange stays '+100%'
+        cur.execute("DELETE FROM revlog WHERE id < ?", ((today_start_sec - 7 * 86400) * 1000,))
+        self.mock_col.db.conn.commit()
+        dash_no_prev = self._call("get_dashboard", {"language": "zh-CN"})["data"]
+        self.assertIsNone(dash_no_prev["heatmap"]["wowDeltaPct"])
+        self.assertEqual(dash_no_prev["heatmap"]["wowChange"], "+100%")
+
+    def test_57_search_spaced_deck_auto_quoting_and_buried_suspended(self):
+        """Unquoted `deck:<Multi Word>` queries matching real spaced decks must auto-quote cleanly."""
+        from types import SimpleNamespace
+        from anki_modern_os.bridge.search_service import SearchService
+
+        class SpacedDecks:
+            @staticmethod
+            def all_names_and_ids():
+                return [
+                    SimpleNamespace(name="Default", id=1),
+                    SimpleNamespace(name="4000 Words", id=2),
+                    SimpleNamespace(name="4000 Words::Unit 1", id=3),
+                ]
+
+            @staticmethod
+            def get(did, default=False):
+                return {"id": did, "name": "4000 Words"} if int(did) == 2 else default
+
+        fake_col = SimpleNamespace(decks=SpacedDecks())
+
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="deck:4000 Words"),
+            'deck:"4000 Words"',
+        )
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="deck:4000 Words is:due"),
+            'deck:"4000 Words" is:due',
+        )
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="-deck:4000 Words"),
+            '-deck:"4000 Words"',
+        )
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="deck:4000 Words::Unit 1"),
+            'deck:"4000 Words::Unit 1"',
+        )
+        # Already quoted or single-word deck followed by keyword stays untouched
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q='deck:"4000 Words"'),
+            'deck:"4000 Words"',
+        )
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="deck:Default apple"),
+            "deck:Default apple",
+        )
+        # Buried and suspended quick queries pass cleanly
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="is:buried"),
+            "is:buried",
+        )
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="is:suspended"),
+            "is:suspended",
+        )
+
+    def test_58_windows_swipe_defaults_and_qt_wheel_phase(self):
+        """Platform-aware default ('auto': macOS ON, Windows/Linux OFF) & explicit user overrides."""
+        from anki_modern_os.bridge.deck_service import DeckService
+
+        # Direct helper behavior across platforms
+        self.assertTrue(DeckService._resolve_review_swipe_gestures({}, platform="darwin"))
+        self.assertTrue(
+            DeckService._resolve_review_swipe_gestures(
+                {"review_swipe_gestures": "auto"}, platform="darwin"
+            )
+        )
+        self.assertFalse(DeckService._resolve_review_swipe_gestures({}, platform="win32"))
+        self.assertFalse(
+            DeckService._resolve_review_swipe_gestures(
+                {"review_swipe_gestures": "auto"}, platform="win32"
+            )
+        )
+        self.assertFalse(DeckService._resolve_review_swipe_gestures({}, platform="linux"))
+        self.assertFalse(
+            DeckService._resolve_review_swipe_gestures(
+                {"review_swipe_gestures": "auto"}, platform="linux"
+            )
+        )
+        # Explicit overrides win regardless of platform
+        self.assertTrue(
+            DeckService._resolve_review_swipe_gestures(
+                {"review_swipe_gestures": True}, platform="win32"
+            )
+        )
+        self.assertFalse(
+            DeckService._resolve_review_swipe_gestures(
+                {"review_swipe_gestures": False}, platform="darwin"
+            )
+        )
+
+        # Router get_preferences / save_preferences roundtrip under mocked sys.platform='win32'
+        self.config_store["review_swipe_gestures"] = "auto"
+        with unittest.mock.patch.object(sys, "platform", "win32"):
+            self.assertFalse(self._call("get_preferences")["data"]["reviewSwipeGestures"])
+            self.assertFalse(
+                self._call("get_dashboard")["data"]["preferences"]["reviewSwipeGestures"]
+            )
+            saved_on = self._call("save_preferences", {"reviewSwipeGestures": True})["data"]
+            self.assertTrue(saved_on["preferences"]["reviewSwipeGestures"])
+            self.assertTrue(self._call("get_preferences")["data"]["reviewSwipeGestures"])
+
+            saved_auto = self._call("save_preferences", {"reviewSwipeGestures": "auto"})["data"]
+            self.assertFalse(saved_auto["preferences"]["reviewSwipeGestures"])
+
+        with unittest.mock.patch.object(sys, "platform", "darwin"):
+            self.assertTrue(self._call("get_preferences")["data"]["reviewSwipeGestures"])
 
 
 if __name__ == "__main__":

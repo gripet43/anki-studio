@@ -63,12 +63,15 @@
     --status-success-soft: #EAF6F0;
     --status-info: #2B7ABF;
     --status-info-soft: #EBF4FC;
+    --status-violet: #8854C0;
+    --status-violet-soft: #F3EEFA;
 
     /* High-contrast semantic foreground tokens (WCAG AA >= 4.5:1 on --tooltip-bg & --bg-card) */
     --status-danger-text: #C43643;
     --status-warning-text: #A25810;
     --status-success-text: #1F7A4D;
     --status-info-text: #2266A3;
+    --status-violet-text: #6B3DA3;
 
     /* Unified Tooltip & Hovercard Surface Tokens (strictly below Toast 9999, above modals/lightbox) */
     --tooltip-bg: #FFFFFF;
@@ -174,6 +177,7 @@
     --status-warning-text: #F0A854;
     --status-success-text: #4CC38A;
     --status-info-text: #66ACEA;
+    --status-violet-text: #C4A6F5;
     --tooltip-bg: #23252E;
     --tooltip-border: rgba(255, 255, 255, 0.11);
     --tooltip-shadow: 0 14px 34px -6px rgba(0, 0, 0, 0.48), 0 4px 10px -2px rgba(0, 0, 0, 0.28);
@@ -2145,6 +2149,16 @@ ruby rt {
   box-shadow: 0 14px 34px color-mix(in srgb, var(--status-danger) 26%, transparent);
 }
 
+.reviewer-swipe-glow--hard {
+  border: 1.5px solid var(--status-warning);
+  box-shadow: 0 14px 34px color-mix(in srgb, var(--status-warning) 26%, transparent);
+}
+
+.reviewer-swipe-glow--easy {
+  border: 1.5px solid var(--status-info);
+  box-shadow: 0 14px 34px color-mix(in srgb, var(--status-info) 26%, transparent);
+}
+
 .reviewer-card-spring-back .reviewer-swipe-glow,
 .reviewer-card-spring-back .reviewer-swipe-stamp {
   transition: opacity 180ms ease-out;
@@ -2181,13 +2195,25 @@ ruby rt {
 .reviewer-swipe-stamp--good {
   border-color: var(--status-success);
   background: color-mix(in srgb, var(--status-success-soft) 92%, var(--bg-surface));
-  color: var(--status-success);
+  color: var(--status-success-text);
 }
 
 .reviewer-swipe-stamp--again {
   border-color: var(--status-danger);
   background: color-mix(in srgb, var(--status-danger-soft) 92%, var(--bg-surface));
   color: var(--status-danger-text);
+}
+
+.reviewer-swipe-stamp--hard {
+  border-color: var(--status-warning);
+  background: color-mix(in srgb, var(--status-warning-soft) 92%, var(--bg-surface));
+  color: var(--status-warning-text);
+}
+
+.reviewer-swipe-stamp--easy {
+  border-color: var(--status-info);
+  background: color-mix(in srgb, var(--status-info-soft) 92%, var(--bg-surface));
+  color: var(--status-info-text);
 }
 
 .reviewer-swipe-stamp[data-stamp-side="left"] {
@@ -2237,10 +2263,14 @@ ruby rt {
   transform: rotate(180deg);
 }
 
-.reviewer-bottom-dock[data-gesture-active-side="left"] .reviewer-cta-again,
-.reviewer-bottom-dock[data-gesture-active-side="right"] .reviewer-cta-good,
-.reviewer-side-rail[data-gesture-active-side="left"] .reviewer-cta-again,
-.reviewer-side-rail[data-gesture-active-side="right"] .reviewer-cta-good {
+.reviewer-bottom-dock[data-gesture-active-action="again"] .reviewer-cta-again,
+.reviewer-bottom-dock[data-gesture-active-action="hard"] .reviewer-cta-hard,
+.reviewer-bottom-dock[data-gesture-active-action="good"] .reviewer-cta-good,
+.reviewer-bottom-dock[data-gesture-active-action="easy"] .reviewer-cta-easy,
+.reviewer-side-rail[data-gesture-active-action="again"] .reviewer-cta-again,
+.reviewer-side-rail[data-gesture-active-action="hard"] .reviewer-cta-hard,
+.reviewer-side-rail[data-gesture-active-action="good"] .reviewer-cta-good,
+.reviewer-side-rail[data-gesture-active-action="easy"] .reviewer-cta-easy {
   transform: translateY(-1px) scale(1.02);
   box-shadow: 0 0 0 2px currentColor, 0 8px 20px rgba(0, 0, 0, 0.14);
 }

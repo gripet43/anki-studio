@@ -88,7 +88,7 @@ anki_modern_os/
 | `anki:toast` | 原生拦截的提示消息 | 通过 `showToast` 展示顶部轻提示 |
 | `anki:open-settings` | 触发原生 Preferences 入口 | 打开 `SettingsModal` |
 | `anki:day-changed` | Anki 跨日钩子触发 | 执行 `handleDayChanged` 刷新今日进度与到期数 |
-| `anki:wheel-phase` | Qt6 `QWheelEvent.phase()` 状态切换（`begin` / `end` / `momentum` / macOS 外接鼠标 `mouse`，附带 `inverted` 自然滚动标志） | 实现 macOS 触控板 0ms 松手判定、锁死飞卡惯性余波，并原生区分外接鼠标滚轮防误触 |
+| `anki:wheel-phase` | Qt6 `QWheelEvent` 相位与设备分类切换（`begin` / `end` / `momentum` / `mouse` / `touchpad`，附带 `inverted` 自然滚动标志） | 实现 macOS 触控板 0ms 松手判定与飞卡惯性隔离，并在 macOS / Windows / Linux Qt6 原生层屏蔽机械鼠标滚轮、同步 Windows 精密触控板 / Linux 系统滚动方向 |
 
 ---
 
@@ -103,7 +103,7 @@ anki_modern_os/
 
 Anki 的 `mw.addonManager.getConfig / writeConfig` 全局共用同一份 `meta.json`。为防止不同账号的数据互串，[`bridge/profile_config.py`](../bridge/profile_config.py) 将配置严格划分为两层：
 
-- **全局偏好（存顶层）**：`theme`、`accent_color`、`language`、`show_shortcut_hints`、`show_dashboard_tips`、`continuous_card_creation`、`auto_play_front_audio`、`auto_play_back_audio`、`review_content_scale`、`review_stage_width`、`answer_button_mode`、`review_dock_position`、`review_swipe_gestures`、`support_prompt_status` 等跨账号通用的界面习惯。
+- **全局偏好（存顶层）**：`theme`、`accent_color`、`language`、`show_shortcut_hints`、`show_dashboard_tips`、`continuous_card_creation`、`auto_play_front_audio`、`auto_play_back_audio`、`review_content_scale`、`review_stage_width`、`answer_button_mode`、`review_dock_position`、`review_swipe_gestures`、`review_swipe_left_action`、`review_swipe_right_action`、`support_prompt_status` 等跨账号通用的界面习惯。
 - **Profile 专属状态（`PROFILE_SCOPED_KEYS`，存 `profile_states[profile_key]`）**：
   - `vacation_state`、`vacation_history`、`vacation_frozen_dates`
   - `last_rescue_receipt`、`rescue_history`、`safety_ticket`

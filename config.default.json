@@ -18,7 +18,9 @@
   "zen_ambience_volume": 0.5,
   "zen_ambience": "silent",
   "review_dock_position": "bottom",
-  "review_swipe_gestures": true,
+  "review_swipe_gestures": "auto",
+  "review_swipe_left_action": "again",
+  "review_swipe_right_action": "good",
   "support_prompt": {
     "status": "idle",
     "prompt_count": 0,

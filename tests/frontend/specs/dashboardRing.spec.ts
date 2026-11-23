@@ -310,7 +310,8 @@ test('weekly rhythm bars, avg line, and analytics pills share unified dashboard 
         vacation: { ...prev.dashboard.vacation, isActive: false },
         heatmap: {
           ...prev.dashboard.heatmap,
-          wowChange: '较上周 +39%',
+          wowChange: '较前 7 天 +39%',
+          wowDeltaPct: 39,
         },
         weeklyRhythm: {
           avgSecondsPerCard: 12,
@@ -328,7 +329,44 @@ test('weekly rhythm bars, avg line, and analytics pills share unified dashboard 
     ok(html.includes('dashboard-rhythm-avg-line'), 'Weekly average line must use .dashboard-rhythm-avg-line');
     ok(html.includes('dashboard-chart-pill'), 'Today pill must use .dashboard-chart-pill');
     ok(html.includes('dashboard-chart-pill--success'), 'Positive WoW pill must use .dashboard-chart-pill--success');
+    ok(html.includes('近 7 天已学'), 'Heatmap footer must label rolling 7-day total as 近 7 天已学');
+    ok(!html.includes('本周已学'), 'Heatmap footer must not mislabel rolling 7-day total as 本周已学');
+    ok(html.includes('较前 7 天 +39%'), 'Heatmap footer must format wowDeltaPct with localized vsPrev7Days');
+    ok(html.includes('本周复习节奏'), 'Weekly rhythm card keeps calendar week title 本周复习节奏');
     ok(!html.includes('background-color:#247A4F') && !html.includes('background-color:#BBE2CD'), 'Weekly rhythm bars must not hardcode inline sRGB hexes');
+
+    // Negative delta & non-zh locale must render via frontend i18n instead of backend English fallback
+    setAppState({
+      resolvedLang: 'en',
+      dashboard: {
+        ...getAppState().dashboard,
+        heatmap: {
+          ...getAppState().dashboard.heatmap,
+          wowChange: '较前 7 天 -12%',
+          wowDeltaPct: -12,
+        },
+      },
+    });
+    const htmlEn = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(htmlEn.includes('Last 7 Days'), 'English heatmap footer must display Last 7 Days');
+    ok(htmlEn.includes('vs prev 7d -12%'), 'English WoW pill must format negative wowDeltaPct via i18n');
+    ok(!htmlEn.includes('dashboard-chart-pill--success'), 'Negative wowDeltaPct must not use positive success pill');
+
+    // Null wowDeltaPct falls back cleanly to raw wowChange ('+100%' / '--')
+    setAppState({
+      resolvedLang: 'zh-CN',
+      dashboard: {
+        ...getAppState().dashboard,
+        heatmap: {
+          ...getAppState().dashboard.heatmap,
+          wowChange: '+100%',
+          wowDeltaPct: null,
+        },
+      },
+    });
+    const htmlFallback = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(htmlFallback.includes('+100%'), 'Null wowDeltaPct must fall back to raw wowChange string');
+    ok(htmlFallback.includes('dashboard-chart-pill--success'), '+100% fallback must keep positive tone');
   } finally {
     setAppState({
       isLoading: prev.isLoading,

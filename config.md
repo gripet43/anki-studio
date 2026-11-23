@@ -41,8 +41,10 @@
 - `sandbox_notetype_ids`：历史按卡型记录的兼容模式 ID 数组（保留用于向后兼容与升级迁移，一般不需要手动修改）。
 - `review_dock_position`：`"bottom"` | `"side"`（默认 `"bottom"`）
   学习页面操作栏位置。设为 `"side"` 时，控制区与评分按钮会固定在右侧栏，让左侧卡片阅读区域获得接近全屏高度的纵向阅读空间。
-- `review_swipe_gestures`：`true` / `false`（默认 `true`）
-  学习页面双指滑动快捷手势开关（未翻面下拉翻面、翻面后左滑遗忘 / 右滑记得）。关闭后仅保留常规上下滚动与按钮/键盘操作。
+- `review_swipe_gestures`：`"auto"` | `true` | `false`（默认 `"auto"`：macOS 默认开启，Windows / Linux 默认关闭，可在「设置 → 答题设置」手动开关）
+  学习页面触控板双指滑动快捷手势开关（未翻面下拉翻面、翻面后左右滑动评分）。关闭后仅保留常规上下滚动与按钮/键盘操作。
+- `review_swipe_left_action` / `review_swipe_right_action`：`"again"` | `"hard"` | `"good"` | `"easy"`（默认左滑 `"again"`、右滑 `"good"`）
+  自定义学习页面翻面后双指左滑与右滑各自对应的评分动作（支持四档评分，左右可独立选择相同或不同动作）。
 - `zen_sound_enabled`：`true` / `false`（默认 `true`）
   禅模式仪式与触感音效开关（燃香、颂钵、法鼓、和纸翻面与落卡声），与环境声景独立控制。
 - `zen_sfx_volume` / `zen_ambience_volume`：`0.0` ~ `1.0`（默认 `0.5`）

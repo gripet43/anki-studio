@@ -437,7 +437,93 @@ class SearchService:
             return []
 
     @staticmethod
+    def _collect_spaced_deck_names(col) -> List[str]:
+        """Returns existing deck names containing whitespace, sorted longest-first."""
+        if col is None or not hasattr(col, "decks"):
+            return []
+        decks_mgr = col.decks
+        raw_names: List[str] = []
+        try:
+            if hasattr(decks_mgr, "all_names_and_ids"):
+                for item in decks_mgr.all_names_and_ids() or []:
+                    name = getattr(item, "name", None)
+                    if name is None and isinstance(item, dict):
+                        name = item.get("name")
+                    if name:
+                        raw_names.append(str(name))
+            elif hasattr(decks_mgr, "all_names"):
+                for name in decks_mgr.all_names() or []:
+                    if name:
+                        raw_names.append(str(name))
+            elif hasattr(decks_mgr, "all"):
+                for item in decks_mgr.all() or []:
+                    if isinstance(item, dict) and item.get("name"):
+                        raw_names.append(str(item["name"]))
+        except Exception:
+            return []
+        spaced = sorted(
+            {n for n in raw_names if any(ch.isspace() for ch in n)},
+            key=len,
+            reverse=True,
+        )
+        return spaced
+
+    @classmethod
+    def _quote_unquoted_spaced_deck_terms(cls, col, raw_q: str) -> str:
+        """Wraps unquoted `deck:<Multi Word Deck>` terms matching real spaced deck names."""
+        if not raw_q or "deck:" not in raw_q.lower():
+            return raw_q
+        spaced_decks = cls._collect_spaced_deck_names(col)
+        if not spaced_decks:
+            return raw_q
+
+        spaced_lower = [(name, name.lower()) for name in spaced_decks]
+        n = len(raw_q)
+        out: List[str] = []
+        i = 0
+        in_quotes = False
+        while i < n:
+            ch = raw_q[i]
+            if ch == "\\" and in_quotes and i + 1 < n:
+                out.append(raw_q[i : i + 2])
+                i += 2
+                continue
+            if ch == '"':
+                in_quotes = not in_quotes
+                out.append(ch)
+                i += 1
+                continue
+            if not in_quotes:
+                at_boundary = i == 0 or raw_q[i - 1].isspace() or raw_q[i - 1] == "("
+                if at_boundary:
+                    prefix_len = 0
+                    if raw_q[i : i + 5].lower() == "deck:":
+                        prefix_len = 5
+                    elif raw_q[i : i + 6].lower() == "-deck:":
+                        prefix_len = 6
+                    if prefix_len > 0:
+                        val_start = i + prefix_len
+                        if val_start < n and raw_q[val_start] != '"':
+                            rest_lower = raw_q[val_start:].lower()
+                            matched_name: Optional[str] = None
+                            for orig_name, low_name in spaced_lower:
+                                if rest_lower.startswith(low_name):
+                                    end_pos = val_start + len(orig_name)
+                                    if end_pos == n or raw_q[end_pos].isspace() or raw_q[end_pos] == ")":
+                                        matched_name = orig_name
+                                        break
+                            if matched_name is not None:
+                                escaped = matched_name.replace("\\", "\\\\").replace('"', '\\"')
+                                out.append(f'{raw_q[i : val_start]}"{escaped}"')
+                                i = val_start + len(matched_name)
+                                continue
+            out.append(ch)
+            i += 1
+        return "".join(out)
+
+    @classmethod
     def _build_anki_search_query(
+        cls,
         col,
         raw_q: str = "",
         status: str = "all",
@@ -447,7 +533,7 @@ class SearchService:
     ) -> str:
         query_parts: List[str] = []
         if raw_q:
-            query_parts.append(raw_q)
+            query_parts.append(cls._quote_unquoted_spaced_deck_terms(col, raw_q))
 
         if status == "due":
             query_parts.append("(is:due OR is:learn) -is:suspended -is:buried")

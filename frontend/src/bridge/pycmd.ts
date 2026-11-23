@@ -329,6 +329,7 @@ export interface EnvInfo {
 
 export type ReviewStageWidth = 'standard' | 'auto' | 'wide' | 'full';
 export type ReviewDockPosition = 'bottom' | 'side';
+export type ReviewSwipeAction = 'again' | 'hard' | 'good' | 'easy';
 export type SupportPromptStatus =
   | 'idle'
   | 'snoozed'
@@ -411,8 +412,12 @@ export interface UserPreferences {
   reviewContentScale?: ReviewContentScale;
   /** 学习模式操作栏位置：'bottom'（底部，默认）或 'side'（右侧栏）。 */
   reviewDockPosition?: ReviewDockPosition;
-  /** 学习页面双指滑动手势（左滑遗忘 / 右滑记得 / 下拉翻面），默认开启。 */
+  /** 学习页面双指滑动手势开关（左右滑评分 / 下拉翻面），默认开启。 */
   reviewSwipeGestures?: boolean;
+  /** 翻面后双指左滑对应的评分动作（默认 again）。 */
+  reviewSwipeLeftAction?: ReviewSwipeAction;
+  /** 翻面后双指右滑对应的评分动作（默认 good）。 */
+  reviewSwipeRightAction?: ReviewSwipeAction;
   /** 禅模式音效开关（默认开启）。 */
   zenSoundEnabled?: boolean;
   /** 禅模式音效音量（0–1，默认 0.5）。 */
@@ -488,6 +493,7 @@ export interface DashboardData {
     dailyAverage: number;
     retentionRate: number;
     wowChange: string;
+    wowDeltaPct?: number | null;
     cells: HeatmapCell[];
   };
   weeklyRhythm: {

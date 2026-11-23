@@ -359,6 +359,43 @@ class DeckService:
         raw = str(cfg.get("review_dock_position") or "bottom").strip().lower()
         return "side" if raw == "side" else "bottom"
 
+    @classmethod
+    def _resolve_review_swipe_gestures(
+        cls, cfg: Dict[str, Any], platform: Optional[str] = None
+    ) -> bool:
+        """Resolves trackpad swipe toggle: explicit bool wins; 'auto'/missing defaults ON on macOS and OFF on Windows/Linux."""
+        plat = str(platform if platform is not None else sys.platform).strip().lower()
+        platform_default = plat.startswith("darwin")
+        if not isinstance(cfg, dict):
+            return platform_default
+        raw = cfg.get("review_swipe_gestures")
+        if raw is None:
+            return platform_default
+        if isinstance(raw, str) and raw.strip().lower() in ("", "auto"):
+            return platform_default
+        return cls._coerce_bool(raw, platform_default)
+
+    @staticmethod
+    def _normalize_review_swipe_action(raw: Any, default: str = "again") -> str:
+        """Normalizes custom swipe rating action to 'again' | 'hard' | 'good' | 'easy'."""
+        fallback = default if default in ("again", "hard", "good", "easy") else "again"
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            int_map = {1: "again", 2: "hard", 3: "good", 4: "easy"}
+            return int_map.get(raw, fallback)
+        text = str(raw or "").strip().lower()
+        if text in ("again", "hard", "good", "easy"):
+            return text
+        if text in ("1", "2", "3", "4"):
+            return {"1": "again", "2": "hard", "3": "good", "4": "easy"}[text]
+        return fallback
+
+    @classmethod
+    def _normalize_review_swipe_actions(cls, cfg: Dict[str, Any]) -> Tuple[str, str]:
+        """Returns normalized `(left_action, right_action)` tuple."""
+        left = cls._normalize_review_swipe_action(cfg.get("review_swipe_left_action"), "again")
+        right = cls._normalize_review_swipe_action(cfg.get("review_swipe_right_action"), "good")
+        return left, right
+
     @staticmethod
     def _normalize_support_prompt(cfg: Dict[str, Any]) -> Dict[str, Any]:
         """Normalizes global AnkiWeb support prompt state with legacy migration."""
@@ -640,7 +677,9 @@ class DeckService:
                     "reviewStageWidth": review_stage_width,
                     "reviewContentScale": review_content_scale,
                     "reviewDockPosition": review_dock_position,
-                    "reviewSwipeGestures": self._coerce_bool(cfg.get("review_swipe_gestures"), True),
+                    "reviewSwipeGestures": self._resolve_review_swipe_gestures(cfg),
+                    "reviewSwipeLeftAction": self._normalize_review_swipe_actions(cfg)[0],
+                    "reviewSwipeRightAction": self._normalize_review_swipe_actions(cfg)[1],
                     "zenSoundEnabled": zen_sound_enabled,
                     "zenSfxVolume": zen_sfx_volume,
                     "zenAmbienceVolume": zen_ambience_volume,
@@ -1421,9 +1460,11 @@ class DeckService:
         )
 
         retention_rate = round((week_correct / week_reviews) * 100) if week_reviews > 0 else 0
+        wow_delta_pct: Optional[int] = None
         if prev_week_reviews > 0:
             wow_growth = round(((week_reviews - prev_week_reviews) / prev_week_reviews) * 100)
-            prefix = "较上周 " if lang == "zh-CN" else "vs last wk "
+            wow_delta_pct = wow_growth
+            prefix = "较前 7 天 " if lang == "zh-CN" else "vs prev 7d "
             wow_change_str = f"{prefix}+{wow_growth}%" if wow_growth >= 0 else f"{prefix}{wow_growth}%"
         elif week_reviews > 0:
             wow_change_str = "+100%"
@@ -1443,6 +1484,7 @@ class DeckService:
                 "dailyAverage": round(week_reviews / 7),
                 "retentionRate": retention_rate,
                 "wowChange": wow_change_str,
+                "wowDeltaPct": wow_delta_pct,
                 "cells": cells,
             },
         }
@@ -2132,7 +2174,9 @@ class DeckService:
                 "tipsHiddenOn": str(cfg.get("dashboard_tips_hidden_on") or "").strip(),
                 "autoPlayFrontAudio": cls._normalize_review_audio_prefs(cfg)[0],
                 "autoPlayBackAudio": cls._normalize_review_audio_prefs(cfg)[1],
-                "reviewSwipeGestures": cls._coerce_bool(cfg.get("review_swipe_gestures"), True),
+                "reviewSwipeGestures": cls._resolve_review_swipe_gestures(cfg),
+                "reviewSwipeLeftAction": cls._normalize_review_swipe_actions(cfg)[0],
+                "reviewSwipeRightAction": cls._normalize_review_swipe_actions(cfg)[1],
                 "zenSoundEnabled": cls._normalize_zen_audio_prefs(cfg)[0],
                 "zenSfxVolume": cls._normalize_zen_audio_prefs(cfg)[1],
                 "zenAmbienceVolume": cls._normalize_zen_audio_prefs(cfg)[2],
@@ -2183,6 +2227,7 @@ class DeckService:
                 "dailyAverage": 0,
                 "retentionRate": 0,
                 "wowChange": "--",
+                "wowDeltaPct": None,
                 "cells": [
                     {
                         "date": (now.date() - datetime.timedelta(days=(364 - i))).isoformat(),

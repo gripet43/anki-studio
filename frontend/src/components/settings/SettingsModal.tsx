@@ -3,6 +3,7 @@ import { AnkiStudioLogo } from '../common/AnkiStudioLogo';
 import { Tooltip } from '../common/Tooltip';
 import { SyncStateIcon, SyncVisualState } from '../common/SyncStateIcon';
 import { CheckIcon, DownloadIcon, SyncArrowsIcon, UploadIcon } from '../common/Icons';
+import { StudioSelect } from '../common/StudioSelect';
 import { UserAvatar } from '../common/UserAvatar';
 import { AvatarCropModal } from './AvatarCropModal';
 import { ReviewerDockPositionGlyph, ReviewerWidthGlyph } from '../reviewer/ReviewerView';
@@ -32,6 +33,7 @@ import {
   REVIEW_CONTENT_SCALES,
   ReviewDockPosition,
   ReviewStageWidth,
+  ReviewSwipeAction,
 } from '../../bridge/pycmd';
 import {
   AVATAR_IMAGE_ACCEPT,
@@ -195,6 +197,8 @@ export const SettingsModal: React.FC = () => {
     reviewContentScale,
     reviewDockPosition,
     reviewSwipeGestures,
+    reviewSwipeLeftAction,
+    reviewSwipeRightAction,
     supportPrompt,
   } = useAppStore();
 
@@ -230,6 +234,8 @@ export const SettingsModal: React.FC = () => {
   const backAudioSwitchId = useId();
   const swipeGesturesSwitchId = useId();
   const swipeGesturesDescId = useId();
+  const swipeLeftActionLabelId = useId();
+  const swipeRightActionLabelId = useId();
   const shortcutHintsSwitchId = useId();
   const shortcutHintsDescId = useId();
   const analyticsSwitchId = useId();
@@ -1396,38 +1402,106 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </article>
 
-              {/* Toggle Switch Card: Trackpad Swipe Gestures */}
-              <article className={`rounded-xl border px-4 py-3.5 flex items-center justify-between gap-4 ${cardSurface}`}>
-                <div className="space-y-0.5 min-w-0">
-                  <label
-                    htmlFor={swipeGesturesSwitchId}
-                    className="block text-[13px] font-semibold cursor-pointer settings-heading"
-                  >
-                    {t('settingsReviewSwipeGesturesTitle')}
-                  </label>
-                  <p
-                    id={swipeGesturesDescId}
-                    className={`text-[11.5px] ${subText} leading-snug settings-helper-copy`}
-                  >
-                    {t('settingsReviewSwipeGesturesSub')}
-                  </p>
+              {/* Toggle Switch Card: Trackpad Swipe Gestures + Left/Right Action Mapping */}
+              <article className={`rounded-xl border px-4 py-3.5 space-y-2.5 ${cardSurface}`}>
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-0.5 min-w-0">
+                    <label
+                      htmlFor={swipeGesturesSwitchId}
+                      className="block text-[13px] font-semibold cursor-pointer settings-heading"
+                    >
+                      {t('settingsReviewSwipeGesturesTitle')}
+                    </label>
+                    <p
+                      id={swipeGesturesDescId}
+                      className={`text-[11.5px] ${subText} leading-snug settings-helper-copy`}
+                    >
+                      {t('settingsReviewSwipeGesturesSub')}
+                    </p>
+                  </div>
+
+                  <input
+                    id={swipeGesturesSwitchId}
+                    type="checkbox"
+                    checked={reviewSwipeGestures}
+                    onChange={(e) => {
+                      appActions.updatePreferences({ reviewSwipeGestures: e.target.checked });
+                    }}
+                    aria-describedby={swipeGesturesDescId}
+                    {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                    {...(supportsNativeSwitch
+                      ? {}
+                      : { role: 'switch', 'aria-checked': reviewSwipeGestures })}
+                    data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                    className="anki-switch shrink-0"
+                  />
                 </div>
 
-                <input
-                  id={swipeGesturesSwitchId}
-                  type="checkbox"
-                  checked={reviewSwipeGestures}
-                  onChange={(e) => {
-                    appActions.updatePreferences({ reviewSwipeGestures: e.target.checked });
-                  }}
-                  aria-describedby={swipeGesturesDescId}
-                  {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
-                  {...(supportsNativeSwitch
-                    ? {}
-                    : { role: 'switch', 'aria-checked': reviewSwipeGestures })}
-                  data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
-                  className="anki-switch shrink-0"
-                />
+                {(() => {
+                  const swipeActionOptions = [
+                    { value: 'again', label: t('rateAgain') },
+                    { value: 'hard', label: t('rateHard') },
+                    { value: 'good', label: t('rateGood') },
+                    { value: 'easy', label: t('rateEasy') },
+                  ];
+                  return (
+                    <div
+                      className={`border-t pt-1 divide-y transition-opacity duration-[var(--dur-fast)] ${
+                        isDark
+                          ? 'border-white/[0.06] divide-white/[0.06]'
+                          : 'border-[#E5E5EA]/70 divide-[#E5E5EA]/70'
+                      } ${reviewSwipeGestures ? '' : 'opacity-50'}`}
+                    >
+                      <div className="py-2.5 flex items-center justify-between gap-4">
+                        <span
+                          id={swipeLeftActionLabelId}
+                          className="text-[13px] font-medium min-w-0 flex-1"
+                        >
+                          {t('settingsReviewSwipeLeftActionLabel')}
+                        </span>
+                        <StudioSelect
+                          value={reviewSwipeLeftAction}
+                          options={swipeActionOptions}
+                          onChange={(next) => {
+                            appActions.updatePreferences({
+                              reviewSwipeLeftAction: next as ReviewSwipeAction,
+                            });
+                          }}
+                          ariaLabelledBy={swipeLeftActionLabelId}
+                          disabled={!reviewSwipeGestures}
+                          size="sm"
+                          align="end"
+                          searchable={false}
+                          className="w-[144px] shrink-0"
+                        />
+                      </div>
+
+                      <div className="py-2.5 last:pb-0 flex items-center justify-between gap-4">
+                        <span
+                          id={swipeRightActionLabelId}
+                          className="text-[13px] font-medium min-w-0 flex-1"
+                        >
+                          {t('settingsReviewSwipeRightActionLabel')}
+                        </span>
+                        <StudioSelect
+                          value={reviewSwipeRightAction}
+                          options={swipeActionOptions}
+                          onChange={(next) => {
+                            appActions.updatePreferences({
+                              reviewSwipeRightAction: next as ReviewSwipeAction,
+                            });
+                          }}
+                          ariaLabelledBy={swipeRightActionLabelId}
+                          disabled={!reviewSwipeGestures}
+                          size="sm"
+                          align="end"
+                          searchable={false}
+                          className="w-[144px] shrink-0"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
               </article>
             </div>
           )}

@@ -43,6 +43,7 @@ import {
   hasScrollableHorizontalAncestor,
   type NativeWheelPhase,
   resetSwipeForCardChange,
+  type ReviewSwipeAction,
   SPRING_BACK_DURATION_MS,
   stepNativeWheelPhase,
   stepSwipeRelease,
@@ -254,6 +255,8 @@ export const ReviewerView: React.FC = () => {
     reviewContentScale,
     reviewDockPosition,
     reviewSwipeGestures,
+    reviewSwipeLeftAction,
+    reviewSwipeRightAction,
     supportPrompt,
     zenMode,
     dashboard,
@@ -456,7 +459,7 @@ export const ReviewerView: React.FC = () => {
     }
     lastCardChangeReasonRef.current = 'other';
     if (dockFooterRef.current) {
-      dockFooterRef.current.dataset.gestureActiveSide = 'none';
+      dockFooterRef.current.dataset.gestureActiveAction = 'none';
     }
     if (pullPillRef.current) {
       pullPillRef.current.style.opacity = '0';
@@ -521,7 +524,7 @@ export const ReviewerView: React.FC = () => {
 
   const clearDragOverlaysDom = useCallback((keepStampsAndGlow: boolean) => {
     if (dockFooterRef.current) {
-      dockFooterRef.current.dataset.gestureActiveSide = 'none';
+      dockFooterRef.current.dataset.gestureActiveAction = 'none';
     }
     const pill = pullPillRef.current;
     if (pill) {
@@ -635,8 +638,12 @@ export const ReviewerView: React.FC = () => {
         }
 
         if (dockFooterRef.current) {
-          dockFooterRef.current.dataset.gestureActiveSide =
-            pose.overThreshold && (isLeft || isRight) ? (pose.direction as string) : 'none';
+          dockFooterRef.current.dataset.gestureActiveAction =
+            pose.overThreshold && isLeft
+              ? gestureGuardRef.current.reviewSwipeLeftAction
+              : pose.overThreshold && isRight
+              ? gestureGuardRef.current.reviewSwipeRightAction
+              : 'none';
         }
 
         const pill = pullPillRef.current;
@@ -649,7 +656,7 @@ export const ReviewerView: React.FC = () => {
       } else if (!flipped && pose.axis === 'pull_flip') {
         if (cardGlowGoodRef.current) cardGlowGoodRef.current.style.opacity = '0';
         if (cardGlowAgainRef.current) cardGlowAgainRef.current.style.opacity = '0';
-        if (dockFooterRef.current) dockFooterRef.current.dataset.gestureActiveSide = 'none';
+        if (dockFooterRef.current) dockFooterRef.current.dataset.gestureActiveAction = 'none';
         const pill = pullPillRef.current;
         if (pill) {
           const showPill = pose.progress > 0.08;
@@ -697,7 +704,7 @@ export const ReviewerView: React.FC = () => {
     if (stampGoodRef.current) stampGoodRef.current.style.opacity = '0';
     if (stampAgainRef.current) stampAgainRef.current.style.opacity = '0';
     if (cardHeaderMetaRef.current) cardHeaderMetaRef.current.style.opacity = '';
-    if (dockFooterRef.current) dockFooterRef.current.dataset.gestureActiveSide = 'none';
+    if (dockFooterRef.current) dockFooterRef.current.dataset.gestureActiveAction = 'none';
     const pill = pullPillRef.current;
     if (pill) {
       pill.style.opacity = '0';
@@ -763,6 +770,8 @@ export const ReviewerView: React.FC = () => {
     popoverOpen: flagPopoverOpen || displayPopoverOpen || audioPopoverOpen,
     swipingDir,
     reviewSwipeGestures,
+    reviewSwipeLeftAction,
+    reviewSwipeRightAction,
   });
   gestureGuardRef.current = {
     isSessionComplete,
@@ -773,6 +782,8 @@ export const ReviewerView: React.FC = () => {
     popoverOpen: flagPopoverOpen || displayPopoverOpen || audioPopoverOpen,
     swipingDir,
     reviewSwipeGestures,
+    reviewSwipeLeftAction,
+    reviewSwipeRightAction,
   };
 
   const triggerRateWithSwipe = useCallback(
@@ -797,7 +808,7 @@ export const ReviewerView: React.FC = () => {
       if (!fromGesture) {
         resetDragDomImmediate();
       } else if (dockFooterRef.current) {
-        dockFooterRef.current.dataset.gestureActiveSide = 'none';
+        dockFooterRef.current.dataset.gestureActiveAction = 'none';
       }
       lastCardChangeReasonRef.current = fromGesture ? 'gesture' : 'other';
       setSwipeFromGesture(fromGesture);
@@ -1009,11 +1020,16 @@ export const ReviewerView: React.FC = () => {
           const m = swipeMachineRef.current;
           if (!m.nativePhaseInFlight) return;
           m.nativePhaseInFlight = false;
+          const g = gestureGuardRef.current;
           const decision = stepSwipeRelease(
             m,
-            gestureGuardRef.current.isCardFlipped,
+            g.isCardFlipped,
             performance.now(),
-            false
+            false,
+            {
+              left: g.reviewSwipeLeftAction,
+              right: g.reviewSwipeRightAction,
+            }
           );
           applySwipeReleaseRef.current(decision);
         }, watchdogMs);
@@ -1026,7 +1042,11 @@ export const ReviewerView: React.FC = () => {
           swipeMachineRef.current,
           g.isCardFlipped,
           performance.now(),
-          !swipeMachineRef.current.nativeWheelActive
+          !swipeMachineRef.current.nativeWheelActive,
+          {
+            left: g.reviewSwipeLeftAction,
+            right: g.reviewSwipeRightAction,
+          }
         );
         applySwipeReleaseRef.current(decision);
       }, WHEEL_SILENCE_RELEASE_MS);
@@ -1193,7 +1213,8 @@ export const ReviewerView: React.FC = () => {
         isBlocked() &&
         detail.phase !== 'begin' &&
         detail.phase !== 'end' &&
-        detail.phase !== 'mouse'
+        detail.phase !== 'mouse' &&
+        detail.phase !== 'touchpad'
       ) {
         return;
       }
@@ -1202,7 +1223,11 @@ export const ReviewerView: React.FC = () => {
         detail.phase,
         Boolean(detail.inverted),
         g.isCardFlipped,
-        performance.now()
+        performance.now(),
+        {
+          left: g.reviewSwipeLeftAction,
+          right: g.reviewSwipeRightAction,
+        }
       );
       applySwipeReleaseRef.current(decision);
     };
@@ -2083,7 +2108,7 @@ export const ReviewerView: React.FC = () => {
       grade: 2 as const,
       labelKey: 'rateHard' as const,
       prediction: currentCard.predictions.hard,
-      extraClass: '',
+      extraClass: 'reviewer-cta-hard',
       toneClass:
         'bg-[var(--status-warning-soft)] border-[var(--status-warning)]/35 hover:border-[var(--status-warning)] text-[var(--status-warning-text)]',
       shortcut: '2',
@@ -2101,12 +2126,44 @@ export const ReviewerView: React.FC = () => {
       grade: 4 as const,
       labelKey: 'rateEasy' as const,
       prediction: currentCard.predictions.easy,
-      extraClass: '',
+      extraClass: 'reviewer-cta-easy',
       toneClass:
         'bg-[var(--status-info-soft)] border-[var(--status-info)]/35 hover:border-[var(--status-info)] text-[var(--status-info-text)]',
       shortcut: '4',
     },
   ];
+
+  const resolveSwipeVisual = (action: ReviewSwipeAction) => {
+    switch (action) {
+      case 'again':
+        return {
+          tone: 'again' as const,
+          label: t('rateAgain'),
+          prediction: currentCard.predictions?.again || '',
+        };
+      case 'hard':
+        return {
+          tone: 'hard' as const,
+          label: t('rateHard'),
+          prediction: currentCard.predictions?.hard || '',
+        };
+      case 'easy':
+        return {
+          tone: 'easy' as const,
+          label: t('rateEasy'),
+          prediction: currentCard.predictions?.easy || '',
+        };
+      case 'good':
+      default:
+        return {
+          tone: 'good' as const,
+          label: t('rateGood'),
+          prediction: currentCard.predictions?.good || '',
+        };
+    }
+  };
+  const leftSwipeVisual = resolveSwipeVisual(reviewSwipeLeftAction);
+  const rightSwipeVisual = resolveSwipeVisual(reviewSwipeRightAction);
 
   const renderBackButton = (stopDrag = false) => (
     <Tooltip variant="compact" content={t('backBtn')} side="bottom">
@@ -3301,23 +3358,23 @@ export const ReviewerView: React.FC = () => {
                 <div
                   ref={cardGlowGoodRef}
                   aria-hidden="true"
-                  className="reviewer-swipe-glow reviewer-swipe-glow--good"
+                  className={`reviewer-swipe-glow reviewer-swipe-glow--${rightSwipeVisual.tone}`}
                 />
                 <div
                   ref={cardGlowAgainRef}
                   aria-hidden="true"
-                  className="reviewer-swipe-glow reviewer-swipe-glow--again"
+                  className={`reviewer-swipe-glow reviewer-swipe-glow--${leftSwipeVisual.tone}`}
                 />
                 <div
                   ref={stampGoodRef}
                   aria-hidden="true"
                   data-stamp-side="left"
                   data-visible="false"
-                  className="reviewer-swipe-stamp reviewer-swipe-stamp--good"
+                  className={`reviewer-swipe-stamp reviewer-swipe-stamp--${rightSwipeVisual.tone}`}
                 >
-                  <span>{t('rateGood')}</span>
-                  {currentCard.predictions?.good ? (
-                    <span className="reviewer-swipe-stamp-ivl">{currentCard.predictions.good}</span>
+                  <span>{rightSwipeVisual.label}</span>
+                  {rightSwipeVisual.prediction ? (
+                    <span className="reviewer-swipe-stamp-ivl">{rightSwipeVisual.prediction}</span>
                   ) : null}
                 </div>
                 <div
@@ -3325,11 +3382,11 @@ export const ReviewerView: React.FC = () => {
                   aria-hidden="true"
                   data-stamp-side="right"
                   data-visible="false"
-                  className="reviewer-swipe-stamp reviewer-swipe-stamp--again"
+                  className={`reviewer-swipe-stamp reviewer-swipe-stamp--${leftSwipeVisual.tone}`}
                 >
-                  <span>{t('rateAgain')}</span>
-                  {currentCard.predictions?.again ? (
-                    <span className="reviewer-swipe-stamp-ivl">{currentCard.predictions.again}</span>
+                  <span>{leftSwipeVisual.label}</span>
+                  {leftSwipeVisual.prediction ? (
+                    <span className="reviewer-swipe-stamp-ivl">{leftSwipeVisual.prediction}</span>
                   ) : null}
                 </div>
             {inlineEditing ? (
@@ -3797,7 +3854,7 @@ export const ReviewerView: React.FC = () => {
   const bottomFooterNode = !inlineEditing && (
         <footer
           ref={dockFooterRef}
-          data-gesture-active-side="none"
+          data-gesture-active-action="none"
           data-shifted={inspectorOpen ? 'true' : 'false'}
           className={`reviewer-bottom-dock reviewer-stage-shift shrink-0 px-6 py-2.5 flex items-center justify-center border-t backdrop-blur-md z-10 ${
             isDark ? 'border-white/[0.06]' : 'border-[var(--border-subtle)]'
@@ -3862,7 +3919,7 @@ export const ReviewerView: React.FC = () => {
   const sideControlRailNode = (
     <aside
       ref={dockFooterRef}
-      data-gesture-active-side="none"
+      data-gesture-active-action="none"
       aria-label={t('moreCardActions')}
       className={`reviewer-side-rail shrink-0 h-full relative flex flex-col border-s backdrop-blur-md z-20 ${
         isDark ? 'border-white/[0.07]' : 'border-[var(--border-subtle)]'

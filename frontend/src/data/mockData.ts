@@ -129,6 +129,7 @@ export const EMPTY_DASHBOARD: DashboardData = {
     dailyAverage: 0,
     retentionRate: 0,
     wowChange: '--',
+    wowDeltaPct: null,
     cells: generateEmptyHeatmap(),
   },
   weeklyRhythm: {

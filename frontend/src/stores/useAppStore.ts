@@ -32,10 +32,17 @@ import {
   ReviewContentScale,
   ReviewDockPosition,
   ReviewStageWidth,
+  ReviewSwipeAction,
   SupportPromptState,
   SupportPromptStatus,
   UserPreferences,
 } from '../bridge/pycmd';
+
+import {
+  DEFAULT_SWIPE_LEFT_ACTION,
+  DEFAULT_SWIPE_RIGHT_ACTION,
+  normalizeReviewSwipeAction,
+} from '../utils/reviewSwipeGesture';
 
 export { AVATAR_PRESET_IDS };
 export type {
@@ -52,6 +59,7 @@ export type {
   ReviewContentScale,
   ReviewDockPosition,
   ReviewStageWidth,
+  ReviewSwipeAction,
   SupportPromptState,
   SupportPromptStatus,
 };
@@ -232,6 +240,10 @@ export interface AppState {
   reviewDockPosition: ReviewDockPosition;
   /** 学习页面双指滑动快捷手势开关（默认开启）。 */
   reviewSwipeGestures: boolean;
+  /** 翻面后双指左滑对应的评分动作（默认 again）。 */
+  reviewSwipeLeftAction: ReviewSwipeAction;
+  /** 翻面后双指右滑对应的评分动作（默认 good）。 */
+  reviewSwipeRightAction: ReviewSwipeAction;
   /** AnkiWeb 支持引导弹窗全局持久化状态。 */
   supportPrompt: SupportPromptState;
   envInfo: EnvInfo;
@@ -274,6 +286,7 @@ export interface AppState {
   cmdKQuery: string;
   cmdKSelectedIndex: number;
   cmdKResults: LibraryCardItem[];
+  cmdKTotalCount: number;
   /** notetypeId → 作用域化模板 CSS（背面：已揭开模板隐藏内容）。 */
   cmdKCardStyles: Record<string, string>;
   /** notetypeId → 正面专用模板 CSS（保留模板 display:none，不提前揭底）。 */
@@ -410,7 +423,9 @@ const initialState: AppState = {
   reviewStageWidth: 'auto',
   reviewContentScale: 100,
   reviewDockPosition: 'bottom',
-  reviewSwipeGestures: true,
+  reviewSwipeGestures: initialPlatform === 'mac',
+  reviewSwipeLeftAction: DEFAULT_SWIPE_LEFT_ACTION,
+  reviewSwipeRightAction: DEFAULT_SWIPE_RIGHT_ACTION,
   supportPrompt: { ...DEFAULT_SUPPORT_PROMPT_STATE },
   envInfo: {
     platform: initialPlatform,
@@ -451,6 +466,7 @@ const initialState: AppState = {
   cmdKQuery: '',
   cmdKSelectedIndex: 0,
   cmdKResults: [],
+  cmdKTotalCount: 0,
   cmdKCardStyles: {},
   cmdKFrontCardStyles: {},
   cmdKSearching: false,
@@ -475,6 +491,7 @@ const EMPTY_CMDK_STATE: Pick<
   | 'cmdKQuery'
   | 'cmdKSelectedIndex'
   | 'cmdKResults'
+  | 'cmdKTotalCount'
   | 'cmdKCardStyles'
   | 'cmdKFrontCardStyles'
   | 'cmdKSearching'
@@ -482,6 +499,7 @@ const EMPTY_CMDK_STATE: Pick<
   cmdKQuery: '',
   cmdKSelectedIndex: 0,
   cmdKResults: [],
+  cmdKTotalCount: 0,
   cmdKCardStyles: {},
   cmdKFrontCardStyles: {},
   cmdKSearching: false,
@@ -1033,6 +1051,14 @@ export const appActions = {
           prefs?.reviewSwipeGestures !== undefined
             ? Boolean(prefs.reviewSwipeGestures)
             : state.reviewSwipeGestures,
+        reviewSwipeLeftAction:
+          prefs?.reviewSwipeLeftAction !== undefined
+            ? normalizeReviewSwipeAction(prefs.reviewSwipeLeftAction, DEFAULT_SWIPE_LEFT_ACTION)
+            : state.reviewSwipeLeftAction,
+        reviewSwipeRightAction:
+          prefs?.reviewSwipeRightAction !== undefined
+            ? normalizeReviewSwipeAction(prefs.reviewSwipeRightAction, DEFAULT_SWIPE_RIGHT_ACTION)
+            : state.reviewSwipeRightAction,
         zenSoundEnabled:
           prefs?.zenSoundEnabled !== undefined
             ? Boolean(prefs.zenSoundEnabled)
@@ -1288,6 +1314,8 @@ export const appActions = {
     reviewContentScale?: ReviewContentScale;
     reviewDockPosition?: ReviewDockPosition;
     reviewSwipeGestures?: boolean;
+    reviewSwipeLeftAction?: ReviewSwipeAction;
+    reviewSwipeRightAction?: ReviewSwipeAction;
     supportPrompt?: SupportPromptState;
   }): Promise<boolean> {
     const normalizedTheme = patch.theme !== undefined ? normalizeThemeMode(patch.theme) : undefined;
@@ -1342,6 +1370,22 @@ export const appActions = {
       ...(patch.reviewSwipeGestures !== undefined
         ? { reviewSwipeGestures: Boolean(patch.reviewSwipeGestures) }
         : {}),
+      ...(patch.reviewSwipeLeftAction !== undefined
+        ? {
+            reviewSwipeLeftAction: normalizeReviewSwipeAction(
+              patch.reviewSwipeLeftAction,
+              DEFAULT_SWIPE_LEFT_ACTION
+            ),
+          }
+        : {}),
+      ...(patch.reviewSwipeRightAction !== undefined
+        ? {
+            reviewSwipeRightAction: normalizeReviewSwipeAction(
+              patch.reviewSwipeRightAction,
+              DEFAULT_SWIPE_RIGHT_ACTION
+            ),
+          }
+        : {}),
       ...(patch.supportPrompt !== undefined
         ? { supportPrompt: normalizeSupportPromptState(patch.supportPrompt) }
         : {}),
@@ -1386,6 +1430,8 @@ export const appActions = {
           patch.reviewContentScale !== undefined ||
           patch.reviewDockPosition !== undefined ||
           patch.reviewSwipeGestures !== undefined ||
+          patch.reviewSwipeLeftAction !== undefined ||
+          patch.reviewSwipeRightAction !== undefined ||
           patch.answerButtonMode !== undefined
         ) {
           trackAnalytics('feature_use', { feature: 'view_tuning' });
@@ -1672,7 +1718,7 @@ export const appActions = {
     }
   },
 
-  searchCmdKDebounced(query: string) {
+  searchCmdKDebounced(query: string, options?: { immediate?: boolean }) {
     cancelPendingCmdKSearch();
     const seq = cmdKRequestSeq;
 
@@ -1687,22 +1733,63 @@ export const appActions = {
     setAppState({ cmdKQuery: query, cmdKSelectedIndex: 0 });
 
     if (!isAnkiNativeEnv()) {
-      const q = query.trim().toLowerCase();
-      const matched = state.libraryCards.filter(
-        (c) =>
-          c.front.toLowerCase().includes(q) ||
-          c.back.toLowerCase().includes(q) ||
-          c.deckName.toLowerCase().includes(q) ||
-          c.tags.some((t) => t.toLowerCase().includes(q))
-      );
-      setAppState({ cmdKResults: matched, cmdKSearching: false });
+      const stripQuotes = (raw: string) =>
+        raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')
+          ? raw.slice(1, -1).replace(/\\(["\\])/g, '$1')
+          : raw;
+      const tokens =
+        query
+          .trim()
+          .match(/(?:[^\s"]+|"(?:\\.|[^"\\])*")+/g)
+          ?.filter(Boolean) || [];
+      const matched = state.libraryCards.filter((c) => {
+        const deckLower = (c.fullDeckName || c.deckName || '').toLowerCase();
+        const shortDeckLower = (c.deckName || '').toLowerCase();
+        const frontLower = (c.front || '').toLowerCase();
+        const backLower = (c.back || '').toLowerCase();
+        const tagsLower = (c.tags || []).map((tag) => tag.toLowerCase());
+        return tokens.every((tok) => {
+          const low = tok.toLowerCase();
+          if (low === 'is:due') return c.status === 'due' && !c.suspended && !c.buried;
+          if (low === 'is:new') return c.status === 'new' && !c.suspended && !c.buried;
+          if (low === 'is:buried') return Boolean(c.buried || c.status === 'buried');
+          if (low === 'is:suspended') return Boolean(c.suspended || c.status === 'suspended');
+          if (low === 'is:review') return c.status === 'review' && !c.suspended && !c.buried;
+          if (low.startsWith('deck:')) {
+            const target = stripQuotes(tok.slice(5)).trim().toLowerCase();
+            if (!target) return true;
+            return (
+              deckLower === target ||
+              shortDeckLower === target ||
+              deckLower.startsWith(`${target}::`)
+            );
+          }
+          if (low.startsWith('tag:')) {
+            const target = stripQuotes(tok.slice(4)).trim().toLowerCase();
+            if (!target) return true;
+            return tagsLower.some((tag) => tag === target || tag.startsWith(`${target}::`));
+          }
+          const plain = stripQuotes(tok).toLowerCase();
+          return (
+            frontLower.includes(plain) ||
+            backLower.includes(plain) ||
+            deckLower.includes(plain) ||
+            tagsLower.some((tag) => tag.includes(plain))
+          );
+        });
+      });
+      setAppState({
+        cmdKResults: matched,
+        cmdKTotalCount: matched.length,
+        cmdKSearching: false,
+      });
       return;
     }
 
     setAppState({ cmdKSearching: true });
     trackAnalytics('feature_use', { feature: 'command_palette' });
 
-    cmdKDebounceTimer = setTimeout(async () => {
+    const runSearch = async () => {
       cmdKDebounceTimer = null;
       if (seq !== cmdKRequestSeq || !state.cmdKOpen) return;
       try {
@@ -1725,8 +1812,13 @@ export const appActions = {
         });
         if (seq !== cmdKRequestSeq || !state.cmdKOpen) return;
         if (res && Array.isArray(res.cards)) {
+          const totalCount =
+            typeof res.filteredCount === 'number' && Number.isFinite(res.filteredCount)
+              ? Math.max(res.filteredCount, res.cards.length)
+              : res.cards.length;
           setAppState({
             cmdKResults: res.cards,
+            cmdKTotalCount: totalCount,
             cmdKCardStyles: res.cardStyles || {},
             cmdKFrontCardStyles: res.cardFrontStyles || {},
             cmdKSearching: false,
@@ -1738,7 +1830,13 @@ export const appActions = {
         if (seq !== cmdKRequestSeq || !state.cmdKOpen) return;
         setAppState({ cmdKSearching: false });
       }
-    }, 180);
+    };
+
+    if (options?.immediate) {
+      void runSearch();
+    } else {
+      cmdKDebounceTimer = setTimeout(runSearch, 180);
+    }
   },
 
   handleNativeSyncFinished(detail?: {

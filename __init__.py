@@ -270,6 +270,59 @@ def _is_qt_linux_discrete_mouse_wheel(
     return (ax == 0 or abs(ax) % 120 == 0) and (ay == 0 or abs(ay) % 120 == 0)
 
 
+def _is_qt_windows_discrete_mouse_wheel(
+    raw_phase: Any,
+    pixel_delta: Any,
+    angle_delta: Any,
+    source: Any = None,
+) -> bool:
+    """Classifies a notched physical mouse wheel on Windows before Chromium DPI/line scaling.
+
+    Standard Windows mechanical mice send WM_MOUSEWHEEL / WM_MOUSEHWHEEL with
+    NoScrollPhase, null pixelDelta, and angleDelta in exact multiples of WHEEL_DELTA (120),
+    regardless of Windows display scaling (125%/150%) or 'lines to scroll' settings.
+    """
+    return _is_qt_linux_discrete_mouse_wheel(raw_phase, pixel_delta, angle_delta, source)
+
+
+def _is_qt_windows_precision_touchpad_wheel(
+    raw_phase: Any,
+    pixel_delta: Any,
+    angle_delta: Any,
+    source: Any = None,
+) -> bool:
+    """Identifies Windows Precision Touchpad wheel streams (sub-120 angleDelta or pixelDelta)."""
+    if not _is_qt_no_scroll_phase(raw_phase):
+        return False
+    if not _qt_point_is_nonzero(pixel_delta) and not _qt_point_is_nonzero(angle_delta):
+        return False
+    return not _is_qt_windows_discrete_mouse_wheel(raw_phase, pixel_delta, angle_delta, source)
+
+
+def _read_windows_touchpad_natural_scroll(winreg_mod: Any = None) -> bool:
+    """Reads Windows Precision Touchpad scrolling direction from HKCU registry.
+
+    Per Microsoft's Precision Touchpad spec (`ScrollDirection` DWORD under
+    `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad`):
+    - 0 (or absent, Windows default): 'Down motion scrolls up' (natural scrolling -> True)
+    - 1: 'Down motion scrolls down' (traditional scrolling -> False)
+    """
+    if winreg_mod is None:
+        if not sys.platform.startswith("win"):
+            return True
+        try:
+            import winreg as winreg_mod  # type: ignore[no-redef]
+        except Exception:
+            return True
+    try:
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad"
+        with winreg_mod.OpenKey(winreg_mod.HKEY_CURRENT_USER, key_path) as key:
+            val, _ = winreg_mod.QueryValueEx(key, "ScrollDirection")
+            return int(val) == 0
+    except Exception:
+        return True
+
+
 # Official Anki Studio dual-facet open knowledge prism SVG (mirrors AnkiStudioLogo.tsx)
 # styled in crisp dual-tone white for the native toolbar blue pill button.
 _NATIVE_TOOLBAR_LOGO_SVG = (
@@ -1354,7 +1407,17 @@ class AnkiModernHost:
                 "phase": None,
                 "begin_ts": None,
                 "begin_wall": 0.0,
+                "last_touchpad_wall": 0.0,
+                "last_inverted": None,
+                "win_dir_checked_wall": 0.0,
+                "win_natural_scroll": True,
             }
+
+            def _resolve_win_natural_scroll(now_mono: float) -> bool:
+                if (now_mono - state["win_dir_checked_wall"]) >= 5.0:
+                    state["win_natural_scroll"] = _read_windows_touchpad_natural_scroll()
+                    state["win_dir_checked_wall"] = now_mono
+                return bool(state["win_natural_scroll"])
 
             class WheelPhaseFilter(QObject):
                 def eventFilter(self, obj, event):
@@ -1376,12 +1439,15 @@ class AnkiModernHost:
                         try:
                             raw_phase = event.phase() if hasattr(event, "phase") else None
                             phase = _normalize_qt_wheel_phase(raw_phase)
+                            is_win_host = sys.platform.startswith("win")
+                            now = time.monotonic()
                             if phase is None:
-                                # On macOS and Linux, isolate external notched physical mouse wheels
-                                # (NoScrollPhase + null pixelDelta + non-zero angleDelta) from trackpad swipes.
+                                # On macOS, Linux, and Windows, isolate external notched physical mouse
+                                # wheels (NoScrollPhase + null pixelDelta + 120-unit angleDelta) from
+                                # precision trackpad swipes before Chromium DPI/line scaling.
                                 is_mac_host = sys.platform.startswith("darwin")
                                 is_linux_host = sys.platform.startswith("linux")
-                                if is_mac_host or is_linux_host:
+                                if is_mac_host or is_linux_host or is_win_host:
                                     px_delta = (
                                         event.pixelDelta()
                                         if hasattr(event, "pixelDelta")
@@ -1395,6 +1461,49 @@ class AnkiModernHost:
                                     ev_source = (
                                         event.source() if hasattr(event, "source") else None
                                     )
+                                    if is_win_host:
+                                        if _is_qt_windows_precision_touchpad_wheel(
+                                            raw_phase, px_delta, ang_delta, ev_source
+                                        ):
+                                            state["last_touchpad_wall"] = now
+                                            qt_inv = (
+                                                bool(event.inverted())
+                                                if hasattr(event, "inverted")
+                                                else False
+                                            )
+                                            inverted = (
+                                                True
+                                                if qt_inv
+                                                else _resolve_win_natural_scroll(now)
+                                            )
+                                            if (
+                                                state["phase"] != "touchpad"
+                                                or state["last_inverted"] != inverted
+                                            ):
+                                                state["phase"] = "touchpad"
+                                                state["last_inverted"] = inverted
+                                                host._emit_js_event(
+                                                    "anki:wheel-phase",
+                                                    {"phase": "touchpad", "inverted": inverted},
+                                                )
+                                        elif _is_qt_windows_discrete_mouse_wheel(
+                                            raw_phase, px_delta, ang_delta, ev_source
+                                        ):
+                                            # Guard against a fast Precision Touchpad frame passing
+                                            # through an exact 120-unit delta mid-swipe.
+                                            in_touchpad_grace = (
+                                                state["phase"] == "touchpad"
+                                                and (now - state["last_touchpad_wall"]) < 0.45
+                                            )
+                                            if not in_touchpad_grace and state["phase"] != "mouse":
+                                                state["phase"] = "mouse"
+                                                state["last_inverted"] = False
+                                                host._emit_js_event(
+                                                    "anki:wheel-phase",
+                                                    {"phase": "mouse", "inverted": False},
+                                                )
+                                        return False
+
                                     is_mouse = (
                                         _is_qt_discrete_mouse_wheel(
                                             raw_phase, px_delta, ang_delta, ev_source
@@ -1437,10 +1546,15 @@ class AnkiModernHost:
                                 # unlock JS trackpad handling immediately.
                                 if state["phase"] == "mouse":
                                     state["phase"] = "update"
-                                    inverted = (
+                                    qt_inv = (
                                         bool(event.inverted())
                                         if hasattr(event, "inverted")
                                         else False
+                                    )
+                                    inverted = (
+                                        (True if qt_inv else _resolve_win_natural_scroll(now))
+                                        if is_win_host
+                                        else qt_inv
                                     )
                                     host._emit_js_event(
                                         "anki:wheel-phase",
@@ -1451,7 +1565,6 @@ class AnkiModernHost:
                                 return False
 
                             ts = int(event.timestamp()) if hasattr(event, "timestamp") else 0
-                            now = time.monotonic()
                             if phase == "begin":
                                 if ts and state["begin_ts"] == ts:
                                     return False
@@ -1463,8 +1576,13 @@ class AnkiModernHost:
                                 return False
 
                             state["phase"] = phase
-                            inverted = (
+                            qt_inv = (
                                 bool(event.inverted()) if hasattr(event, "inverted") else False
+                            )
+                            inverted = (
+                                (True if qt_inv else _resolve_win_natural_scroll(now))
+                                if is_win_host
+                                else qt_inv
                             )
                             host._emit_js_event(
                                 "anki:wheel-phase",

@@ -515,7 +515,9 @@ class BridgeRouter:
             "reviewStageWidth": review_stage_width,
             "reviewContentScale": review_content_scale,
             "reviewDockPosition": review_dock_position,
-            "reviewSwipeGestures": self.deck_service._coerce_bool(cfg.get("review_swipe_gestures"), True),
+            "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(cfg),
+            "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(cfg)[0],
+            "reviewSwipeRightAction": self.deck_service._normalize_review_swipe_actions(cfg)[1],
             "zenSoundEnabled": zen_sound_enabled,
             "zenSfxVolume": zen_sfx_volume,
             "zenAmbienceVolume": zen_ambience_volume,
@@ -587,8 +589,20 @@ class BridgeRouter:
             dock_pos = str(data["reviewDockPosition"] or "bottom").strip().lower()
             patch["review_dock_position"] = "side" if dock_pos == "side" else "bottom"
         if "reviewSwipeGestures" in data:
-            patch["review_swipe_gestures"] = self.deck_service._coerce_bool(
-                data["reviewSwipeGestures"], True
+            raw_swipe = data["reviewSwipeGestures"]
+            if raw_swipe is None or (isinstance(raw_swipe, str) and raw_swipe.strip().lower() == "auto"):
+                patch["review_swipe_gestures"] = "auto"
+            else:
+                patch["review_swipe_gestures"] = self.deck_service._coerce_bool(
+                    raw_swipe, self.deck_service._resolve_review_swipe_gestures({})
+                )
+        if "reviewSwipeLeftAction" in data:
+            patch["review_swipe_left_action"] = self.deck_service._normalize_review_swipe_action(
+                data["reviewSwipeLeftAction"], "again"
+            )
+        if "reviewSwipeRightAction" in data:
+            patch["review_swipe_right_action"] = self.deck_service._normalize_review_swipe_action(
+                data["reviewSwipeRightAction"], "good"
             )
         if "showDashboardTips" in data:
             show_tips = self.deck_service._coerce_bool(data["showDashboardTips"], True)
@@ -703,9 +717,9 @@ class BridgeRouter:
                 "reviewStageWidth": review_stage_width,
                 "reviewContentScale": review_content_scale,
                 "reviewDockPosition": self.deck_service._normalize_review_dock_position(saved),
-                "reviewSwipeGestures": self.deck_service._coerce_bool(
-                    saved.get("review_swipe_gestures"), True
-                ),
+                "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(saved),
+                "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(saved)[0],
+                "reviewSwipeRightAction": self.deck_service._normalize_review_swipe_actions(saved)[1],
                 "zenSoundEnabled": zen_sound_enabled,
                 "zenSfxVolume": zen_sfx_volume,
                 "zenAmbienceVolume": zen_ambience_volume,
@@ -931,9 +945,9 @@ class BridgeRouter:
                 "reviewStageWidth": review_stage_width,
                 "reviewContentScale": review_content_scale,
                 "reviewDockPosition": review_dock_position,
-                "reviewSwipeGestures": self.deck_service._coerce_bool(
-                    cfg.get("review_swipe_gestures"), True
-                ),
+                "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(cfg),
+                "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(cfg)[0],
+                "reviewSwipeRightAction": self.deck_service._normalize_review_swipe_actions(cfg)[1],
                 "compatMode": self.deck_service._resolve_compat_mode(cfg),
                 "sandboxNoteTypeIds": sandbox_ids,
                 "showIllustrations": self.deck_service._coerce_bool(cfg.get("show_illustrations"), True),

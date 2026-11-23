@@ -31,6 +31,49 @@ export const TOP_ARRIVAL_SETTLE_MS = 220;
 export type SwipeGestureAxis = 'idle' | 'horizontal' | 'pull_flip';
 export type SwipeDirection = 'left' | 'right' | 'down' | null;
 export type NativeWheelPhase = 'begin' | 'update' | 'end' | 'momentum' | 'mouse' | 'touchpad';
+export type ReviewSwipeAction = 'again' | 'hard' | 'good' | 'easy';
+
+export const REVIEW_SWIPE_ACTIONS: readonly ReviewSwipeAction[] = [
+  'again',
+  'hard',
+  'good',
+  'easy',
+];
+export const DEFAULT_SWIPE_LEFT_ACTION: ReviewSwipeAction = 'again';
+export const DEFAULT_SWIPE_RIGHT_ACTION: ReviewSwipeAction = 'good';
+
+export interface SwipeActionMapping {
+  left: ReviewSwipeAction;
+  right: ReviewSwipeAction;
+}
+
+export function normalizeReviewSwipeAction(
+  raw: unknown,
+  fallback: ReviewSwipeAction = DEFAULT_SWIPE_LEFT_ACTION
+): ReviewSwipeAction {
+  if (raw === 1 || raw === '1') return 'again';
+  if (raw === 2 || raw === '2') return 'hard';
+  if (raw === 3 || raw === '3') return 'good';
+  if (raw === 4 || raw === '4') return 'easy';
+  const text = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (text === 'again' || text === 'hard' || text === 'good' || text === 'easy') {
+    return text;
+  }
+  return fallback;
+}
+
+export function swipeActionToEase(action: ReviewSwipeAction): 1 | 2 | 3 | 4 {
+  switch (action) {
+    case 'again':
+      return 1;
+    case 'hard':
+      return 2;
+    case 'good':
+      return 3;
+    case 'easy':
+      return 4;
+  }
+}
 
 export interface SwipeVisualPose {
   visualX: number;
@@ -87,7 +130,8 @@ export interface SwipeWheelStepResult {
 export type SwipeReleaseDecision =
   | {
       kind: 'rate';
-      ease: 1 | 3;
+      ease: 1 | 2 | 3 | 4;
+      action: ReviewSwipeAction;
       dir: 'left' | 'right';
       pose: SwipeVisualPose;
       velocityX: number;
@@ -426,7 +470,8 @@ export function stepSwipeRelease(
   state: SwipeGestureState,
   isCardFlipped: boolean,
   timestampMs: number,
-  lockMomentum = true
+  lockMomentum = true,
+  actionMapping?: SwipeActionMapping
 ): SwipeReleaseDecision {
   const pose = computeDragVisuals(state, isCardFlipped);
   const activeAxis = state.axis;
@@ -481,8 +526,10 @@ export function stepSwipeRelease(
 
   if (distanceCommit || flickCommit) {
     const dir: 'left' | 'right' = rawX < 0 ? 'left' : 'right';
-    // Mode A fixed directional mapping: Left = Again (1), Right = Good (3).
-    const ease: 1 | 3 = dir === 'left' ? 1 : 3;
+    const leftAction = normalizeReviewSwipeAction(actionMapping?.left, DEFAULT_SWIPE_LEFT_ACTION);
+    const rightAction = normalizeReviewSwipeAction(actionMapping?.right, DEFAULT_SWIPE_RIGHT_ACTION);
+    const action: ReviewSwipeAction = dir === 'left' ? leftAction : rightAction;
+    const ease: 1 | 2 | 3 | 4 = swipeActionToEase(action);
     state.momentumLocked = true;
     state.nativePhaseInFlight = false;
     state.committedEpoch = state.gestureEpoch;
@@ -491,6 +538,7 @@ export function stepSwipeRelease(
     return {
       kind: 'rate',
       ease,
+      action,
       dir,
       pose,
       velocityX: vx,
@@ -506,7 +554,8 @@ export function stepNativeWheelPhase(
   phase: NativeWheelPhase,
   inverted: boolean,
   isCardFlipped: boolean,
-  timestampMs: number
+  timestampMs: number,
+  actionMapping?: SwipeActionMapping
 ): SwipeReleaseDecision {
   if (phase === 'touchpad') {
     // Linux X11 precision trackpad (NoScrollPhase + non-zero pixelDelta):
@@ -550,7 +599,7 @@ export function stepNativeWheelPhase(
     state.nativePhaseInFlight = false;
     // Finger lifted into kinetic coasting: evaluate release immediately and ALWAYS lock inertia
     // (even when axis was already idle, e.g. if ScrollEnd preceded ScrollMomentum).
-    const decision = stepSwipeRelease(state, isCardFlipped, timestampMs, true);
+    const decision = stepSwipeRelease(state, isCardFlipped, timestampMs, true, actionMapping);
     state.momentumLocked = true;
     state.lastWheelSeenTs = Math.max(state.lastWheelSeenTs, timestampMs);
     return decision;
@@ -566,7 +615,7 @@ export function stepNativeWheelPhase(
       return { kind: 'none', pose: computeDragVisuals(state, isCardFlipped) };
     }
     // Non-kinetic finger release directly to end.
-    return stepSwipeRelease(state, isCardFlipped, timestampMs, false);
+    return stepSwipeRelease(state, isCardFlipped, timestampMs, false, actionMapping);
   }
 
   return { kind: 'none', pose: computeDragVisuals(state, isCardFlipped) };

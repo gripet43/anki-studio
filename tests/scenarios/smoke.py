@@ -315,6 +315,10 @@ def run_checks(runner: ScenarioRunner) -> None:
             raise AssertionError(f"reviewContentScale 非法：{prefs.get('reviewContentScale')!r}")
         if prefs.get("reviewDockPosition") not in ("bottom", "side"):
             raise AssertionError(f"reviewDockPosition 非法：{prefs.get('reviewDockPosition')!r}")
+        if prefs.get("reviewSwipeLeftAction") not in ("again", "hard", "good", "easy"):
+            raise AssertionError(f"reviewSwipeLeftAction 非法：{prefs.get('reviewSwipeLeftAction')!r}")
+        if prefs.get("reviewSwipeRightAction") not in ("again", "hard", "good", "easy"):
+            raise AssertionError(f"reviewSwipeRightAction 非法：{prefs.get('reviewSwipeRightAction')!r}")
         if not isinstance(prefs.get("supportPrompt"), dict):
             raise AssertionError(f"supportPrompt 应为 dict，实际 {prefs.get('supportPrompt')!r}")
 
@@ -1023,6 +1027,8 @@ def run_remaining_checks(runner: ScenarioRunner) -> None:
             "reviewContentScale": 115,
             "reviewDockPosition": "side",
             "reviewSwipeGestures": False,
+            "reviewSwipeLeftAction": "hard",
+            "reviewSwipeRightAction": "easy",
             "compatMode": True,
             "sidebarCollapsed": True,
             "showIllustrations": False,
@@ -1048,6 +1054,8 @@ def run_remaining_checks(runner: ScenarioRunner) -> None:
             raise AssertionError(f"右侧全高控制栏往返不一致：{prefs.get('reviewDockPosition')}")
         if (
             prefs.get("reviewSwipeGestures") is not False
+            or prefs.get("reviewSwipeLeftAction") != "hard"
+            or prefs.get("reviewSwipeRightAction") != "easy"
             or prefs.get("compatMode") is not True
             or prefs.get("sidebarCollapsed") is not True
             or prefs.get("showIllustrations") is not False

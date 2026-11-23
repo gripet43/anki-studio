@@ -828,6 +828,11 @@ test('SettingsModal enforces ARIA tablist semantics, de-noised tabs, schematics,
       ansHtml.includes('class="anki-switch shrink-0"') && ansHtml.includes('aria-checked="true"'),
       'swipe gestures switch should render as accessible enabled anki-switch'
     );
+    ok(
+      ansHtml.includes('左滑动作') && ansHtml.includes('右滑动作') && ansHtml.includes('role="combobox"'),
+      'expected customizable Left/Right swipe action StudioSelect controls in Answer tab'
+    );
+    doesNotMatch(ansHtml, /<select\b/, 'Answer tab must use StudioSelect rather than native <select>');
     doesNotMatch(ansHtml, /\btitle="/, 'SettingsModal Answer tab must never emit raw HTML title= attributes');
     doesNotMatch(ansHtml, /backdrop-blur/, 'SettingsModal Answer tab must not mount live backdrop-blur layers');
 
