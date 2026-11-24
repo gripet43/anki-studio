@@ -156,6 +156,10 @@ export interface DeckItem {
   depth: number;
   isChild: boolean;
   totalCards: number;
+  /** 未暂停的有效总卡数（含子牌组，排除 queue = -1），用于考前倒计时实时精准测算。 */
+  activeCards?: number;
+  /** 未学新卡精确数（含子牌组，type = 0 且 queue != -1），用于考前倒计时实时精准测算。 */
+  unseenNewCards?: number;
   dueReview: number;
   dueNew: number;
   learnCount: number;
@@ -473,6 +477,79 @@ export interface DayRolloverCheckResult {
   previousDayCutoff?: number | null;
 }
 
+export interface StudyGoalDraft {
+  id: string;
+  title: string;
+  targetDate: string;
+  deckIds: string[];
+  bufferDays: number;
+  pinned: boolean;
+  archived: boolean;
+  createdAt: string;
+}
+
+export interface StudyGoalDeckPacing {
+  deckId: string;
+  deckName: string;
+  fullName: string;
+  activeTotal: number;
+  studiedCount: number;
+  unseenNew: number;
+  studiedPct: number;
+  currentNewPerDay: number;
+  suggestedNewPerDay: number;
+  daysNeededAtCurrent: number | null;
+  projectedShortfall: number;
+  status: 'completed' | 'on_track' | 'behind' | 'passed';
+  presetId: string;
+  presetName: string;
+  isPresetShared: boolean;
+  sharedDeckNames: string[];
+}
+
+export type StudyGoalPacingStatus =
+  | 'unbound'
+  | 'completed'
+  | 'on_track'
+  | 'behind'
+  | 'sprint'
+  | 'passed';
+
+export interface StudyGoalPacing {
+  hasBoundDecks: boolean;
+  deckCount: number;
+  activeTotal: number;
+  studiedCount: number;
+  unseenNew: number;
+  studiedPct: number;
+  bufferDays: number;
+  effectiveBufferDays: number;
+  inSprintBuffer: boolean;
+  newCardWindowDays: number;
+  vacationOverlapDays: number;
+  effectiveStudyDays: number;
+  currentNewPerDayTotal: number;
+  suggestedNewPerDayTotal: number;
+  projectedShortfall: number;
+  daysNeededAtCurrent: number | null;
+  estimatedFinishDate: string | null;
+  reviewDaysBeforeExam: number | null;
+  status: StudyGoalPacingStatus;
+  decks: StudyGoalDeckPacing[];
+}
+
+export interface StudyGoalItem extends StudyGoalDraft {
+  daysLeft: number;
+  isToday: boolean;
+  isPassed: boolean;
+  pacing: StudyGoalPacing;
+}
+
+export interface StudyGoalsSnapshot {
+  logicalDate: string;
+  goals: StudyGoalItem[];
+}
+
 export interface DashboardData {
   userName: string;
   greeting: string;
@@ -524,6 +601,7 @@ export interface DashboardData {
     longestSessionMinutes: number;
   };
   advancedStats?: AdvancedStatsData;
+  studyGoals?: StudyGoalsSnapshot;
   allTags?: string[];
   safetyWarning?: SafetyWarning | null;
   lastRescueReceipt?: RescueReceipt | null;

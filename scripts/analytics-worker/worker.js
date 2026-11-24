@@ -685,6 +685,7 @@ const DASHBOARD_HTML = `<!doctype html>
       library_search: "卡片库搜索",
       quick_add: "快速制卡",
       vacation: "休假模式",
+      study_countdown: "学习倒计时",
       relief: "雪崩减负",
       zen_mode: "禅模式",
       low_energy: "轻量复习",

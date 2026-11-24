@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import { DashboardView } from './components/dashboard/DashboardView';
+import { StudyGoalsModal } from './components/dashboard/StudyGoalsModal';
 import { DecksView } from './components/decks/DecksView';
 import { DesignSystemView } from './components/design-system/DesignSystemView';
 import { Sidebar } from './components/layout/Sidebar';
@@ -41,6 +42,7 @@ export const App: React.FC = () => {
     icuModalOpen,
     customStudyModalOpen,
     supportPromptModalOpen,
+    studyGoalsModalOpen,
     inlineEditing,
     theme,
     systemDark,
@@ -306,7 +308,8 @@ export const App: React.FC = () => {
           !vacationModalOpen &&
           !icuModalOpen &&
           !customStudyModalOpen &&
-          !supportPromptModalOpen
+          !supportPromptModalOpen &&
+          !studyGoalsModalOpen
         ) {
           e.preventDefault();
           appActions.toggleZenMode();
@@ -338,7 +341,8 @@ export const App: React.FC = () => {
         vacationModalOpen ||
         icuModalOpen ||
         customStudyModalOpen ||
-        supportPromptModalOpen;
+        supportPromptModalOpen ||
+        studyGoalsModalOpen;
 
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
         if (!typing && !hasBlockingOverlayOpen && !cmdKOpen && !settingsOpen) {
@@ -444,6 +448,7 @@ export const App: React.FC = () => {
     icuModalOpen,
     customStudyModalOpen,
     supportPromptModalOpen,
+    studyGoalsModalOpen,
   ]);
 
   const rootBg =
@@ -508,6 +513,9 @@ export const App: React.FC = () => {
 
           {/* Celebratory AnkiWeb Support & Feedback Modal */}
           <SupportPromptModal />
+
+          {/* Study Countdowns & Exam Pacing Modal */}
+          <StudyGoalsModal />
         </>
       )}
 

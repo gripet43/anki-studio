@@ -2061,4 +2061,38 @@ assert(
   'Vacation limit restore error reporting, update_config persistence, and manual retry UI must be wired across backend, VacationModal, DashboardView, and compiled web/'
 );
 
+const studyGoalsModalSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/dashboard/StudyGoalsModal.tsx')
+);
+const studyGoalsUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/studyGoals.ts')
+);
+const studyGoalsCssBlock = indexCssSrc.slice(
+  indexCssSrc.indexOf('/* Study Goals Native Dialog'),
+  indexCssSrc.indexOf('/* Support Prompt Native Dialog')
+);
+assert(
+  studyGoalsModalSrc.includes("closedby: 'closerequest'") &&
+    studyGoalsModalSrc.includes('className="study-goals-dialog"') &&
+    studyGoalsModalSrc.includes('study-goals-stepper') &&
+    studyGoalsModalSrc.includes('aria-current={isCurrent ? \'step\' : undefined}') &&
+    studyGoalsModalSrc.includes('<output') &&
+    studyGoalsUtilSrc.includes('selectPrimaryStudyGoal') &&
+    studyGoalsUtilSrc.includes('computeLiveGoalPreview') &&
+    dashboardSrc.includes('dashboard-goal-pill') &&
+    dashboardSrc.includes('dashboard-goal-empty-trigger') &&
+    storeSrc.includes('save_study_goals') &&
+    storeSrc.includes('applyStudyGoalDeckLimit') &&
+    studyGoalsCssBlock.includes('dialog.study-goals-dialog:modal') &&
+    !studyGoalsCssBlock.includes('backdrop-filter') &&
+    cssBundle.includes('study-goals-dialog') &&
+    cssBundle.includes('study-goals-stepper') &&
+    cssBundle.includes('dashboard-goal-pill') &&
+    jsBundle.includes('study-goals-dialog') &&
+    jsBundle.includes('study-goals-stepper') &&
+    jsBundle.includes('dashboard-goal-pill') &&
+    jsBundle.includes('save_study_goals'),
+  'StudyGoalsModal (with 3-step wizard & live <output> forecast), Dashboard countdown capsule & empty trigger, and store IPC actions must exist in source and compiled web/'
+);
+
 console.log('[Part 1 Guardrails + 9 UX Enhancements Audit Suite] ALL CHECKS PASSED!');

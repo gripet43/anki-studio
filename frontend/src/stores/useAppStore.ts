@@ -33,6 +33,12 @@ import {
   ReviewDockPosition,
   ReviewStageWidth,
   ReviewSwipeAction,
+  StudyGoalDeckPacing,
+  StudyGoalDraft,
+  StudyGoalItem,
+  StudyGoalPacing,
+  StudyGoalPacingStatus,
+  StudyGoalsSnapshot,
   SupportPromptState,
   SupportPromptStatus,
   UserPreferences,
@@ -43,6 +49,10 @@ import {
   DEFAULT_SWIPE_RIGHT_ACTION,
   normalizeReviewSwipeAction,
 } from '../utils/reviewSwipeGesture';
+import {
+  computeOfflineStudyGoalsSnapshot,
+  resolveLocalLogicalDate,
+} from '../utils/studyGoals';
 
 export { AVATAR_PRESET_IDS };
 export type {
@@ -60,6 +70,12 @@ export type {
   ReviewDockPosition,
   ReviewStageWidth,
   ReviewSwipeAction,
+  StudyGoalDeckPacing,
+  StudyGoalDraft,
+  StudyGoalItem,
+  StudyGoalPacing,
+  StudyGoalPacingStatus,
+  StudyGoalsSnapshot,
   SupportPromptState,
   SupportPromptStatus,
 };
@@ -181,6 +197,10 @@ export interface AppState {
   customStudyInitialDeckId: string | null;
   supportPromptModalOpen: boolean;
   supportPromptModalTestMode: boolean;
+  studyGoalsModalOpen: boolean;
+  studyGoalsModalMode: 'overview' | 'create' | 'edit';
+  studyGoalsInitialGoalId: string | null;
+  pendingDeckOptionsId: string | null;
   inspectorOpen: boolean;
   debugModeUnlocked: boolean;
   /** 会话级极简禅模式（不持久化跨重启）：仅保留极简首页与纯净学习页。 */
@@ -387,6 +407,10 @@ const initialState: AppState = {
   customStudyInitialDeckId: null,
   supportPromptModalOpen: false,
   supportPromptModalTestMode: false,
+  studyGoalsModalOpen: false,
+  studyGoalsModalMode: 'overview',
+  studyGoalsInitialGoalId: null,
+  pendingDeckOptionsId: null,
   inspectorOpen: false,
   debugModeUnlocked: false,
   zenMode: false,
@@ -1096,6 +1120,7 @@ export const appActions = {
               synced: genuineSyncTs > 0,
               syncedAt: genuineSyncTs,
               decks: realDecks,
+              studyGoals: dash!.studyGoals || state.dashboard.studyGoals || EMPTY_DASHBOARD.studyGoals,
             }
           : EMPTY_DASHBOARD,
         dayBoundary: nextBoundary ?? null,
@@ -2192,6 +2217,155 @@ export const appActions = {
     setAppState({
       supportPromptModalOpen: false,
       supportPromptModalTestMode: false,
+    });
+  },
+
+  openStudyGoalsModal(
+    goalId: string | null = null,
+    mode: 'overview' | 'create' | 'edit' = 'overview'
+  ) {
+    setAppState({
+      studyGoalsModalOpen: true,
+      studyGoalsModalMode: mode,
+      studyGoalsInitialGoalId: goalId,
+    });
+  },
+
+  closeStudyGoalsModal() {
+    setAppState({
+      studyGoalsModalOpen: false,
+      studyGoalsModalMode: 'overview',
+      studyGoalsInitialGoalId: null,
+    });
+  },
+
+  async saveStudyGoals(drafts: StudyGoalDraft[], toastMessage?: string): Promise<boolean> {
+    const gen = state.profileGeneration;
+    if (isAnkiNativeEnv()) {
+      try {
+        const res = await callAnki<{
+          saved: boolean;
+          studyGoals?: StudyGoalsSnapshot;
+          error?: string;
+        }>('save_study_goals', { goals: drafts });
+        if (state.profileGeneration !== gen) return false;
+        if (res?.saved && res.studyGoals) {
+          setAppState((prev) => ({
+            dashboard: {
+              ...prev.dashboard,
+              studyGoals: res.studyGoals,
+            },
+          }));
+          trackAnalytics('feature_use', { feature: 'study_countdown' });
+          if (toastMessage) showToast(toastMessage);
+          return true;
+        }
+        showToast(res?.error || tState('studyGoalsSaveFailedToast'));
+        return false;
+      } catch (err: any) {
+        if (state.profileGeneration !== gen) return false;
+        showToast(err?.message || tState('studyGoalsSaveFailedToast'));
+        return false;
+      }
+    }
+
+    const offlineSnapshot = computeOfflineStudyGoalsSnapshot(
+      drafts,
+      state.decks,
+      state.dashboard.studyGoals?.logicalDate || resolveLocalLogicalDate(state.dayBoundary),
+      state.dashboard.vacation
+    );
+    setAppState((prev) => ({
+      dashboard: {
+        ...prev.dashboard,
+        studyGoals: offlineSnapshot,
+      },
+    }));
+    if (toastMessage) showToast(toastMessage);
+    return true;
+  },
+
+  async applyStudyGoalDeckLimit(deckId: string, newPerDay: number): Promise<boolean> {
+    const gen = state.profileGeneration;
+    const clampedNew = Math.max(0, Math.min(9999, Math.round(newPerDay)));
+    if (isAnkiNativeEnv() && /^\d+$/.test(deckId)) {
+      try {
+        const res = await callAnki<{ saved: boolean; error?: string }>('save_deck_options', {
+          deckId,
+          newPerDay: clampedNew,
+        });
+        if (state.profileGeneration !== gen) return false;
+        if (res?.saved === false) {
+          showToast(res.error || tState('deckOptionsTitle'));
+          return false;
+        }
+        await appActions.initFromAnki(true);
+        if (state.profileGeneration !== gen) return false;
+        trackAnalytics('feature_use', { feature: 'deck_options' });
+        showToast(tState('studyGoalAppliedLimitToast', { n: clampedNew }));
+        return true;
+      } catch (err: any) {
+        if (state.profileGeneration !== gen) return false;
+        showToast(err?.message || tState('deckOptionsTitle'));
+        return false;
+      }
+    }
+
+    const targetDeck = state.decks.find((d) => d.id === deckId);
+    const sharedPresetId = targetDeck?.options?.presetId;
+    const nextDecks = state.decks.map((d) => {
+      const sameDeckOrSharedPreset =
+        d.id === deckId || (sharedPresetId && d.options?.presetId === sharedPresetId);
+      if (!sameDeckOrSharedPreset) return d;
+      const baseOpts: DeckOptionsData = d.options || {
+        deckId: d.id,
+        deckName: d.fullName || d.name,
+        presetId: sharedPresetId || '1',
+        presetName: 'Default',
+        newPerDay: 20,
+        revPerDay: 200,
+        learningSteps: '1m 10m',
+        relearningSteps: '10m',
+        leechThreshold: 8,
+        desiredRetention: 0.9,
+      };
+      return { ...d, options: { ...baseOpts, newPerDay: clampedNew } };
+    });
+    const currentDrafts = (state.dashboard.studyGoals?.goals || []).map((g) => ({
+      id: g.id,
+      title: g.title,
+      targetDate: g.targetDate,
+      deckIds: [...(g.deckIds || [])],
+      bufferDays: g.bufferDays,
+      pinned: g.pinned,
+      archived: g.archived,
+      createdAt: g.createdAt,
+    }));
+    const offlineSnapshot = computeOfflineStudyGoalsSnapshot(
+      currentDrafts,
+      nextDecks,
+      state.dashboard.studyGoals?.logicalDate || resolveLocalLogicalDate(state.dayBoundary),
+      state.dashboard.vacation
+    );
+    setAppState((prev) => ({
+      decks: nextDecks,
+      dashboard: {
+        ...prev.dashboard,
+        decks: nextDecks,
+        studyGoals: offlineSnapshot,
+      },
+    }));
+    showToast(tState('studyGoalAppliedLimitToast', { n: clampedNew }));
+    return true;
+  },
+
+  openDeckOptionsFromGoals(deckId: string) {
+    setAppState({
+      studyGoalsModalOpen: false,
+      studyGoalsModalMode: 'overview',
+      studyGoalsInitialGoalId: null,
+      activeTab: 'decks',
+      pendingDeckOptionsId: deckId,
     });
   },
 
@@ -4909,6 +5083,10 @@ export const appActions = {
       customStudyModalOpen: false,
       supportPromptModalOpen: false,
       supportPromptModalTestMode: false,
+      studyGoalsModalOpen: false,
+      studyGoalsModalMode: 'overview',
+      studyGoalsInitialGoalId: null,
+      pendingDeckOptionsId: null,
       inspectorOpen: false,
       zenMode: false,
       zenReturnTab: 'dashboard',

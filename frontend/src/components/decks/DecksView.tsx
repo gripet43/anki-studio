@@ -1,8 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { DeckItem, DeckOptionsData } from '../../bridge/pycmd';
 import { usePresence } from '../../hooks/usePresence';
 import { translate } from '../../i18n/translations';
-import { appActions, useAppStore } from '../../stores/useAppStore';
+import { appActions, setAppState, useAppStore } from '../../stores/useAppStore';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import { EmptyStateIllustration } from '../common/ThemeIllustrations';
@@ -20,6 +20,7 @@ export const DecksView: React.FC = () => {
   const {
     decks,
     collapsedDeckIds,
+    pendingDeckOptionsId,
     theme,
     systemDark,
     accentColor,
@@ -94,6 +95,15 @@ export const DecksView: React.FC = () => {
     setOptRelearningSteps(opts.relearningSteps || '10m');
     setOptLeechThreshold(opts.leechThreshold ?? 8);
   };
+
+  useEffect(() => {
+    if (!pendingDeckOptionsId || decks.length === 0) return;
+    const match = decks.find((d) => d.id === pendingDeckOptionsId);
+    setAppState({ pendingDeckOptionsId: null });
+    if (match) {
+      handleOpenDeckOptions(match);
+    }
+  }, [pendingDeckOptionsId, decks]);
 
   const handleSaveDeckOptions = async () => {
     if (!editingOptionsDeck) return;

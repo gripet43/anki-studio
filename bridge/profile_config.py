@@ -40,6 +40,7 @@ PROFILE_SCOPED_KEYS: frozenset[str] = frozenset({
     "custom_nickname",
     "custom_avatar",
     "last_sync_checked_map",
+    "study_goals",
 })
 
 ADDON_ROOT = Path(__file__).resolve().parent.parent
@@ -181,6 +182,12 @@ def _extract_verifiable_ids(bundle: Dict[str, Any]) -> Tuple[Set[int], Set[int],
         [d for d in (bundle.get("collapsed_deck_ids") or []) if str(d).strip() != "1"],
         deck_ids,
     )
+    for goal in bundle.get("study_goals") or []:
+        if isinstance(goal, dict):
+            _collect_positive_ints(
+                [d for d in (goal.get("deckIds") or []) if str(d).strip() != "1"],
+                deck_ids,
+            )
     _collect_positive_ints(bundle.get("sandbox_notetype_ids") or [], model_ids)
     return card_ids, deck_ids, model_ids, frozen_limits
 

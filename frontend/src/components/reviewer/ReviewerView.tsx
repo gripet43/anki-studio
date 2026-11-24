@@ -1440,8 +1440,8 @@ export const ReviewerView: React.FC = () => {
         setAppState({ optionKeyHeld: true });
       }
 
-      const { settingsOpen, cmdKOpen, quickAddOpen, supportPromptModalOpen } = getAppState();
-      if (settingsOpen || cmdKOpen || quickAddOpen || supportPromptModalOpen) {
+      const { settingsOpen, cmdKOpen, quickAddOpen, supportPromptModalOpen, studyGoalsModalOpen } = getAppState();
+      if (settingsOpen || cmdKOpen || quickAddOpen || supportPromptModalOpen || studyGoalsModalOpen) {
         return;
       }
 
@@ -1788,8 +1788,8 @@ export const ReviewerView: React.FC = () => {
       return;
     }
     const timer = window.setTimeout(() => {
-      const { settingsOpen, cmdKOpen, quickAddOpen, zenMode: liveZen } = getAppState();
-      if (settingsOpen || cmdKOpen || quickAddOpen || liveZen) {
+      const { settingsOpen, cmdKOpen, quickAddOpen, studyGoalsModalOpen, zenMode: liveZen } = getAppState();
+      if (settingsOpen || cmdKOpen || quickAddOpen || studyGoalsModalOpen || liveZen) {
         return;
       }
       supportModalTriggeredRef.current = true;

@@ -146,6 +146,10 @@ export const EMPTY_DASHBOARD: DashboardData = {
     longestSessionMinutes: 0,
   },
   advancedStats: EMPTY_ADVANCED_STATS,
+  studyGoals: {
+    logicalDate: '',
+    goals: [],
+  },
   lastRescueReceipt: null,
   dayBoundary: {
     available: false,

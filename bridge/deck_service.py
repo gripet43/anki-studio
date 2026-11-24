@@ -10,7 +10,9 @@ comprehensive Statistics, and Anki client environment detection.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
+import math
 import sys
 from pathlib import Path
 import time
@@ -587,6 +589,16 @@ class DeckService:
                 except Exception:
                     vacation_remaining_days = int(vacation_cfg.get("days", 0))
 
+            study_goals_snapshot = self.build_study_goals_snapshot(
+                col=col,
+                cfg=cfg,
+                decks_list=decks_list,
+                day_boundary=day_boundary,
+                is_vacation_active=is_vacation_active,
+                vacation_start=str(vacation_cfg.get("start_date") or ""),
+                vacation_end=str(vacation_cfg.get("end_date") or ""),
+            )
+
             overdue_count = getattr(self, "_last_overdue_count", None)
             if overdue_count is None:
                 try:
@@ -738,6 +750,7 @@ class DeckService:
                 ),
                 "allTags": list(col.tags.all())[:150] if hasattr(col, "tags") else [],
                 "dayBoundary": day_boundary,
+                "studyGoals": study_goals_snapshot,
             }
         except Exception as e:
             fallback = self._empty_dashboard(lang, profile_name, env_info, cfg, avatars_dir=self._avatars_dir)
@@ -954,10 +967,12 @@ class DeckService:
         icons = ["book", "code", "heart", "folder", "layers", "sparkles"]
         accents = ["indigo", "blue", "emerald", "amber", "rose", "purple"]
 
-        # 一次整数聚合：卡片总数、三段互斥整数计数（ivl>=21 / ivl<21&type=2 / ivl<21&type in (1,3)）及超期卡数。
+        # 一次整数聚合：卡片总数、三段互斥整数计数（ivl>=21 / ivl<21&type=2 / ivl<21&type in (1,3)）、超期卡数，以及激活/未学新卡数。
         # 新卡数与加权熟记度在 Python 端由 3 个整数直接算得，避免 SQL 重复求值 5 条 CASE 与浮点累加，同时省去单独的超期扫描。
         direct_stats: Dict[int, Tuple[int, float, int, int, int, int]] = {}
+        direct_study_counts: Dict[int, Tuple[int, int]] = {}
         self._last_overdue_count = None
+        self._last_direct_deck_study_counts = direct_study_counts
         today_sched = getattr(col.sched, "today", None)
         if hasattr(col, "db") and hasattr(col.db, "all"):
             try:
@@ -967,7 +982,9 @@ class DeckService:
                         "coalesce(sum(case when ivl >= 21 then 1 else 0 end), 0), "
                         "coalesce(sum(case when ivl < 21 and type = 2 then 1 else 0 end), 0), "
                         "coalesce(sum(case when ivl < 21 and type in (1,3) then 1 else 0 end), 0), "
-                        "coalesce(sum(case when queue = 2 and due < ? then 1 else 0 end), 0) "
+                        "coalesce(sum(case when queue = 2 and due < ? then 1 else 0 end), 0), "
+                        "coalesce(sum(case when queue != -1 then 1 else 0 end), 0), "
+                        "coalesce(sum(case when type = 0 and queue != -1 then 1 else 0 end), 0) "
                         "FROM cards GROUP BY did",
                         int(today_sched),
                     )
@@ -978,44 +995,60 @@ class DeckService:
                         "coalesce(sum(case when ivl >= 21 then 1 else 0 end), 0), "
                         "coalesce(sum(case when ivl < 21 and type = 2 then 1 else 0 end), 0), "
                         "coalesce(sum(case when ivl < 21 and type in (1,3) then 1 else 0 end), 0), "
-                        "0 "
+                        "0, "
+                        "coalesce(sum(case when queue != -1 then 1 else 0 end), 0), "
+                        "coalesce(sum(case when type = 0 and queue != -1 then 1 else 0 end), 0) "
                         "FROM cards GROUP BY did"
                     )
                     overdue_sum = None
                 for r in rows:
                     if r[0] is not None:
+                        did_key = int(r[0])
                         tot = int(r[1] or 0)
                         n_mat = int(r[2] or 0)
                         n_rev = int(r[3] or 0)
                         n_lrn = int(r[4] or 0)
                         n_nw = max(0, tot - n_mat - n_rev - n_lrn)
                         w_mast = n_mat * 1.0 + n_rev * 0.6 + n_lrn * 0.3
-                        direct_stats[int(r[0])] = (tot, w_mast, n_mat, n_rev, n_lrn, n_nw)
+                        direct_stats[did_key] = (tot, w_mast, n_mat, n_rev, n_lrn, n_nw)
+                        if len(r) >= 8:
+                            act_tot = max(0, int(r[6] or 0))
+                            uns_new = min(act_tot, max(0, int(r[7] or 0)))
+                            direct_study_counts[did_key] = (act_tot, uns_new)
+                        else:
+                            direct_study_counts[did_key] = (tot, n_nw)
                         if overdue_sum is not None:
                             overdue_sum += int(r[5] or 0)
                 if overdue_sum is not None:
                     self._last_overdue_count = overdue_sum
             except Exception:
                 self._last_overdue_count = None
+                direct_study_counts.clear()
 
-        # 自底向上缓存 (总数, 加权值, 已熟记, 复习中, 学习中, 新卡)
+        # 自底向上缓存 (总数, 加权值, 已熟记, 复习中, 学习中, 新卡) 与 (未暂停有效总数, 未学新卡数)
         subtree_stats: Dict[int, Tuple[int, float, int, int, int, int]] = {}
+        subtree_study_counts: Dict[int, Tuple[int, int]] = {}
         _EMPTY_STATS: Tuple[int, float, int, int, int, int] = (0, 0.0, 0, 0, 0, 0)
 
-        def compute_subtree_stats(node) -> Tuple[int, float, int, int, int, int]:
+        def compute_subtree_stats(node) -> Tuple[Tuple[int, float, int, int, int, int], Tuple[int, int]]:
             did = int(getattr(node, "deck_id", 0) or 0)
             own = list(direct_stats.get(did, _EMPTY_STATS))
+            own_act, own_uns = direct_study_counts.get(did, (0, 0))
             for child in getattr(node, "children", []):
-                child_stats = compute_subtree_stats(child)
+                child_stats, (c_act, c_uns) = compute_subtree_stats(child)
                 for i in range(6):
                     own[i] += child_stats[i]
+                own_act += c_act
+                own_uns += c_uns
             result = (
                 int(own[0]), float(own[1]),
                 int(own[2]), int(own[3]), int(own[4]), int(own[5]),
             )
+            study_pair = (int(own_act), int(own_uns))
             if did:
                 subtree_stats[did] = result
-            return result
+                subtree_study_counts[did] = study_pair
+            return result, study_pair
 
         compute_subtree_stats(tree)
 
@@ -1035,6 +1068,7 @@ class DeckService:
                         total_cards, weighted_mastered,
                         n_mature, n_review, n_learning, n_new,
                     ) = subtree_stats[did]
+                    active_cards, unseen_new_cards = subtree_study_counts.get(did, (total_cards, n_new))
                 else:
                     dids = [did] + [int(cid) for _, cid in col.decks.children(did)]
                     placeholders = ",".join("?" for _ in dids)
@@ -1042,7 +1076,9 @@ class DeckService:
                         f"SELECT count(*), "
                         f"coalesce(sum(case when ivl >= 21 then 1 else 0 end), 0), "
                         f"coalesce(sum(case when ivl < 21 and type = 2 then 1 else 0 end), 0), "
-                        f"coalesce(sum(case when ivl < 21 and type in (1,3) then 1 else 0 end), 0) "
+                        f"coalesce(sum(case when ivl < 21 and type in (1,3) then 1 else 0 end), 0), "
+                        f"coalesce(sum(case when queue != -1 then 1 else 0 end), 0), "
+                        f"coalesce(sum(case when type = 0 and queue != -1 then 1 else 0 end), 0) "
                         f"FROM cards WHERE did IN ({placeholders})",
                         *dids,
                     )
@@ -1052,6 +1088,12 @@ class DeckService:
                     n_learning = int(stats_row[3] or 0) if stats_row else 0
                     n_new = max(0, total_cards - n_mature - n_review - n_learning)
                     weighted_mastered = n_mature * 1.0 + n_review * 0.6 + n_learning * 0.3
+                    if stats_row and len(stats_row) >= 6:
+                        active_cards = max(0, int(stats_row[4] or 0))
+                        unseen_new_cards = min(active_cards, max(0, int(stats_row[5] or 0)))
+                    else:
+                        active_cards = total_cards
+                        unseen_new_cards = n_new
 
                 mastery = (
                     min(100, max(0, round((weighted_mastered / total_cards) * 100)))
@@ -1078,6 +1120,8 @@ class DeckService:
                     "depth": depth,
                     "isChild": depth > 0,
                     "totalCards": total_cards,
+                    "activeCards": active_cards,
+                    "unseenNewCards": unseen_new_cards,
                     "dueReview": due_review,
                     "dueNew": new_count,
                     "learnCount": learn_count,
@@ -1386,6 +1430,464 @@ class DeckService:
             "deckId": str(did),
             "options": self._serialize_deck_options(col, did),
         }
+
+    _MAX_STUDY_GOALS = 10
+    _MAX_STUDY_GOAL_DECKS = 20
+
+    @classmethod
+    def normalize_study_goals(cls, raw_goals: Any) -> List[Dict[str, Any]]:
+        """Validates, sanitizes, and deduplicates per-profile study countdown goals."""
+        if not isinstance(raw_goals, list):
+            return []
+
+        import re
+
+        normalized: List[Dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        seen_pinned = False
+
+        for idx, item in enumerate(raw_goals):
+            if len(normalized) >= cls._MAX_STUDY_GOALS:
+                break
+            if not isinstance(item, dict):
+                continue
+
+            title = str(item.get("title") or "").strip()[:40]
+            if not title:
+                continue
+
+            raw_date = str(item.get("targetDate") if item.get("targetDate") is not None else (item.get("target_date") or "")).strip()
+            try:
+                parsed_date = datetime.date.fromisoformat(raw_date)
+                target_date = parsed_date.isoformat()
+            except ValueError:
+                continue
+
+            raw_deck_ids = item.get("deckIds")
+            if raw_deck_ids is None:
+                raw_deck_ids = item.get("deck_ids")
+            deck_ids: List[str] = []
+            seen_dids: set[str] = set()
+            if isinstance(raw_deck_ids, list):
+                for raw_did in raw_deck_ids:
+                    did_str = str(raw_did or "").strip()
+                    if did_str.isdigit() and int(did_str) > 0 and did_str not in seen_dids:
+                        seen_dids.add(did_str)
+                        deck_ids.append(did_str)
+                        if len(deck_ids) >= cls._MAX_STUDY_GOAL_DECKS:
+                            break
+
+            raw_buffer = item.get("bufferDays") if item.get("bufferDays") is not None else item.get("buffer_days")
+            buffer_days = 7
+            if raw_buffer is not None and not isinstance(raw_buffer, bool):
+                try:
+                    buffer_days = max(0, min(60, int(raw_buffer)))
+                except (TypeError, ValueError):
+                    buffer_days = 7
+
+            archived = bool(item.get("archived", False))
+            pinned = bool(item.get("pinned", False)) and not archived
+            if pinned:
+                if seen_pinned:
+                    pinned = False
+                else:
+                    seen_pinned = True
+
+            raw_id = str(item.get("id") or "").strip()
+            clean_id = re.sub(r"[^A-Za-z0-9_-]", "", raw_id)[:48]
+            if not clean_id or clean_id in seen_ids:
+                digest = hashlib.sha1(f"{idx}:{title}:{target_date}".encode("utf-8")).hexdigest()[:8]
+                clean_id = f"goal_{idx}_{digest}"
+                while clean_id in seen_ids:
+                    clean_id = f"{clean_id}_x"
+            seen_ids.add(clean_id)
+
+            created_at = str(item.get("createdAt") if item.get("createdAt") is not None else (item.get("created_at") or "")).strip()[:32]
+            if not created_at:
+                created_at = datetime.date.today().isoformat()
+
+            normalized.append({
+                "id": clean_id,
+                "title": title,
+                "targetDate": target_date,
+                "deckIds": deck_ids,
+                "bufferDays": buffer_days,
+                "pinned": pinned,
+                "archived": archived,
+                "createdAt": created_at,
+            })
+
+        return normalized
+
+    @staticmethod
+    def _dedupe_bound_root_decks(
+        deck_ids: List[str],
+        deck_by_id: Dict[str, Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Deduplicates selected decks into minimal ancestor roots so parent+child never double-count."""
+        candidates: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        for did in deck_ids:
+            d = deck_by_id.get(did)
+            if d and did not in seen:
+                seen.add(did)
+                candidates.append(d)
+
+        if len(candidates) <= 1:
+            return candidates
+
+        selected_names = [str(d.get("fullName") or d.get("name") or "") for d in candidates]
+        roots: List[Dict[str, Any]] = []
+        for idx, d in enumerate(candidates):
+            full_name = selected_names[idx]
+            has_selected_ancestor = any(
+                other_idx != idx
+                and bool(other_name)
+                and full_name.startswith(other_name + "::")
+                for other_idx, other_name in enumerate(selected_names)
+            )
+            if not has_selected_ancestor:
+                roots.append(d)
+        return roots
+
+    def _resolve_direct_deck_study_counts(self, col) -> Dict[int, Tuple[int, int]]:
+        """Returns direct per-deck (active_total, unseen_new) excluding suspended cards (`queue = -1`)."""
+        cached = getattr(self, "_last_direct_deck_study_counts", None)
+        if isinstance(cached, dict) and cached:
+            return cached
+        counts: Dict[int, Tuple[int, int]] = {}
+        if col is not None and hasattr(col, "db") and hasattr(col.db, "all"):
+            try:
+                rows = col.db.all(
+                    "SELECT did, "
+                    "coalesce(sum(case when queue != -1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when type = 0 and queue != -1 then 1 else 0 end), 0) "
+                    "FROM cards GROUP BY did"
+                )
+                for r in rows or []:
+                    if r[0] is not None:
+                        act = max(0, int(r[1] or 0))
+                        uns = min(act, max(0, int(r[2] or 0)))
+                        counts[int(r[0])] = (act, uns)
+            except Exception:
+                counts = {}
+        return counts
+
+    @staticmethod
+    def _estimate_finish_date_skipping_vacation(
+        today_date: datetime.date,
+        study_days_needed: int,
+        vac_range: Optional[Tuple[datetime.date, datetime.date]],
+    ) -> Optional[datetime.date]:
+        """Computes calendar finish date given non-vacation study days needed (`today_date` is day 1)."""
+        if study_days_needed <= 0:
+            return None
+        if vac_range is None:
+            offset = study_days_needed - 1
+            return None if offset > 36500 else today_date + datetime.timedelta(days=offset)
+
+        v_start, v_end = vac_range
+        if v_end < today_date:
+            offset = study_days_needed - 1
+            return None if offset > 36500 else today_date + datetime.timedelta(days=offset)
+
+        pre_vac_days = max(0, (v_start - today_date).days)
+        if study_days_needed <= pre_vac_days:
+            offset = study_days_needed - 1
+            return None if offset > 36500 else today_date + datetime.timedelta(days=offset)
+
+        eff_vac_start = max(today_date, v_start)
+        vac_days_blocked = max(0, (v_end - eff_vac_start).days + 1)
+        offset = study_days_needed - 1 + vac_days_blocked
+        return None if offset > 36500 else today_date + datetime.timedelta(days=offset)
+
+    def build_study_goals_snapshot(
+        self,
+        *,
+        col: Any,
+        cfg: Dict[str, Any],
+        decks_list: List[Dict[str, Any]],
+        day_boundary: Dict[str, Any],
+        is_vacation_active: bool,
+        vacation_start: str = "",
+        vacation_end: str = "",
+    ) -> Dict[str, Any]:
+        """Builds normalized study countdown goals enriched with live deck pacing."""
+        goals = self.normalize_study_goals((cfg or {}).get("study_goals"))
+        logical_date_str = str((day_boundary or {}).get("logicalDate") or "").strip()
+        try:
+            today_date = datetime.date.fromisoformat(logical_date_str)
+        except ValueError:
+            today_date = datetime.date.today()
+            logical_date_str = today_date.isoformat()
+
+        vac_range: Optional[Tuple[datetime.date, datetime.date]] = None
+        if is_vacation_active and vacation_start and vacation_end:
+            try:
+                v_s = datetime.date.fromisoformat(vacation_start)
+                v_e = datetime.date.fromisoformat(vacation_end)
+                if v_e >= v_s and v_e >= today_date:
+                    vac_range = (v_s, v_e)
+            except ValueError:
+                vac_range = None
+
+        deck_by_id: Dict[str, Dict[str, Any]] = {}
+        preset_members: Dict[str, List[Tuple[str, str]]] = {}
+        for d in decks_list or []:
+            did_str = str(d.get("id") or "")
+            if not did_str:
+                continue
+            deck_by_id[did_str] = d
+            opts = d.get("options") or {}
+            p_id = str(opts.get("presetId") or "1")
+            full_name = str(d.get("fullName") or d.get("name") or "")
+            preset_members.setdefault(p_id, []).append((did_str, full_name))
+
+        direct_counts = self._resolve_direct_deck_study_counts(col)
+
+        def subtree_counts_for(root_deck: Dict[str, Any]) -> Tuple[int, int]:
+            root_id = str(root_deck.get("id") or "")
+            root_full = str(root_deck.get("fullName") or root_deck.get("name") or "")
+            if direct_counts:
+                act_sum = 0
+                uns_sum = 0
+                prefix = f"{root_full}::" if root_full else ""
+                for candidate in decks_list or []:
+                    c_id = str(candidate.get("id") or "")
+                    c_full = str(candidate.get("fullName") or candidate.get("name") or "")
+                    if c_id == root_id or (prefix and c_full.startswith(prefix)):
+                        try:
+                            c_act, c_uns = direct_counts.get(int(c_id), (0, 0))
+                        except (TypeError, ValueError):
+                            c_act, c_uns = (0, 0)
+                        act_sum += c_act
+                        uns_sum += c_uns
+                return act_sum, uns_sum
+
+            # Fallback for lightweight mock collections without SQLite `cards` rows
+            tot = max(0, int(root_deck.get("totalCards") or 0))
+            mb = root_deck.get("masteryBreakdown")
+            if isinstance(mb, dict):
+                est_new = min(tot, max(0, int(round(tot * float(mb.get("new", 0) or 0)))))
+                return tot, est_new
+            est_new = min(tot, max(0, int(root_deck.get("dueNew") or 0)))
+            return tot, est_new
+
+        enriched_goals: List[Dict[str, Any]] = []
+        for g in goals:
+            target_date = datetime.date.fromisoformat(g["targetDate"])
+            days_left = (target_date - today_date).days
+            buffer_days = int(g.get("bufferDays", 7))
+
+            if days_left > 0:
+                if buffer_days > 0 and days_left > buffer_days:
+                    new_card_window_days = days_left - buffer_days
+                    in_sprint_buffer = False
+                    effective_buffer_days = buffer_days
+                else:
+                    new_card_window_days = days_left
+                    in_sprint_buffer = bool(buffer_days > 0 and days_left <= buffer_days)
+                    effective_buffer_days = 0
+            else:
+                new_card_window_days = 0
+                in_sprint_buffer = False
+                effective_buffer_days = 0
+
+            vacation_overlap_days = 0
+            if new_card_window_days > 0 and vac_range is not None:
+                win_start = today_date
+                win_end = today_date + datetime.timedelta(days=new_card_window_days - 1)
+                ov_start = max(win_start, vac_range[0])
+                ov_end = min(win_end, vac_range[1])
+                if ov_end >= ov_start:
+                    vacation_overlap_days = (ov_end - ov_start).days + 1
+            effective_study_days = max(0, new_card_window_days - vacation_overlap_days)
+
+            bound_roots = self._dedupe_bound_root_decks(g.get("deckIds") or [], deck_by_id)
+            deck_pacings: List[Dict[str, Any]] = []
+            for d in bound_roots:
+                did_str = str(d.get("id") or "")
+                d_name = str(d.get("name") or "")
+                d_full = str(d.get("fullName") or d_name)
+                act_total, uns_new = subtree_counts_for(d)
+                studied_cnt = max(0, act_total - uns_new)
+                studied_pct = round((studied_cnt / act_total) * 100) if act_total > 0 else 0
+
+                opts = d.get("options") or {}
+                cur_new = max(0, int(opts.get("newPerDay", 20)))
+                preset_id = str(opts.get("presetId") or "1")
+                preset_name = str(opts.get("presetName") or "Default")
+                shared_names = [
+                    name
+                    for other_id, name in preset_members.get(preset_id, [])
+                    if other_id != did_str
+                ]
+
+                if uns_new == 0:
+                    d_status = "completed"
+                    suggested_new = cur_new
+                    shortfall = 0
+                    days_needed: Optional[int] = 0
+                elif days_left <= 0:
+                    d_status = "passed"
+                    suggested_new = cur_new
+                    shortfall = uns_new
+                    days_needed = math.ceil(uns_new / cur_new) if cur_new > 0 else None
+                else:
+                    denom_days = max(1, effective_study_days)
+                    suggested_new = math.ceil(uns_new / denom_days)
+                    days_needed = math.ceil(uns_new / cur_new) if cur_new > 0 else None
+                    shortfall = max(0, uns_new - cur_new * effective_study_days)
+                    d_status = (
+                        "on_track"
+                        if (cur_new > 0 and effective_study_days > 0 and shortfall == 0)
+                        else "behind"
+                    )
+
+                deck_pacings.append({
+                    "deckId": did_str,
+                    "deckName": d_name,
+                    "fullName": d_full,
+                    "activeTotal": act_total,
+                    "studiedCount": studied_cnt,
+                    "unseenNew": uns_new,
+                    "studiedPct": studied_pct,
+                    "currentNewPerDay": cur_new,
+                    "suggestedNewPerDay": suggested_new,
+                    "daysNeededAtCurrent": days_needed,
+                    "projectedShortfall": shortfall,
+                    "status": d_status,
+                    "presetId": preset_id,
+                    "presetName": preset_name,
+                    "isPresetShared": len(shared_names) > 0,
+                    "sharedDeckNames": shared_names,
+                })
+
+            total_act = sum(item["activeTotal"] for item in deck_pacings)
+            total_uns = sum(item["unseenNew"] for item in deck_pacings)
+            total_studied = sum(item["studiedCount"] for item in deck_pacings)
+            total_studied_pct = round((total_studied / total_act) * 100) if total_act > 0 else 0
+            cur_total = sum(item["currentNewPerDay"] for item in deck_pacings)
+            total_shortfall = sum(item["projectedShortfall"] for item in deck_pacings)
+            if total_shortfall > 0:
+                sug_total = sum(
+                    max(item["currentNewPerDay"], item["suggestedNewPerDay"])
+                    for item in deck_pacings
+                )
+            else:
+                sug_total = sum(item["suggestedNewPerDay"] for item in deck_pacings)
+
+            est_finish_str: Optional[str] = None
+            agg_days_needed: Optional[int] = 0 if total_uns == 0 else None
+            review_days_before_exam: Optional[int] = None
+
+            if not deck_pacings:
+                agg_status = "unbound"
+            elif total_uns == 0:
+                agg_status = "completed"
+                review_days_before_exam = max(0, days_left)
+            else:
+                has_zero_limit_pending = any(
+                    item["unseenNew"] > 0 and item["currentNewPerDay"] <= 0
+                    for item in deck_pacings
+                )
+                if not has_zero_limit_pending:
+                    agg_days_needed = max(
+                        int(item["daysNeededAtCurrent"] or 0)
+                        for item in deck_pacings
+                        if item["unseenNew"] > 0
+                    )
+                    est_dt = self._estimate_finish_date_skipping_vacation(
+                        today_date, agg_days_needed, vac_range
+                    )
+                    if est_dt is not None:
+                        est_finish_str = est_dt.isoformat()
+                        if days_left > 0:
+                            review_days_before_exam = max(0, (target_date - est_dt).days - 1)
+
+                if days_left <= 0:
+                    agg_status = "passed"
+                elif in_sprint_buffer:
+                    agg_status = "sprint"
+                elif total_shortfall == 0 and all(
+                    item["status"] in ("completed", "on_track") for item in deck_pacings
+                ):
+                    agg_status = "on_track"
+                else:
+                    agg_status = "behind"
+
+            enriched_goals.append({
+                **g,
+                "daysLeft": days_left,
+                "isToday": days_left == 0,
+                "isPassed": days_left < 0,
+                "pacing": {
+                    "hasBoundDecks": len(deck_pacings) > 0,
+                    "deckCount": len(deck_pacings),
+                    "activeTotal": total_act,
+                    "studiedCount": total_studied,
+                    "unseenNew": total_uns,
+                    "studiedPct": total_studied_pct,
+                    "bufferDays": buffer_days,
+                    "effectiveBufferDays": effective_buffer_days,
+                    "inSprintBuffer": in_sprint_buffer,
+                    "newCardWindowDays": new_card_window_days,
+                    "vacationOverlapDays": vacation_overlap_days,
+                    "effectiveStudyDays": effective_study_days,
+                    "currentNewPerDayTotal": cur_total,
+                    "suggestedNewPerDayTotal": sug_total,
+                    "projectedShortfall": total_shortfall,
+                    "daysNeededAtCurrent": agg_days_needed,
+                    "estimatedFinishDate": est_finish_str,
+                    "reviewDaysBeforeExam": review_days_before_exam,
+                    "status": agg_status,
+                    "decks": deck_pacings,
+                },
+            })
+
+        return {
+            "logicalDate": logical_date_str,
+            "goals": enriched_goals,
+        }
+
+    def get_study_goals_snapshot(self) -> Dict[str, Any]:
+        """Returns the live profile-scoped study countdown goals and deck pacing snapshot."""
+        cfg = self._get_config() or {}
+        col = self.col
+        if col is None:
+            return self.build_study_goals_snapshot(
+                col=None,
+                cfg=cfg,
+                decks_list=[],
+                day_boundary=read_day_timing(None),
+                is_vacation_active=False,
+            )
+
+        refresh_scheduler_if_needed(col)
+        day_boundary = read_day_timing(col)
+        decks_list = self._build_decks_list(col)
+        vacation_cfg = cfg.get("vacation_state", {}) or {}
+        is_vacation_active = bool(vacation_cfg.get("active", False))
+        if is_vacation_active and vacation_cfg.get("end_date"):
+            try:
+                v_end = datetime.date.fromisoformat(str(vacation_cfg["end_date"]))
+                logical_today = datetime.date.fromisoformat(
+                    str(day_boundary.get("logicalDate") or datetime.date.today().isoformat())
+                )
+                if (v_end - logical_today).days < 0:
+                    is_vacation_active = False
+            except Exception:
+                pass
+
+        return self.build_study_goals_snapshot(
+            col=col,
+            cfg=cfg,
+            decks_list=decks_list,
+            day_boundary=day_boundary,
+            is_vacation_active=is_vacation_active,
+            vacation_start=str(vacation_cfg.get("start_date") or ""),
+            vacation_end=str(vacation_cfg.get("end_date") or ""),
+        )
 
     def _build_heatmap_and_streak(self, col, cutoff: int, lang: str = "zh-CN") -> Dict[str, Any]:
         """Calculates 365-day review matrix, per-day accuracy, streak, and 7-day summary metrics."""
@@ -2281,11 +2783,20 @@ class DeckService:
     ) -> Dict[str, Any]:
         now = datetime.datetime.now()
         labels = cls._get_weekday_short_labels(lang)
+        day_boundary = read_day_timing(None)
+        empty_goals = cls(lambda: None, config_getter=lambda: cfg).build_study_goals_snapshot(
+            col=None,
+            cfg=cfg,
+            decks_list=[],
+            day_boundary=day_boundary,
+            is_vacation_active=False,
+        )
         return {
             "userName": profile_name,
             "greeting": cls._get_greeting(now.hour, lang),
             "dateDisplay": cls._format_date_display(now, lang),
-            "dayBoundary": read_day_timing(None),
+            "dayBoundary": day_boundary,
+            "studyGoals": empty_goals,
             "synced": False,
             "syncedAt": 0,
             "language": lang,

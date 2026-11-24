@@ -16,6 +16,13 @@ import {
 } from '../../i18n/translations';
 import { appActions, setAppState, useAppStore } from '../../stores/useAppStore';
 import { buildDeckScales } from '../../utils/deckPalette';
+import {
+  formatGoalDateShort,
+  getGoalCapsuleTone,
+  hasGoalPacingWarning,
+  resolveLocalLogicalDate,
+  selectPrimaryStudyGoal,
+} from '../../utils/studyGoals';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import {
@@ -266,6 +273,13 @@ export const DashboardView: React.FC = () => {
     () => dashboard.dateDisplay.replace(/(\d+)\s*月\s*(\d+)\s*日\s+/, '$1 月 $2 日 · '),
     [dashboard.dateDisplay]
   );
+  const studyGoalsList = dashboard.studyGoals?.goals || [];
+  const studyGoalLogicalDate =
+    dashboard.studyGoals?.logicalDate || resolveLocalLogicalDate(null);
+  const primaryStudyGoal = useMemo(
+    () => selectPrimaryStudyGoal(studyGoalsList),
+    [studyGoalsList]
+  );
   const dueReviewParts = useMemo(
     () => t('dueReviewPill', { n: '__N__' }).split('__N__'),
     [resolvedLang]
@@ -380,9 +394,173 @@ export const DashboardView: React.FC = () => {
                 </span>
               </div>
             ) : (
-              <p className={`text-[13px] ${subText} mt-1.5 font-medium`}>
-                {formattedDateDisplay}
-              </p>
+              <div className="dashboard-date-row flex items-center gap-2 flex-wrap mt-1.5">
+                <p className={`text-[13px] ${subText} font-medium`}>
+                  {formattedDateDisplay}
+                </p>
+                {!(isVacationActive && !peekNormalDashboard) && (
+                  primaryStudyGoal ? (() => {
+                    const goalTone = getGoalCapsuleTone(primaryStudyGoal);
+                    const goalWarn = hasGoalPacingWarning(primaryStudyGoal);
+                    const countdownText =
+                      primaryStudyGoal.isToday || primaryStudyGoal.daysLeft === 0
+                        ? t('studyGoalTodayShort')
+                        : primaryStudyGoal.isPassed || primaryStudyGoal.daysLeft < 0
+                        ? t('studyGoalPassedShort')
+                        : t('studyGoalDaysLeftShort', { n: primaryStudyGoal.daysLeft });
+                    const { pacing } = primaryStudyGoal;
+                    const verdictText = !pacing.hasBoundDecks
+                      ? t('studyGoalHoverVerdictUnbound')
+                      : pacing.status === 'completed'
+                      ? t('studyGoalHoverVerdictCompleted')
+                      : primaryStudyGoal.isPassed || primaryStudyGoal.daysLeft <= 0
+                      ? t('studyGoalHoverVerdictPassed')
+                      : goalWarn
+                      ? t('studyGoalHoverVerdictBehind', { n: pacing.suggestedNewPerDayTotal })
+                      : t('studyGoalHoverVerdictOnTrack');
+
+                    return (
+                      <>
+                        <span aria-hidden="true" className={`text-[12px] opacity-45 ${subText}`}>
+                          ·
+                        </span>
+                        <HoverCard
+                          size="md"
+                          side="bottom"
+                          align="start"
+                          offset={8}
+                          ariaLabel={primaryStudyGoal.title}
+                          content={
+                            <div className="space-y-2.5 text-[11.5px]">
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-[var(--text-primary)] truncate">
+                                    {primaryStudyGoal.title}
+                                  </div>
+                                  <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                                    {t('studyGoalHoverTargetDate')}:{' '}
+                                    {formatGoalDateShort(
+                                      primaryStudyGoal.targetDate,
+                                      resolvedLang,
+                                      studyGoalLogicalDate
+                                    )}
+                                  </div>
+                                </div>
+                                <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold tabular-nums bg-[var(--brand-soft)] text-[var(--brand-text)] shrink-0">
+                                  {countdownText}
+                                </span>
+                              </div>
+
+                              {pacing.hasBoundDecks && (
+                                <div className="space-y-1.5 pt-1.5 border-t border-[var(--border-subtle)]">
+                                  <div className="w-full h-1.5 rounded-full bg-[var(--dashboard-track)] overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full"
+                                      style={{
+                                        width: `${Math.max(
+                                          pacing.studiedPct,
+                                          pacing.studiedCount > 0 ? 4 : 0
+                                        )}%`,
+                                        backgroundColor:
+                                          pacing.status === 'completed'
+                                            ? 'var(--status-success)'
+                                            : 'var(--brand)',
+                                      }}
+                                    />
+                                  </div>
+                                  <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                                    <span className="text-[var(--text-secondary)]">
+                                      {t('studyGoalHoverProgress')}{' '}
+                                      <strong className="text-[var(--text-primary)]">
+                                        {pacing.studiedPct}%
+                                      </strong>
+                                    </span>
+                                    <span className="text-[var(--text-secondary)]">
+                                      {t('studyGoalHoverUnseenNew')}{' '}
+                                      <strong className="text-[var(--text-primary)]">
+                                        {pacing.unseenNew.toLocaleString()}
+                                      </strong>
+                                    </span>
+                                  </div>
+                                  {pacing.unseenNew > 0 && pacing.estimatedFinishDate && (
+                                    <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                                      {t('studyGoalHoverEstFinish')}:{' '}
+                                      {formatGoalDateShort(
+                                        pacing.estimatedFinishDate,
+                                        resolvedLang,
+                                        studyGoalLogicalDate
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              <div
+                                className={`text-[11px] font-medium leading-snug ${
+                                  goalWarn
+                                    ? 'text-[var(--status-warning-text)]'
+                                    : pacing.status === 'completed' || pacing.status === 'on_track'
+                                    ? 'text-[var(--status-success-text)]'
+                                    : 'text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                {verdictText}
+                              </div>
+                            </div>
+                          }
+                        >
+                          <button
+                            type="button"
+                            data-tone={goalTone}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={() =>
+                              appActions.openStudyGoalsModal(primaryStudyGoal.id, 'overview')
+                            }
+                            className="dashboard-goal-pill"
+                          >
+                            <svg
+                              className="w-3 h-3 shrink-0 opacity-80"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
+                              <line x1="4" y1="22" x2="4" y2="15" />
+                            </svg>
+                            <span className="truncate">{primaryStudyGoal.title}</span>
+                            <span aria-hidden="true" className="opacity-45">
+                              ·
+                            </span>
+                            <span className="font-semibold tabular-nums shrink-0">
+                              {countdownText}
+                            </span>
+                            {goalWarn && (
+                              <span
+                                aria-hidden="true"
+                                className="w-1.5 h-1.5 rounded-full bg-[var(--status-warning)] shrink-0"
+                              />
+                            )}
+                          </button>
+                        </HoverCard>
+                      </>
+                    );
+                  })() : (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={() => appActions.openStudyGoalsModal(null, 'create')}
+                      aria-label={t('studyGoalAddTriggerAria')}
+                      className="dashboard-goal-empty-trigger"
+                    >
+                      {t('studyGoalAddInlineBtn')}
+                    </button>
+                  )
+                )}
+              </div>
             )}
           </div>
           <GreetingVignette accentColor={accentColor} isDark={isDark} />

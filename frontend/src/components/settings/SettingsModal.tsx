@@ -8,6 +8,7 @@ import { UserAvatar } from '../common/UserAvatar';
 import { AvatarCropModal } from './AvatarCropModal';
 import { ReviewerDockPositionGlyph, ReviewerWidthGlyph } from '../reviewer/ReviewerView';
 import { usePresence } from '../../hooks/usePresence';
+import { selectPrimaryStudyGoal } from '../../utils/studyGoals';
 import { runThemeViewTransition } from '../../utils/viewTransition';
 import {
   formatAbsoluteSyncTooltip,
@@ -1138,6 +1139,40 @@ export const SettingsModal: React.FC = () => {
                   className="anki-switch shrink-0"
                 />
               </article>
+
+              {/* Study Countdowns & Exam Pacing */}
+              {(() => {
+                const allGoals = dashboard.studyGoals?.goals || [];
+                const activeGoalCount = allGoals.filter((g) => !g.archived).length;
+                const activePrimaryGoal = selectPrimaryStudyGoal(allGoals);
+                return (
+                  <article className={`rounded-xl border p-4 flex items-center justify-between gap-4 ${cardSurface}`}>
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-[13px] font-semibold settings-heading">
+                        {t('studyGoalSettingsCardTitle')}
+                      </div>
+                      <p className={`text-[11.5px] ${subText} leading-relaxed settings-helper-copy truncate`}>
+                        {activeGoalCount > 0 && activePrimaryGoal
+                          ? t('studyGoalSettingsCardActiveSub', {
+                              count: activeGoalCount,
+                              title: activePrimaryGoal.title,
+                            })
+                          : t('studyGoalSettingsCardEmptySub')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAppState({ settingsOpen: false });
+                        appActions.openStudyGoalsModal();
+                      }}
+                      className="btn-secondary !h-8 !px-3 !rounded-lg !text-[12px] shrink-0"
+                    >
+                      {t('studyGoalManageBtn')}
+                    </button>
+                  </article>
+                );
+              })()}
             </div>
           )}
 

@@ -51,6 +51,7 @@ PRIVATE_CONFIG_KEYS = {
     "safety_ticket",
     "last_sync_checked_map",
     "sandbox_notetype_ids",
+    "study_goals",
     "profile_states",
     "_legacy_unscoped_profile_state",
 }

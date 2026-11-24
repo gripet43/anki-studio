@@ -1265,3 +1265,19 @@ class BridgeRouter:
 
     def action_start_low_energy(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.vacation_service.start_low_energy_session(data)
+
+    # ---- Study Countdown & Exam Pacing Actions ----
+
+    def action_get_study_goals(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Returns profile-scoped study countdown goals and deck pacing calculations."""
+        return {"studyGoals": self.deck_service.get_study_goals_snapshot()}
+
+    def action_save_study_goals(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Validates, normalizes, persists profile-scoped study goals, and returns fresh pacing."""
+        raw_goals = (data or {}).get("goals")
+        normalized = DeckService.normalize_study_goals(raw_goals)
+        self._write_config({"study_goals": normalized})
+        return {
+            "saved": True,
+            "studyGoals": self.deck_service.get_study_goals_snapshot(),
+        }

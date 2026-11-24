@@ -1,0 +1,374 @@
+// ============================================================================
+// Dashboard Date-Row Study Countdown & Exam Pacing Calculator Tests
+// ============================================================================
+
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { eq, equal, ok, section, test } from '../harness';
+import type { DeckItem, StudyGoalItem } from '../../../frontend/src/bridge/pycmd';
+import { DashboardView } from '../../../frontend/src/components/dashboard/DashboardView';
+import { StudyGoalsModal } from '../../../frontend/src/components/dashboard/StudyGoalsModal';
+import { EMPTY_DASHBOARD } from '../../../frontend/src/data/mockData';
+import { getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
+import {
+  computeLiveGoalPreview,
+  computeOfflineStudyGoalsSnapshot,
+  getGoalCapsuleTone,
+  hasGoalPacingWarning,
+  partitionStudyGoals,
+  resolveDeckUnseenCount,
+  selectPrimaryStudyGoal,
+} from '../../../frontend/src/utils/studyGoals';
+
+section('study goals · primary selection, pacing forecast & SSR');
+
+const SAMPLE_DECKS: DeckItem[] = [
+  {
+    id: '10',
+    parentId: null,
+    name: 'Core',
+    fullName: 'Core',
+    depth: 0,
+    isChild: false,
+    totalCards: 100,
+    dueReview: 5,
+    dueNew: 10,
+    learnCount: 0,
+    reviewCount: 5,
+    mastery: 60,
+    masteryBreakdown: { mature: 0.4, review: 0.2, learning: 0, new: 0.4 }, // 40 unseen new
+    icon: 'book',
+    accent: 'indigo',
+    childrenCount: 1,
+    options: {
+      deckId: '10',
+      deckName: 'Core',
+      presetId: '1',
+      presetName: 'Default',
+      newPerDay: 10,
+      revPerDay: 200,
+      learningSteps: '1m 10m',
+      relearningSteps: '10m',
+      leechThreshold: 8,
+      desiredRetention: 0.9,
+    },
+  },
+  {
+    id: '12',
+    parentId: '10',
+    name: 'Sub',
+    fullName: 'Core::Sub',
+    depth: 1,
+    isChild: true,
+    totalCards: 40,
+    dueReview: 0,
+    dueNew: 5,
+    learnCount: 0,
+    reviewCount: 0,
+    mastery: 50,
+    masteryBreakdown: { mature: 0.5, review: 0, learning: 0, new: 0.5 },
+    icon: 'book',
+    accent: 'indigo',
+    childrenCount: 0,
+    options: {
+      deckId: '12',
+      deckName: 'Core::Sub',
+      presetId: '1',
+      presetName: 'Default',
+      newPerDay: 10,
+      revPerDay: 200,
+      learningSteps: '1m 10m',
+      relearningSteps: '10m',
+      leechThreshold: 8,
+      desiredRetention: 0.9,
+    },
+  },
+  {
+    id: '20',
+    parentId: null,
+    name: 'Vocab',
+    fullName: 'Vocab',
+    depth: 0,
+    isChild: false,
+    totalCards: 100,
+    dueReview: 0,
+    dueNew: 5,
+    learnCount: 0,
+    reviewCount: 0,
+    mastery: 40,
+    masteryBreakdown: { mature: 0.4, review: 0, learning: 0, new: 0.6 }, // 60 unseen new
+    icon: 'sparkles',
+    accent: 'emerald',
+    childrenCount: 0,
+    options: {
+      deckId: '20',
+      deckName: 'Vocab',
+      presetId: '2',
+      presetName: 'Intensive',
+      newPerDay: 5,
+      revPerDay: 200,
+      learningSteps: '1m 10m',
+      relearningSteps: '10m',
+      leechThreshold: 8,
+      desiredRetention: 0.9,
+    },
+  },
+];
+
+test('computeOfflineStudyGoalsSnapshot handles dedup, buffer, vacation deduction, and behind multi-deck totals', () => {
+  const snapshot = computeOfflineStudyGoalsSnapshot(
+    [
+      {
+        id: 'g1',
+        title: '考研初试',
+        targetDate: '2026-12-03', // logical today = 2026-11-23 -> daysLeft = 10
+        deckIds: ['10', '12', '20'], // '12' deduplicated under '10'
+        bufferDays: 3, // window = 7 days (Nov 23..Nov 29)
+        pinned: true,
+        archived: false,
+        createdAt: '2026-11-20',
+      },
+    ],
+    SAMPLE_DECKS,
+    '2026-11-23',
+    {
+      isActive: true,
+      startDate: '2026-11-25',
+      endDate: '2026-11-26', // overlaps 2 days -> effectiveStudyDays = 5
+      days: 2,
+      remainingDays: 2,
+      reason: '休整',
+      freezeNewCards: true,
+      frozenDates: [],
+    }
+  );
+
+  equal(snapshot.logicalDate, '2026-11-23');
+  equal(snapshot.goals.length, 1);
+  const goal = snapshot.goals[0];
+  equal(goal.daysLeft, 10);
+  equal(goal.pacing.deckCount, 2);
+  equal(goal.pacing.unseenNew, 100);
+  equal(goal.pacing.effectiveStudyDays, 5);
+  equal(goal.pacing.vacationOverlapDays, 2);
+  equal(goal.pacing.status, 'behind');
+  equal(goal.pacing.currentNewPerDayTotal, 15);
+  equal(goal.pacing.suggestedNewPerDayTotal, 22);
+  ok(goal.pacing.decks[0].isPresetShared, 'Core shares Default preset with Core::Sub');
+  ok(!goal.pacing.decks[1].isPresetShared, 'Vocab uses exclusive Intensive preset');
+  equal(hasGoalPacingWarning(goal), true);
+  equal(getGoalCapsuleTone(goal), 'neutral');
+});
+
+test('selectPrimaryStudyGoal & partitionStudyGoals follow pinned, nearest, and gentle expiry rules', () => {
+  const baseGoals = computeOfflineStudyGoalsSnapshot(
+    [
+      {
+        id: 'passed_recent',
+        title: '一模',
+        targetDate: '2026-11-20',
+        deckIds: [],
+        bufferDays: 7,
+        pinned: false,
+        archived: false,
+        createdAt: '2026-11-01',
+      },
+      {
+        id: 'far_pinned',
+        title: '二战目标',
+        targetDate: '2026-12-23',
+        deckIds: [],
+        bufferDays: 7,
+        pinned: true,
+        archived: false,
+        createdAt: '2026-11-01',
+      },
+      {
+        id: 'near_unpinned',
+        title: '英语四级',
+        targetDate: '2026-11-28',
+        deckIds: [],
+        bufferDays: 7,
+        pinned: false,
+        archived: false,
+        createdAt: '2026-11-01',
+      },
+      {
+        id: 'arch',
+        title: '已归档',
+        targetDate: '2026-12-01',
+        deckIds: [],
+        bufferDays: 7,
+        pinned: false,
+        archived: true,
+        createdAt: '2026-11-01',
+      },
+    ],
+    [],
+    '2026-11-23'
+  ).goals;
+
+  equal(selectPrimaryStudyGoal(baseGoals)?.id, 'far_pinned', 'pinned upcoming goal takes precedence');
+  const unpinned = baseGoals.map((g) => ({ ...g, pinned: false }));
+  equal(selectPrimaryStudyGoal(unpinned)?.id, 'near_unpinned', 'nearest upcoming wins when none pinned');
+  equal(getGoalCapsuleTone(baseGoals[2]), 'urgent', '1..7 days remaining yields urgent tone');
+
+  const onlyPassed = baseGoals.filter((g) => g.daysLeft < 0);
+  const partitionPassed = partitionStudyGoals(onlyPassed);
+  equal(partitionPassed.primaryGoal?.id, 'passed_recent');
+  equal(getGoalCapsuleTone(onlyPassed[0]), 'passed');
+  eq(partitionPassed.overviewGoals.map((g) => g.id), ['passed_recent']);
+
+  const allArchived = baseGoals.map((g) => ({ ...g, archived: true }));
+  equal(selectPrimaryStudyGoal(allArchived), null);
+});
+
+test('DashboardView and StudyGoalsModal render countdown triggers, capsule warning dot, vacation suppression, and modal views', () => {
+  const prevState = getAppState();
+  try {
+    // 1. Empty state renders hover-reveal add trigger alongside date
+    setAppState({
+      isInitialSyncing: false,
+      syncing: false,
+      resolvedLang: 'zh-CN',
+      decks: SAMPLE_DECKS,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        studyGoals: { logicalDate: '2026-11-23', goals: [] },
+      },
+    });
+    const emptyHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(emptyHtml.includes('dashboard-date-row'), 'Dashboard renders date-row wrapper');
+    ok(emptyHtml.includes('dashboard-goal-empty-trigger'), 'Empty state renders subtle + add countdown trigger');
+
+    // 2. Active goal with behind pacing renders capsule + warning dot
+    const populatedSnapshot = computeOfflineStudyGoalsSnapshot(
+      [
+        {
+          id: 'g_ssr',
+          title: '考研初试',
+          targetDate: '2026-12-03',
+          deckIds: ['10', '20'],
+          bufferDays: 3,
+          pinned: true,
+          archived: false,
+          createdAt: '2026-11-20',
+        },
+      ],
+      SAMPLE_DECKS,
+      '2026-11-23'
+    );
+    setAppState({
+      decks: SAMPLE_DECKS,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        studyGoals: populatedSnapshot,
+      },
+    });
+    const goalHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(goalHtml.includes('dashboard-goal-pill'), 'Dashboard renders goal capsule when goal exists');
+    ok(goalHtml.includes('考研初试'), 'Capsule displays goal title');
+    ok(goalHtml.includes('bg-[var(--status-warning)]'), 'Behind goal renders subtle warning dot');
+
+    // 3. Vacation Sanctuary hides countdown capsule completely
+    setAppState({
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        vacation: {
+          isActive: true,
+          startDate: '2026-11-23',
+          endDate: '2026-11-25',
+          days: 3,
+          remainingDays: 3,
+          reason: '休息',
+          freezeNewCards: true,
+          frozenDates: ['2026-11-23'],
+        },
+        studyGoals: populatedSnapshot,
+      },
+    });
+    const vacHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(!vacHtml.includes('dashboard-goal-pill'), 'Vacation Sanctuary suppresses countdown capsule');
+
+    // 4. StudyGoalsModal renders native <dialog> overview cleanly
+    setAppState({
+      studyGoalsModalOpen: true,
+      studyGoalsModalMode: 'overview',
+      studyGoalsInitialGoalId: 'g_ssr',
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        studyGoals: populatedSnapshot,
+      },
+    });
+    const modalHtml = renderToStaticMarkup(React.createElement(StudyGoalsModal));
+    ok(modalHtml.includes('class="study-goals-dialog"'), 'StudyGoalsModal renders native dialog class');
+    ok(modalHtml.includes('closedby="closerequest"'), 'StudyGoalsModal enforces closerequest policy');
+    ok(modalHtml.includes('考研初试'), 'StudyGoalsModal renders goal title and pacing breakdown');
+    ok(modalHtml.includes('Core'), 'StudyGoalsModal lists linked deck pacing rows');
+
+    // 5. Create wizard renders semantic 3-step stepper + <output> live feedback
+    setAppState({
+      studyGoalsModalOpen: true,
+      studyGoalsModalMode: 'create',
+      studyGoalsInitialGoalId: null,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        studyGoals: { logicalDate: '2026-11-23', goals: [] },
+      },
+    });
+    const wizardHtml = renderToStaticMarkup(React.createElement(StudyGoalsModal));
+    ok(wizardHtml.includes('study-goals-stepper'), 'Create wizard renders 3-step stepper');
+    ok(wizardHtml.includes('aria-current="step"'), 'Active wizard step declares aria-current="step"');
+    ok(wizardHtml.includes('<output'), 'Wizard renders native <output> live calculation element');
+    ok(wizardHtml.includes('aria-invalid="false"'), 'Untouched required fields initialize aria-invalid="false"');
+  } finally {
+    setAppState(prevState);
+  }
+});
+
+test('computeLiveGoalPreview uses exact activeCards/unseenNewCards and recalculates live as buffer & decks change', () => {
+  const exactDecks: DeckItem[] = [
+    {
+      ...SAMPLE_DECKS[0],
+      totalCards: 120, // includes 20 suspended cards
+      activeCards: 100,
+      unseenNewCards: 50,
+    },
+    {
+      ...SAMPLE_DECKS[2],
+      totalCards: 80,
+      activeCards: 75,
+      unseenNewCards: 25,
+    },
+  ];
+  eq(resolveDeckUnseenCount(exactDecks[0]), { activeCards: 100, unseenNew: 50 });
+
+  // Target in 17 days: buffer=7 -> 10 study days; 50 unseen -> 5/day
+  const p1 = computeLiveGoalPreview(
+    { title: '法考', targetDate: '2026-12-10', deckIds: ['10'], bufferDays: 7 },
+    exactDecks,
+    '2026-11-23'
+  );
+  ok(p1 !== null);
+  equal(p1!.pacing.activeTotal, 100);
+  equal(p1!.pacing.unseenNew, 50);
+  equal(p1!.pacing.effectiveStudyDays, 10);
+  equal(p1!.pacing.suggestedNewPerDayTotal, 5);
+
+  // Add second deck + increase buffer to 12 -> 5 study days; total unseen=75 -> D1 needs 10/d, D2 needs 5/d
+  const p2 = computeLiveGoalPreview(
+    { title: '法考', targetDate: '2026-12-10', deckIds: ['10', '20'], bufferDays: 12 },
+    exactDecks,
+    '2026-11-23'
+  );
+  ok(p2 !== null);
+  equal(p2!.pacing.activeTotal, 175);
+  equal(p2!.pacing.unseenNew, 75);
+  equal(p2!.pacing.effectiveStudyDays, 5);
+  equal(p2!.pacing.suggestedNewPerDayTotal, 15);
+});
