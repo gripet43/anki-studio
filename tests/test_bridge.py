@@ -5463,6 +5463,297 @@ class BridgeRouterAuditTest(unittest.TestCase):
         with unittest.mock.patch.object(sys, "platform", "darwin"):
             self.assertTrue(self._call("get_preferences")["data"]["reviewSwipeGestures"])
 
+    def test_61_css_head_script_sandbox_and_ciphertext_placeholder(self):
+        """GitHub #3: CSS 注入 <script> 必须在沙盒 <head> 执行，且脚本加密卡不把大段 Base64 密文泄露到普通回退与卡片库。"""
+        cipher_front = (
+            "U2FsdGVkX1+9xK2mN8pQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789=="
+        )
+        cipher_back = (
+            "U2FsdGVkX1+AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsTtUuVvWwXxYyZz0123456789+/AbCd=="
+        )
+        css_with_crypto = (
+            ".card { font-family: sans-serif; }</style>"
+            "<script>window.CryptoJS = { decrypt: function () { return 'decrypted question'; } };</script>"
+            "<style>"
+        )
+        enc_model = {
+            "id": 9901,
+            "name": "医学备考加密模板",
+            "type": 0,
+            "css": css_with_crypto,
+            "flds": [{"name": "Data"}, {"name": "Answer"}],
+            "tmpls": [
+                {
+                    "name": "Card 1",
+                    "qfmt": '<div id="q"></div><script>document.getElementById("q").textContent = CryptoJS.decrypt();</script>',
+                    "afmt": '<div id="a"></div><script>document.getElementById("a").textContent = CryptoJS.decrypt();</script>',
+                }
+            ],
+        }
+        plain_hash_model = {
+            "id": 9902,
+            "name": "Basic CS",
+            "type": 0,
+            "css": ".card { font-family: sans-serif; }",
+            "flds": [{"name": "Front"}, {"name": "Back"}],
+            "tmpls": [{"name": "Card 1", "qfmt": "{{Front}}", "afmt": "{{Back}}"}],
+        }
+
+        class _EncRenderOut:
+            question_text = (
+                '<div id="q"></div>'
+                '<script>document.getElementById("q").textContent = CryptoJS.decrypt();</script>'
+            )
+            answer_text = (
+                '<div id="a"></div>'
+                '<script>document.getElementById("a").textContent = CryptoJS.decrypt();</script>'
+            )
+            # 模拟 Anki sanitize 过 render_output().css 后剥掉 <script> 的情形
+            css = ".card { font-family: sans-serif; }"
+            question_av_tags = []
+            answer_av_tags = []
+
+        enc_note = MockNote(
+            9901,
+            {"Data": cipher_front, "Answer": cipher_back},
+            tags=["exam"],
+        )
+        enc_note.note_type = lambda: enc_model
+        enc_card = MockCard(9911, enc_note, queue=0, ctype=0)
+        enc_card.render_output = lambda *a, **k: _EncRenderOut()
+
+        sha_front = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        plain_note = MockNote(
+            9902,
+            {"Front": sha_front, "Back": "Empty string SHA-256"},
+            tags=["cs"],
+        )
+        plain_note.note_type = lambda: plain_hash_model
+        plain_card = MockCard(9912, plain_note, queue=0, ctype=0)
+
+        self.mock_col._cards[9911] = enc_card
+        self.mock_col._cards[9912] = plain_card
+        try:
+            # 1. Reviewer 序列化：needsSandbox=True、sandboxHeadHtml 含 CryptoJS、回退区为简洁占位、原始 fields 完好
+            rev_enc = self.router.review_service._serialize_review_card(
+                self.mock_col, 9911, lang="zh-CN"
+            )
+            self.assertIsNotNone(rev_enc)
+            self.assertTrue(rev_enc["needsSandbox"])
+            self.assertIn("window.CryptoJS", rev_enc["sandboxHeadHtml"])
+            self.assertNotIn("<script", rev_enc["sandboxCss"])
+            self.assertIn(".card", rev_enc["sandboxCss"])
+            self.assertIn("CryptoJS.decrypt()", rev_enc["sandboxFrontHtml"])
+            self.assertIn("加密卡片", rev_enc["front"])
+            self.assertNotIn("U2FsdGVkX1", rev_enc["front"])
+            self.assertNotIn("U2FsdGVkX1", rev_enc["frontHtml"])
+            self.assertNotIn("U2FsdGVkX1", rev_enc["meaning"])
+            self.assertNotIn("U2FsdGVkX1", rev_enc["backHtml"])
+            self.assertEqual(rev_enc["fields"]["Data"], cipher_front)
+
+            # 2. Library / Cmd+K 序列化：同样屏蔽密文乱码，不污染原始字段
+            lib_enc = self.router.search_service._serialize_library_card(
+                self.mock_col, 9911, self.temp_media, lang="en"
+            )
+            self.assertIsNotNone(lib_enc)
+            self.assertIn("Encrypted card", lib_enc["front"])
+            self.assertNotIn("U2FsdGVkX1", lib_enc["front"])
+            self.assertNotIn("U2FsdGVkX1", lib_enc["frontHtml"])
+            self.assertEqual(lib_enc["back"], "")
+            self.assertEqual(lib_enc["fields"]["Data"], cipher_front)
+
+            # 3. 无脚本的普通密码学卡片不可误判为加密卡片
+            rev_plain = self.router.review_service._serialize_review_card(
+                self.mock_col, 9912, lang="zh-CN"
+            )
+            self.assertIsNotNone(rev_plain)
+            self.assertFalse(rev_plain["needsSandbox"])
+            self.assertEqual(rev_plain["sandboxHeadHtml"], "")
+            self.assertEqual(rev_plain["front"], sha_front)
+
+            lib_plain = self.router.search_service._serialize_library_card(
+                self.mock_col, 9912, self.temp_media, lang="zh-CN"
+            )
+            self.assertIsNotNone(lib_plain)
+            self.assertEqual(lib_plain["front"], sha_front)
+        finally:
+            self.mock_col._cards.pop(9911, None)
+            self.mock_col._cards.pop(9912, None)
+
+    def test_62_vacation_limit_restore_error_reporting_and_manual_retry(self):
+        """GitHub #4: 休假冻结/恢复新卡限额优先走 update_config、逐个预设隔离报错、读回校验，并支持失败提示与手动一键重新恢复。"""
+        from anki_modern_os.bridge.vacation_service import VacationService
+
+        class _MultiPresetDecks:
+            def __init__(self):
+                self.configs = {
+                    1: {"id": 1, "name": "Default", "new": {"perDay": 20}},
+                    2: {"id": 2, "name": "Medical Preset", "new": {"perDay": 15}},
+                    3: {"id": 3, "name": "Vocab Preset", "new": {"perDay": 30}},
+                }
+                self.fail_ids = set()
+                self.silent_drop_ids = set()
+                self.update_config_calls = []
+                self.save_calls = []
+
+            def all_config(self):
+                # Return shallow copies with nested dict copies like Anki's Rust backend
+                return [
+                    {"id": c["id"], "name": c["name"], "new": dict(c["new"])}
+                    for c in self.configs.values()
+                ]
+
+            def get_config(self, conf_id):
+                c = self.configs.get(int(conf_id))
+                if not c:
+                    return None
+                return {"id": c["id"], "name": c["name"], "new": dict(c["new"])}
+
+            def update_config(self, conf):
+                cid = int(conf["id"])
+                self.update_config_calls.append((cid, conf.get("new", {}).get("perDay")))
+                if cid in self.fail_ids:
+                    raise RuntimeError("simulated preset write lock")
+                if cid in self.silent_drop_ids:
+                    return
+                self.configs[cid] = {
+                    "id": cid,
+                    "name": conf["name"],
+                    "new": dict(conf["new"]),
+                }
+
+            def save(self, conf):
+                self.save_calls.append(conf)
+
+        class _StubCol:
+            def __init__(self):
+                self.decks = _MultiPresetDecks()
+
+            def find_cards(self, _q):
+                return []
+
+        stub_col = _StubCol()
+        cfg_box = {}
+
+        def _write_cfg(patch):
+            cfg_box.update(patch)
+            return cfg_box
+
+        svc = VacationService(
+            col_getter=lambda: stub_col,
+            mw_getter=lambda: None,
+            config_getter=lambda: cfg_box,
+            config_writer=_write_cfg,
+        )
+
+        # 1. Start vacation with freezeNewCards=True: must call update_config (not legacy save)
+        start_res = svc.set_vacation({"days": 3, "freezeNewCards": True, "shiftReviewCards": False})
+        self.assertTrue(start_res["success"])
+        self.assertEqual(stub_col.decks.save_calls, [])
+        self.assertEqual([c["new"]["perDay"] for c in stub_col.decks.configs.values()], [0, 0, 0])
+        self.assertEqual(cfg_box["vacation_state"]["frozen_deck_limits"], {"1": 20, "2": 15, "3": 30})
+
+        # 2. Simulate Medical Preset (#2) failing on end_vacation: #1 and #3 MUST still restore, #2 MUST be reported
+        stub_col.decks.fail_ids = {2}
+        end_res = svc.end_vacation({})
+        self.assertTrue(end_res["success"])
+        self.assertFalse(end_res["limitRestoreOk"])
+        self.assertEqual(stub_col.decks.configs[1]["new"]["perDay"], 20)
+        self.assertEqual(stub_col.decks.configs[2]["new"]["perDay"], 0)
+        self.assertEqual(stub_col.decks.configs[3]["new"]["perDay"], 30)
+        self.assertEqual(len(end_res["limitRestoreFailedPresets"]), 1)
+        self.assertEqual(end_res["limitRestoreFailedPresets"][0]["name"], "Medical Preset")
+        self.assertIn("Medical Preset", end_res["message"])
+        self.assertNotIn("已恢复正常", end_res["message"])
+        self.assertIsNotNone(end_res["pendingLimitRestore"])
+        self.assertEqual(end_res["pendingLimitRestore"]["failedCount"], 1)
+
+        # get_vacation_status must surface pendingLimitRestore
+        status_after_fail = svc.get_vacation_status({})
+        self.assertFalse(status_after_fail["vacation"]["isActive"])
+        self.assertIsNotNone(status_after_fail["vacation"]["pendingLimitRestore"])
+        self.assertEqual(
+            status_after_fail["vacation"]["pendingLimitRestore"]["stuckPresets"][0]["target"],
+            15,
+        )
+
+        # 3. Silent persistence mismatch (no exception, but read-back still 0) must ALSO fail loudly
+        stub_col.decks.fail_ids = set()
+        stub_col.decks.silent_drop_ids = {2}
+        retry_mismatch = svc.restore_vacation_limits({})
+        self.assertFalse(retry_mismatch["success"])
+        self.assertFalse(retry_mismatch["limitRestoreOk"])
+        self.assertEqual(retry_mismatch["failedPresets"][0]["id"], "2")
+        self.assertIn("verification mismatch", retry_mismatch["failedPresets"][0]["error"])
+
+        # 4. Manual retry succeeds once backend is writable again
+        stub_col.decks.silent_drop_ids = set()
+        retry_ok = svc.restore_vacation_limits({})
+        self.assertTrue(retry_ok["success"])
+        self.assertTrue(retry_ok["limitRestoreOk"])
+        self.assertEqual(stub_col.decks.configs[2]["new"]["perDay"], 15)
+        self.assertIsNone(retry_ok["pendingLimitRestore"])
+        self.assertIsNone(svc.get_vacation_status({})["vacation"]["pendingLimitRestore"])
+
+        # 5. Legacy v1.7.4 silent-failure state (no limits_verified_restored flag, preset still 0) is auto-detected
+        stub_col.decks.configs[2]["new"]["perDay"] = 0
+        cfg_box["vacation_state"] = {
+            "active": False,
+            "freeze_new_cards": True,
+            "frozen_deck_limits": {"1": 20, "2": 15, "3": 30},
+        }
+        legacy_status = svc.get_vacation_status({})
+        self.assertIsNotNone(legacy_status["vacation"]["pendingLimitRestore"])
+        self.assertEqual(
+            legacy_status["vacation"]["pendingLimitRestore"]["stuckPresets"][0]["name"],
+            "Medical Preset",
+        )
+        # If user manually fixes it back in Anki, warning clears automatically
+        stub_col.decks.configs[2]["new"]["perDay"] = 15
+        self.assertIsNone(svc.get_vacation_status({})["vacation"]["pendingLimitRestore"])
+
+        # 6. Empty frozen_deck_limits snapshot with a 0-limit preset surfaces empty_snapshot warning & fallback restore
+        stub_col.decks.configs[2]["new"]["perDay"] = 0
+        cfg_box["vacation_state"] = {
+            "active": True,
+            "freeze_new_cards": True,
+            "frozen_deck_limits": {},
+        }
+        empty_end = svc.end_vacation({})
+        self.assertFalse(empty_end["limitRestoreOk"])
+        self.assertEqual(empty_end["pendingLimitRestore"]["reason"], "empty_snapshot")
+        self.assertFalse(empty_end["pendingLimitRestore"]["hasSavedLimits"])
+        # Without explicit fallback flag, restore_vacation_limits must not silently claim success
+        refused = svc.restore_vacation_limits({})
+        self.assertFalse(refused["success"])
+        # With explicit default fallback, restores 0-limit preset to 20/day
+        fallback_ok = svc.restore_vacation_limits({"useDefaultFallback": True, "fallbackLimit": 20})
+        self.assertTrue(fallback_ok["success"])
+        self.assertEqual(stub_col.decks.configs[2]["new"]["perDay"], 20)
+        self.assertIsNone(svc.get_vacation_status({})["vacation"]["pendingLimitRestore"])
+
+        # 7. reconcile_expired_vacation waits when col is None so frozen limits are never skipped
+        yesterday = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+        cfg_box["vacation_state"] = {
+            "active": True,
+            "end_date": yesterday,
+            "freeze_new_cards": True,
+            "frozen_deck_limits": {"1": 20},
+        }
+        svc_no_col = VacationService(
+            col_getter=lambda: None,
+            mw_getter=lambda: None,
+            config_getter=lambda: cfg_box,
+            config_writer=_write_cfg,
+        )
+        self.assertIsNone(svc_no_col.reconcile_expired_vacation())
+        self.assertTrue(cfg_box["vacation_state"]["active"])
+
+        # 8. Router exposes restore_vacation_limits action cleanly
+        res_router = self._call("restore_vacation_limits", {"dismiss": True})
+        self.assertEqual(res_router["status"], "success")
+        self.assertTrue(res_router["data"]["dismissed"])
+
 
 if __name__ == "__main__":
     unittest.main()

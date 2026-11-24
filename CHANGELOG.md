@@ -6,6 +6,16 @@
 
 ---
 
+## [v1.7.5] - 2026-11-24
+
+- **[Antigravity] 修复 CSS 注入头部脚本的动态解密/脚本卡渲染空白及密文乱码泄露（GitHub #3）**（改 [`bridge/media_utils.py`](bridge/media_utils.py)、[`bridge/review_service.py`](bridge/review_service.py)、[`bridge/search_service.py`](bridge/search_service.py)、[`frontend/src/bridge/pycmd.ts`](frontend/src/bridge/pycmd.ts)、[`frontend/src/utils/cardDebugInfo.ts`](frontend/src/utils/cardDebugInfo.ts)、[`frontend/src/components/reviewer/SandboxCardFrame.tsx`](frontend/src/components/reviewer/SandboxCardFrame.tsx)、[`frontend/src/components/reviewer/ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`frontend/src/components/zen/ZenReviewView.tsx`](frontend/src/components/zen/ZenReviewView.tsx) 及前后端回归测试）：
+  - **沙盒 `<head>` 头部脚本支持**：新增 `extract_model_css_script_html` 与 `SandboxRender.head_html`，从卡型 CSS 字段中安全抽取通过 `</style><script>...</script><style>` 注入的头部脚本（如 CryptoJS），当 `render_output().css` 已被 Anki 清洗时自动回退读取 `note_type()["css"]`，并在普通复习与禅模式沙盒的 `<head>` 中先于正文解析执行，同时改进 `extract_model_css_text` 保留断口前后全部 CSS 规则。
+  - **自动沙盒路由与密文回退清理**：新增卡型 CSS 含 `<script>`、模板 `createElement('script')` 动态加载及脚本卡型长段 Base64/Hex 密文的通用识别，自动启用沙盒渲染；在复习纯文本回退区与卡片库/Cmd+K 列表中以简洁占位替代大段密文乱码，完整保留原始 `fields` 字段且绝不误伤不含脚本的普通密码学/哈希卡片。
+
+- **[Antigravity] 修复休假模式结束后个别牌组预设新卡上限未恢复且静默吞错的问题（GitHub #4）**（改 [`bridge/vacation_service.py`](bridge/vacation_service.py)、[`bridge/router.py`](bridge/router.py)、[`bridge/deck_service.py`](bridge/deck_service.py)、[`frontend/src/bridge/pycmd.ts`](frontend/src/bridge/pycmd.ts)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/components/vacation/VacationModal.tsx`](frontend/src/components/vacation/VacationModal.tsx)、[`frontend/src/components/dashboard/DashboardView.tsx`](frontend/src/components/dashboard/DashboardView.tsx)、全量 16 语种词典及回归测试）：
+  - **官方 `update_config` 持久化、逐预设隔离与读回校验**：冻结/恢复牌组预设优先调用 `col.decks.update_config(conf)` 避免 `col.decks.save(conf)` 因缺少 `maxTaken` 键走错分支；改为逐个预设独立捕获错误并在写盘后读回验证 `new.perDay`，防止单个预设异常中断其余预设恢复；`reconcile_expired_vacation()` 在 `col is None` 时暂缓结案避免跳过限额恢复。
+  - **失败显式告警与一键手动重试恢复**：新增 `restore_vacation_limits` 动作与 `inspect_pending_limit_restore` 实时巡检（同时自动识别旧版遗留卡在 `0` 的预设，手动修复后自动消警）；当恢复失败或原快照为空且存在 `0` 限额预设时，结束/撤销休假不再假报成功，而是在休假弹窗与首页状态栏给出明确告警并提供「重新恢复新卡限额 / 按默认 20 张恢复 / 忽略提示」操作。
+
 ## [v1.7.4] - 2026-11-23
 
 - **[Antigravity] 修复学习页标题栏无法拖动窗口，并补齐侧栏模式顶边拖拽、牌组/统计页标题栏与浮层防误触保护**（改 [`frontend/src/components/reviewer/ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`frontend/src/utils/windowDrag.ts`](frontend/src/utils/windowDrag.ts)、[`frontend/src/components/decks/DecksView.tsx`](frontend/src/components/decks/DecksView.tsx)、[`frontend/src/components/stats/StatsView.tsx`](frontend/src/components/stats/StatsView.tsx)、[`tests/frontend/suite.ts`](tests/frontend/suite.ts)、[`tests/test_frontend_bundle.mjs`](tests/test_frontend_bundle.mjs)；新增 [`tests/frontend/specs/windowDrag.spec.ts`](tests/frontend/specs/windowDrag.spec.ts)）：

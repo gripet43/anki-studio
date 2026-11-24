@@ -894,6 +894,7 @@ export const ZenReviewView: React.FC = () => {
                   frontHtml={currentCard.sandboxFrontHtml || currentCard.frontHtml}
                   backHtml={currentCard.sandboxBackHtml || currentCard.backHtml}
                   cssText={currentCard.sandboxCss || ''}
+                  headHtml={currentCard.sandboxHeadHtml || ''}
                   mediaHttpBaseUrl={currentCard.sandboxMediaBaseUrl || envInfo?.mediaHttpBaseUrl}
                   preloadScripts={currentCard.sandboxPreloadScripts}
                   isFlipped={isCardFlipped}

@@ -2407,11 +2407,36 @@ export const appActions = {
   async endVacation() {
     setAppState({ isLoading: true });
     try {
-      const res = await callAnki<{ success: boolean; message?: string }>('end_vacation', {});
+      const res = await callAnki<{
+        success: boolean;
+        message?: string;
+        limitRestoreOk?: boolean;
+        limitRestoreWarning?: string;
+        limitRestoreFailedPresets?: Array<{ id: string; name: string }>;
+      }>('end_vacation', {});
       await appActions.refreshDashboard(false);
-      setAppState({ isLoading: false, vacationModalOpen: false });
+      const restoreFailed = res?.limitRestoreOk === false;
+      setAppState({
+        isLoading: false,
+        vacationModalOpen: restoreFailed ? true : false,
+        ...(restoreFailed ? { vacationModalTab: 'status' as const } : {}),
+      });
       appActions.syncCollection();
-      showToast(res?.message || tState('endVacationBtn'));
+      if (restoreFailed) {
+        const failedNames = (res?.limitRestoreFailedPresets || [])
+          .map((p) => p.name || `#${p.id}`)
+          .join(', ');
+        showToast(
+          res?.limitRestoreWarning ||
+            tState('vacationLimitRestoreFailedToast', {
+              n: (res?.limitRestoreFailedPresets || []).length || 1,
+              names: failedNames || '-',
+            })
+        );
+      } else {
+        showToast(res?.message || tState('endVacationBtn'));
+      }
+      return res;
     } catch (err: any) {
       setAppState({ isLoading: false });
       showToast(err?.message || tState('endVacationBtn'));
@@ -2421,15 +2446,88 @@ export const appActions = {
   async cancelVacation() {
     setAppState({ isLoading: true });
     try {
-      const res = await callAnki<{ success: boolean; message?: string }>('cancel_vacation', {});
+      const res = await callAnki<{
+        success: boolean;
+        message?: string;
+        limitRestoreOk?: boolean;
+        limitRestoreWarning?: string;
+        limitRestoreFailedPresets?: Array<{ id: string; name: string }>;
+      }>('cancel_vacation', {});
       await appActions.refreshDashboard(false);
-      setAppState({ isLoading: false, vacationModalOpen: false });
+      const restoreFailed = res?.limitRestoreOk === false;
+      setAppState({
+        isLoading: false,
+        vacationModalOpen: restoreFailed ? true : false,
+        ...(restoreFailed ? { vacationModalTab: 'status' as const } : {}),
+      });
       appActions.syncCollection();
-      showToast(res?.message || tState('vacationRevertBtn'));
+      if (restoreFailed) {
+        const failedNames = (res?.limitRestoreFailedPresets || [])
+          .map((p) => p.name || `#${p.id}`)
+          .join(', ');
+        showToast(
+          res?.limitRestoreWarning ||
+            tState('vacationLimitRestoreFailedToast', {
+              n: (res?.limitRestoreFailedPresets || []).length || 1,
+              names: failedNames || '-',
+            })
+        );
+      } else {
+        showToast(res?.message || tState('vacationRevertBtn'));
+      }
       return res;
     } catch (err: any) {
       setAppState({ isLoading: false });
       showToast(err?.message || tState('vacationRevertBtn'));
+    }
+  },
+
+  async restoreVacationLimits(opts?: {
+    useDefaultFallback?: boolean;
+    fallbackLimit?: number;
+    dismiss?: boolean;
+  }) {
+    setAppState({ isLoading: true });
+    try {
+      const res = await callAnki<{
+        success: boolean;
+        dismissed?: boolean;
+        limitRestoreOk?: boolean;
+        restoredDeckCount?: number;
+        failedPresets?: Array<{ id: string; name: string; error?: string }>;
+        message?: string;
+        error?: string;
+      }>('restore_vacation_limits', opts || {});
+      await appActions.refreshDashboard(false);
+      setAppState({ isLoading: false });
+      if (res?.dismissed) {
+        showToast(tState('vacationLimitRestoreDismissBtn'));
+        return res;
+      }
+      if (res?.success && res?.limitRestoreOk !== false) {
+        appActions.syncCollection();
+        showToast(
+          tState('vacationLimitRestoreSuccessToast', {
+            n: res.restoredDeckCount || 1,
+          })
+        );
+      } else {
+        const failedNames = (res?.failedPresets || [])
+          .map((p) => p.name || `#${p.id}`)
+          .join(', ');
+        showToast(
+          failedNames
+            ? tState('vacationLimitRestoreFailedToast', {
+                n: (res?.failedPresets || []).length,
+                names: failedNames,
+              })
+            : res?.message || res?.error || tState('vacationLimitRestoreWarningTitle')
+        );
+      }
+      return res;
+    } catch (err: any) {
+      setAppState({ isLoading: false });
+      showToast(err?.message || tState('vacationLimitRestoreWarningTitle'));
     }
   },
 

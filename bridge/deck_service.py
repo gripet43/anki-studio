@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from .day_rollover import read_day_timing, refresh_scheduler_if_needed
 from .media_utils import get_media_base_url, get_media_dir, get_media_http_base_url
 from .profile_config import resolve_custom_avatar
-from .vacation_service import effective_frozen_dates
+from .vacation_service import effective_frozen_dates, inspect_pending_limit_restore
 
 
 SUPPORTED_LANG_CODES = (
@@ -698,6 +698,7 @@ class DeckService:
                     "frozenDates": effective_frozen_dates(cfg),
                     "shiftedCardCount": int(vacation_cfg.get("shifted_card_count", 0)),
                     "createdAt": vacation_cfg.get("created_at", ""),
+                    "pendingLimitRestore": inspect_pending_limit_restore(col, vacation_cfg),
                 },
                 "backlog": {
                     "totalDue": total_due_review + total_due_new,

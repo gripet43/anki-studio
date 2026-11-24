@@ -1084,20 +1084,150 @@ CARD_ROOT_CLASS = "anki-native-card"
 CARD_FRONT_ROOT_CLASS = "anki-native-card-front"
 
 
+_HTML_COMMENT_OR_SCRIPT_RE = re.compile(
+    r"<!--[\s\S]*?-->|(<script\b[^>]*>[\s\S]*?</script\s*>)",
+    flags=re.I,
+)
+_OPAQUE_BASE64_RE = re.compile(r"^[A-Za-z0-9+/=_-]{64,}$")
+_OPAQUE_HEX_RE = re.compile(r"^(?:[0-9a-f]{64,}|[0-9A-F]{64,})$")
+_OPAQUE_TOKEN_SCAN_RE = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
+_URL_PREFIX_RE = re.compile(r"^(?:https?://|ftp://|mailto:|data:|file://|www\.)", flags=re.I)
+
+
+def extract_model_css_script_html(
+    raw_css: str, media_dir: str = "", http_base_url: str = ""
+) -> str:
+    """从模板 ``css`` 字段里抽出通过 ``</style><script>...</script><style>`` 注入的头部脚本。
+
+    部分第三方卡包（如加密题库把 CryptoJS 打进卡型 CSS 末尾）依赖 Anki 原生将 ``css`` 包进
+    ``<style>...</style>`` 的行为，借 ``</style><script>...`` 跳出样式表在 ``<head>`` 中提前执行。
+    这里采用单遍扫描跳过外部 HTML 注释、保留脚本内部字面 ``<!--``，并改写相对路径脚本 ``src``。
+    """
+    if not raw_css or "<script" not in raw_css.lower():
+        return ""
+    blocks = [
+        m.group(1).strip()
+        for m in _HTML_COMMENT_OR_SCRIPT_RE.finditer(raw_css)
+        if m.group(1)
+    ]
+    if not blocks:
+        return ""
+    joined = "\n".join(blocks)
+    if media_dir or http_base_url:
+        joined = resolve_media_script_src_for_sandbox(
+            joined, media_dir, http_base_url=http_base_url
+        )
+    return joined.strip()
+
+
+def has_model_css_script(raw_css: str) -> bool:
+    """判断模板 ``css`` 字段是否包含可执行（非注释）的 ``<script>`` 块。"""
+    return bool(extract_model_css_script_html(raw_css))
+
+
+def model_has_script_code(model: Any) -> bool:
+    """判断卡型模板（CSS 或任一正/反面模板）是否包含可执行 ``<script>`` 代码。"""
+    if not isinstance(model, dict):
+        return False
+    if has_model_css_script(str(model.get("css") or "")):
+        return True
+    try:
+        for tmpl in (model.get("tmpls") or []):
+            if not isinstance(tmpl, dict):
+                continue
+            qfmt = str(tmpl.get("qfmt") or "").lower()
+            afmt = str(tmpl.get("afmt") or "").lower()
+            if "<script" in qfmt or "<script" in afmt:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _is_opaque_cipher_token(token: str) -> bool:
+    if len(token) < 64:
+        return False
+    if _URL_PREFIX_RE.match(token):
+        return False
+    if _OPAQUE_HEX_RE.match(token) and len(token) % 2 == 0:
+        if re.search(r"[0-9]", token) and re.search(r"[a-fA-F]", token):
+            return len(set(token.lower())) >= 10
+        return False
+    if _OPAQUE_BASE64_RE.match(token):
+        if (
+            re.search(r"[A-Z]", token)
+            and re.search(r"[a-z]", token)
+            and re.search(r"[0-9]", token)
+            and len(set(token)) >= 16
+        ):
+            return True
+    return False
+
+
+def looks_like_opaque_ciphertext(raw_text: str) -> bool:
+    """判断文本是否主要是长段 Base64 / Hex 密文（如脚本运行时解密的题库字段）。
+
+    刻意要求同时满足字符集、长度（>= 64）与高字符多样性，并排除 URL，
+    仅用于配合脚本卡型避免把整屏密文乱码直接展示给用户。
+    """
+    if not raw_text or not isinstance(raw_text, str):
+        return False
+    plain = plain_text_of(raw_text) if "<" in raw_text else raw_text.strip()
+    if len(plain) < 64:
+        return False
+    if _URL_PREFIX_RE.match(plain):
+        return False
+    tokens = plain.split()
+    if not tokens:
+        return False
+    if len(tokens) == 1:
+        if _is_opaque_cipher_token(tokens[0]):
+            return True
+    elif all(len(t) >= 32 for t in tokens[:-1]):
+        # 兼容按固定列宽（如 64/76 字符）换行的多行 Base64/Hex 密文
+        joined = "".join(tokens)
+        if len(joined) >= 80 and _is_opaque_cipher_token(joined):
+            return True
+    # 兼容密文外层包了简短 JSON/分隔符前缀（密文占比 >= 70%）的场景
+    non_ws_len = sum(len(t) for t in tokens)
+    if non_ws_len >= 64:
+        cipher_chars = 0
+        for m in _OPAQUE_TOKEN_SCAN_RE.finditer(plain):
+            start = m.start()
+            prefix = plain[max(0, start - 10) : start].lower()
+            if "://" in prefix or "data:" in prefix:
+                continue
+            cand = m.group(0)
+            if _is_opaque_cipher_token(cand):
+                cipher_chars += len(cand)
+        if cipher_chars >= 64 and (cipher_chars / non_ws_len) >= 0.7:
+            return True
+    return False
+
+
+def encrypted_card_placeholder(lang: str = "zh-CN") -> str:
+    """加密/脚本动态生成卡片在纯文本回退区与卡片库列表中的简短友好占位文案。"""
+    return (
+        "加密卡片 · 由卡组脚本动态渲染"
+        if lang == "zh-CN"
+        else "Encrypted card · rendered by deck script"
+    )
+
+
 def extract_model_css_text(raw_css: str) -> str:
     """从模板 ``css`` 字段里抽出纯 CSS 文本。
 
-    第三方卡包（尤其 2016 年前后那批）把整段 HTML 写进 css 字段里：``</style>``、
-    ``<style>``、``<!-- 注释 -->``、甚至一段 ``<script>``。原样插进 ``<style>`` 会让
-    样式表在第一个 ``</style>`` 处提前闭合，后面的片段变成页面上的可见乱码。
-    这里按 ``<style>`` 块取内容；没有标签时按纯 CSS 处理。
+    第三方卡包（尤其 2016 年前后与脚本加密题库）会把整段 HTML/JS 写进 css 字段里：
+    ``</style>``、``<style>``、``<!-- 注释 -->``、甚至一段 ``<script>``。原样插进
+    ``<style>`` 会让样式表在第一个 ``</style>`` 处提前闭合，后面的片段变成页面上的可见乱码。
+    这里先单遍剥离注释与 ``<script>``，再模拟 Anki 原生外包 ``<style>...</style>`` 抽取所有样式块。
     """
     if not raw_css:
         return ""
-    text = re.sub(r"<!--[\s\S]*?-->", "", raw_css)
-    blocks = re.findall(r"<style\b[^>]*>([\s\S]*?)</style\s*>", text, flags=re.I)
-    if blocks:
-        text = "\n".join(blocks)
+    stripped = _HTML_COMMENT_OR_SCRIPT_RE.sub("", raw_css)
+    wrapped = f"<style>{stripped}</style>"
+    blocks = re.findall(r"<style\b[^>]*>([\s\S]*?)</style\s*>", wrapped, flags=re.I)
+    text = "\n".join(blocks) if blocks else stripped
     text = SCRIPT_BLOCK_RE.sub("", text)
     text = CSS_TAG_RE.sub("", text)
     return CSS_COMMENT_RE.sub("", text).strip()
@@ -1640,11 +1770,12 @@ def resolve_media_for_sandbox(
 
 
 class SandboxRender(NamedTuple):
-    """供 Track B 沙盒 iframe 渲染的正反面完整 HTML 与未裁剪模板样式表。"""
+    """供 Track B 沙盒 iframe 渲染的正反面完整 HTML、未裁剪模板样式表与头部脚本。"""
 
     question: str
     answer: str
     css: str
+    head_html: str = ""
 
 
 _SANDBOX_PROTECTED_BLOCK_RE = re.compile(
@@ -1704,7 +1835,7 @@ def render_sandbox_card_sides(
     card, media_dir: str = "", http_base_url: str = "", raw_output=None
 ) -> SandboxRender:
     """使用 Anki 原生 ``card.render_output()`` 生成保留 ``<script>`` 与交互逻辑的沙盒 HTML。"""
-    empty = SandboxRender("", "", "")
+    empty = SandboxRender("", "", "", "")
     if card is None and raw_output is None:
         return empty
     output = raw_output
@@ -1720,6 +1851,7 @@ def render_sandbox_card_sides(
 
         is_io_card = False
         card_cloze_ord = 1
+        model_css = ""
         if card is not None:
             card_cloze_ord = max(1, int(getattr(card, "ord", 0) or 0) + 1)
             try:
@@ -1731,8 +1863,10 @@ def render_sandbox_card_sides(
                 )
                 if isinstance(model_obj, dict):
                     is_io_card = is_image_occlusion_model(model_obj)
+                    model_css = _as_text(model_obj.get("css", ""))
             except Exception:
                 is_io_card = False
+                model_css = ""
 
         if (
             not is_io_card
@@ -1751,12 +1885,20 @@ def render_sandbox_card_sides(
 
         q_html = resolve_media_for_sandbox(q_raw, media_dir, http_base_url=http_base_url)
         a_html = resolve_media_for_sandbox(a_raw, media_dir, http_base_url=http_base_url)
+        effective_css = raw_css or model_css
         css_out = (
-            build_sandbox_card_css(raw_css, media_dir, http_base_url=http_base_url)
-            if raw_css
+            build_sandbox_card_css(effective_css, media_dir, http_base_url=http_base_url)
+            if effective_css
             else ""
         )
-        return SandboxRender(q_html, a_html, css_out)
+        head_html = extract_model_css_script_html(
+            raw_css, media_dir, http_base_url=http_base_url
+        )
+        if not head_html and model_css and model_css != raw_css:
+            head_html = extract_model_css_script_html(
+                model_css, media_dir, http_base_url=http_base_url
+            )
+        return SandboxRender(q_html, a_html, css_out, head_html)
     except Exception:
         return empty
 

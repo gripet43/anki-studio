@@ -18,9 +18,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .media_utils import (
     CLOZE_RE,
+    METADATA_FIELD_LOWER,
     convert_furigana_to_ruby,
+    encrypted_card_placeholder,
     get_media_dir,
     is_custom_styled_cloze_model,
+    looks_like_opaque_ciphertext,
+    model_has_script_code,
     plain_text_of,
     render_cloze_library_html,
     render_native_card_sides,
@@ -1811,6 +1815,30 @@ class SearchService:
             back_html, back_audio = self._rewrite_media_and_audio(
                 back_raw, media_dir, reveal_io_masks=True
             )
+            has_model_script = model_has_script_code(model)
+            if has_model_script:
+                has_opaque_field = any(
+                    looks_like_opaque_ciphertext(str(v or ""))
+                    for k, v in fields_dict.items()
+                    if k.strip().lower() not in METADATA_FIELD_LOWER
+                )
+                placeholder = encrypted_card_placeholder(lang)
+                placeholder_html = (
+                    f'<div class="text-[12px] text-[var(--text-secondary)]">'
+                    f"{html.escape(placeholder)}</div>"
+                )
+                if looks_like_opaque_ciphertext(front_clean) or (
+                    has_opaque_field and front_clean == empty_title
+                ):
+                    front_clean = placeholder
+                if looks_like_opaque_ciphertext(back_clean):
+                    back_clean = ""
+                if looks_like_opaque_ciphertext(front_html) or (
+                    has_opaque_field and not plain_text_of(front_html)
+                ):
+                    front_html = placeholder_html
+                if looks_like_opaque_ciphertext(back_html):
+                    back_html = ""
             # 模板渲染已经把 [sound:] 剥进 answer_av_tags，这里补回来并区分正反两面
             answer_audio = native.answer_audio if native else []
             question_audio = native.question_audio if native else []

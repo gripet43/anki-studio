@@ -21,16 +21,21 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .day_rollover import refresh_scheduler_if_needed
 from .media_utils import (
     CLOZE_RE,
+    METADATA_FIELD_LOWER,
     NativeRender,
     SandboxRender,
     _av_filenames,
     convert_furigana_to_ruby,
+    encrypted_card_placeholder,
     extract_native_io_extra_html,
     find_sandbox_preload_scripts,
     get_media_dir,
     get_media_http_base_url,
+    has_model_css_script,
     is_custom_styled_cloze_model,
     iter_cloze_spans,
+    looks_like_opaque_ciphertext,
+    model_has_script_code,
     plain_text_of,
     render_cloze_html,
     render_native_card_sides,
@@ -45,6 +50,11 @@ from .media_utils import (
     split_native_cloze_answer,
     style_native_cloze_spans,
     wrap_card_with_styles,
+)
+
+_DYNAMIC_SCRIPT_LOADER_RE = re.compile(
+    r"""createElement\s*\(\s*['"]script['"]\s*\)""",
+    flags=re.I,
 )
 
 
@@ -1000,12 +1010,15 @@ class ReviewService:
 
     @staticmethod
     def _template_needs_script_shim(model) -> bool:
-        """模板正文高度依赖前端脚本生成（gData 选择题、Image Occlusion Enhanced、Enhanced Cloze、Cloze Overlapping 等）时返回 True。
+        """模板正文高度依赖前端脚本生成（gData 选择题、Image Occlusion Enhanced、Enhanced Cloze、Cloze Overlapping、CSS 注入头部脚本、动态脚本加载等）时返回 True。
 
-        这类模板把正文/选项/遮罩放在隐藏容器里，再用脚本渲染交互内容；默认渲染会剥掉
-        ``<script>`` 导致空白或只剩外壳，因此自动路由到安全沙盒执行。
+        这类模板把正文/选项/遮罩或解密逻辑交由前端脚本执行；默认渲染会剥掉
+        ``<script>`` 导致空白、报错或只剩外壳，因此自动路由到安全沙盒执行。
         """
         try:
+            css_blob = str(model.get("css") or "")
+            if has_model_css_script(css_blob):
+                return True
             parts = []
             for tmpl in (model.get("tmpls") or []):
                 parts.append(str(tmpl.get("qfmt") or ""))
@@ -1034,6 +1047,9 @@ class ReviewService:
         if "cloze-js-rendered" in lowered or "cloze-overlapping-config" in lowered:
             return True
         if "cloze overlapping" in model_name_lower:
+            return True
+        # 5. 运行时动态挂载外部/本地脚本（如 createElement('script') 拉取解密或渲染脚本）
+        if _DYNAMIC_SCRIPT_LOADER_RE.search(blob):
             return True
         return False
 
@@ -1359,7 +1375,7 @@ class ReviewService:
             )
 
             sandbox_render = (
-                SandboxRender("", "", "")
+                SandboxRender("", "", "", "")
                 if (io_front or raw_output is None)
                 else render_sandbox_card_sides(
                     card, media_dir, http_base_url=http_base_url, raw_output=raw_output
@@ -1377,13 +1393,73 @@ class ReviewService:
                     _rq = _rq()
                 raw_q_text = str(_rq or "")
 
+            has_model_script = bool(
+                model_has_script_code(model)
+                or sandbox_render.head_html
+                or "<script" in raw_q_text.lower()
+            )
+            has_opaque_ciphertext_field = bool(
+                has_model_script
+                and (
+                    looks_like_opaque_ciphertext(parsed["frontPlain"])
+                    or looks_like_opaque_ciphertext(parsed["meaningPlain"])
+                    or any(
+                        looks_like_opaque_ciphertext(str(v or ""))
+                        for k, v in fields_dict.items()
+                        if k.strip().lower() not in METADATA_FIELD_LOWER
+                    )
+                )
+            )
+
             needs_sandbox = bool(
                 (
                     self._template_needs_script_shim(model)
                     or self._question_hides_body_without_script(raw_q_text)
+                    or bool(sandbox_render.head_html)
+                    or has_opaque_ciphertext_field
                 )
                 and (sandbox_render.question or sandbox_render.answer)
             )
+
+            front_plain_out = parsed["frontPlain"]
+            reading_out = parsed["reading"]
+            meaning_plain_out = parsed["meaningPlain"]
+            etymology_out = parsed["etymology"]
+            example_out = parsed["example"]
+            extra_hint_out = parsed["extraHint"]
+            front_html_out = parsed["frontHtml"]
+            front_answer_html_out = parsed["frontAnswerHtml"]
+            back_html_out = parsed["backHtml"]
+            if has_model_script:
+                placeholder = encrypted_card_placeholder(lang)
+                placeholder_html = (
+                    f'<div class="text-[13px] text-[var(--text-secondary)]">'
+                    f"{html.escape(placeholder)}</div>"
+                )
+                if looks_like_opaque_ciphertext(front_plain_out) or (
+                    has_opaque_ciphertext_field and not front_plain_out
+                ):
+                    front_plain_out = placeholder
+                if looks_like_opaque_ciphertext(front_html_out) or (
+                    has_opaque_ciphertext_field and not plain_text_of(front_html_out)
+                ):
+                    front_html_out = placeholder_html
+                if looks_like_opaque_ciphertext(front_answer_html_out) or (
+                    has_opaque_ciphertext_field and not plain_text_of(front_answer_html_out)
+                ):
+                    front_answer_html_out = placeholder_html
+                if looks_like_opaque_ciphertext(meaning_plain_out):
+                    meaning_plain_out = ""
+                if looks_like_opaque_ciphertext(back_html_out):
+                    back_html_out = ""
+                if looks_like_opaque_ciphertext(reading_out):
+                    reading_out = ""
+                if looks_like_opaque_ciphertext(etymology_out):
+                    etymology_out = ""
+                if looks_like_opaque_ciphertext(example_out):
+                    example_out = ""
+                if looks_like_opaque_ciphertext(extra_hint_out):
+                    extra_hint_out = ""
 
             sibling_cids = (
                 [int(x) for x in note.card_ids()]
@@ -1411,19 +1487,20 @@ class ReviewService:
                 "deckId": str(deck["id"]),
                 "deckName": deck["name"].split("::")[-1],
                 "fullDeckName": deck["name"],
-                "front": parsed["frontPlain"],
-                "reading": parsed["reading"],
-                "meaning": parsed["meaningPlain"],
-                "etymology": parsed["etymology"],
-                "example": parsed["example"],
-                "extraHint": parsed["extraHint"],
-                "frontHtml": parsed["frontHtml"],
-                "frontAnswerHtml": parsed["frontAnswerHtml"],
-                "backHtml": parsed["backHtml"],
+                "front": front_plain_out,
+                "reading": reading_out,
+                "meaning": meaning_plain_out,
+                "etymology": etymology_out,
+                "example": example_out,
+                "extraHint": extra_hint_out,
+                "frontHtml": front_html_out,
+                "frontAnswerHtml": front_answer_html_out,
+                "backHtml": back_html_out,
                 "replaceFrontOnFlip": replace_front_on_flip,
                 "sandboxFrontHtml": sandbox_render.question,
                 "sandboxBackHtml": sandbox_render.answer,
                 "sandboxCss": sandbox_render.css,
+                "sandboxHeadHtml": sandbox_render.head_html,
                 "sandboxMediaBaseUrl": http_base_url,
                 "sandboxPreloadScripts": sandbox_preload_scripts,
                 "needsSandbox": needs_sandbox,
@@ -1873,6 +1950,8 @@ class ReviewService:
                 "templateDetectionFlags": {
                     "needsScriptShim": self._template_needs_script_shim(model),
                     "hasScriptTag": "<script" in tmpl_blob,
+                    "hasCssScript": has_model_css_script(str(model.get("css", "") or "")),
+                    "hasDynamicScriptLoader": bool(_DYNAMIC_SCRIPT_LOADER_RE.search(tmpl_blob)),
                     "hasGData": "gdata" in tmpl_blob,
                     "hasImageOcclusionKeyword": (
                         "image-occlusion" in tmpl_blob

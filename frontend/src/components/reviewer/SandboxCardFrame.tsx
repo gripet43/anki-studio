@@ -9,6 +9,7 @@ interface SandboxCardFrameProps {
   frontHtml: string;
   backHtml: string;
   cssText: string;
+  headHtml?: string;
   mediaHttpBaseUrl?: string;
   preloadScripts?: string[];
   isFlipped: boolean;
@@ -56,6 +57,7 @@ export interface BuildSandboxSrcDocParams {
   cardOrd?: number;
   initialBody: string;
   cssText: string;
+  headHtml?: string;
   isDark: boolean;
   initialZoom: number;
   initialIsFlipped?: boolean;
@@ -68,6 +70,7 @@ export function buildSandboxSrcDoc({
   cardOrd,
   initialBody,
   cssText,
+  headHtml,
   isDark,
   initialZoom,
   initialIsFlipped = false,
@@ -816,6 +819,7 @@ ${preloadScriptTags}
     var scripts = Array.prototype.slice.call(container.querySelectorAll('script'));
     scripts.forEach(function(oldScript) {
       var newScript = document.createElement('script');
+      newScript.async = false;
       Array.prototype.slice.call(oldScript.attributes).forEach(function(attr) {
         newScript.setAttribute(attr.name, attr.value);
       });
@@ -1091,7 +1095,7 @@ ${preloadScriptTags}
   });
 })();
 </script>
-</head>
+${headHtml ? `${headHtml}\n` : ''}</head>
 <body class="${bodyClass}">
   <div id="qa">${renderLatexInSandboxHtml(initialBody)}</div>
 </body>
@@ -1104,6 +1108,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   frontHtml,
   backHtml,
   cssText,
+  headHtml,
   mediaHttpBaseUrl,
   preloadScripts,
   isFlipped,
@@ -1139,6 +1144,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
         cardOrd,
         initialBody: initialSideHtmlRef.current || '',
         cssText,
+        headHtml,
         isDark,
         initialZoom: initialScaleRef.current || 1,
         initialIsFlipped: initialFlippedRef.current,
@@ -1146,7 +1152,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
         preloadScripts,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cardId, cardOrd, cssText, isDark, mediaHttpBaseUrl, preloadKey]
+    [cardId, cardOrd, cssText, headHtml, isDark, mediaHttpBaseUrl, preloadKey]
   );
 
   // Swap #qa in-place on flip without reloading the iframe (prevents white flash!)

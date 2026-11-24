@@ -184,6 +184,21 @@ export interface HeatmapCell {
   isStreakFrozen?: boolean;
 }
 
+export interface VacationStuckPreset {
+  id: string;
+  name: string;
+  target: number;
+  actual: number | null;
+  error?: string;
+}
+
+export interface VacationPendingLimitRestore {
+  reason: 'restore_failed' | 'empty_snapshot' | 'collection_unavailable' | string;
+  hasSavedLimits: boolean;
+  stuckPresets: VacationStuckPreset[];
+  failedCount: number;
+}
+
 export interface VacationState {
   isActive: boolean;
   startDate: string;
@@ -195,6 +210,7 @@ export interface VacationState {
   frozenDates: string[];
   shiftedCardCount?: number;
   createdAt?: string;
+  pendingLimitRestore?: VacationPendingLimitRestore | null;
 }
 
 export interface BacklogStatus {
@@ -550,6 +566,8 @@ export interface ReviewCardItem {
   sandboxFrontHtml?: string;
   sandboxBackHtml?: string;
   sandboxCss?: string;
+  /** 从卡型 CSS 中抽出的头部脚本（如 `</style><script>...</script><style>` 注入的 CryptoJS），在沙盒 `<head>` 先于正文执行。 */
+  sandboxHeadHtml?: string;
   /** 本地 HTTP 媒体服务根地址（用于沙盒内动态相对脚本路径改写）。 */
   sandboxMediaBaseUrl?: string;
   /** 按需预载的本地媒体脚本 URL 列表（如 jQuery 模板使用的 _jquery.min.js）。 */

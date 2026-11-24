@@ -2024,4 +2024,41 @@ assert(
   'ReviewerView (active + session-complete headers + side-stage top strip), DecksView, and StatsView headers must bind window drag + double-click maximize with popover protection'
 );
 
+const reviewServicePySrc = readText(
+  path.resolve(ADDON_ROOT, 'bridge/review_service.py')
+);
+const searchServicePySrc = readText(
+  path.resolve(ADDON_ROOT, 'bridge/search_service.py')
+);
+assert(
+  mediaUtilsPySrc.includes('def extract_model_css_script_html') &&
+    mediaUtilsPySrc.includes('def looks_like_opaque_ciphertext') &&
+    reviewServicePySrc.includes('"sandboxHeadHtml"') &&
+    searchServicePySrc.includes('looks_like_opaque_ciphertext') &&
+    sandboxFrameSrc.includes('headHtml?: string;') &&
+    reviewerSrc.includes('headHtml={currentCard.sandboxHeadHtml') &&
+    zenReviewSrc.includes('headHtml={currentCard.sandboxHeadHtml') &&
+    jsBundle.includes('sandboxHeadHtml'),
+  'CSS head-script extraction (sandboxHeadHtml) and opaque ciphertext placeholder must be wired across backend, ReviewerView, ZenReviewView, SandboxCardFrame, and compiled web/'
+);
+
+const vacationServicePySrc = readText(
+  path.resolve(ADDON_ROOT, 'bridge/vacation_service.py')
+);
+const vacationModalSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/vacation/VacationModal.tsx')
+);
+assert(
+  vacationServicePySrc.includes('def _persist_deck_config') &&
+    vacationServicePySrc.includes('def inspect_pending_limit_restore') &&
+    vacationServicePySrc.includes('def restore_vacation_limits') &&
+    routerPySrc.includes('def action_restore_vacation_limits') &&
+    storeSrc.includes('restore_vacation_limits') &&
+    vacationModalSrc.includes('vacationLimitRestoreWarningTitle') &&
+    dashboardSrc.includes('vacationLimitRestoreDashboardPill') &&
+    jsBundle.includes('restore_vacation_limits') &&
+    jsBundle.includes('vacationLimitRestoreWarningTitle'),
+  'Vacation limit restore error reporting, update_config persistence, and manual retry UI must be wired across backend, VacationModal, DashboardView, and compiled web/'
+);
+
 console.log('[Part 1 Guardrails + 9 UX Enhancements Audit Suite] ALL CHECKS PASSED!');

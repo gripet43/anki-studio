@@ -24,6 +24,7 @@ export const VacationModal: React.FC = () => {
 
   const vacation = store.dashboard.vacation;
   const isAlreadyActive = Boolean(vacation?.isActive);
+  const pendingLimitRestore = !isAlreadyActive ? vacation?.pendingLimitRestore ?? null : null;
   const vacationHistory = store.dashboard.vacationHistory || [];
 
   const [activeTab, setActiveTab] = useState<'status' | 'history'>(
@@ -160,6 +161,27 @@ export const VacationModal: React.FC = () => {
     try {
       await appActions.cancelVacation();
       setConfirmAction(null);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRetryRestoreLimits = async () => {
+    setIsSubmitting(true);
+    try {
+      const hasSaved = Boolean(pendingLimitRestore?.hasSavedLimits);
+      await appActions.restoreVacationLimits(
+        hasSaved ? {} : { useDefaultFallback: true, fallbackLimit: 20 }
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDismissRestoreWarning = async () => {
+    setIsSubmitting(true);
+    try {
+      await appActions.restoreVacationLimits({ dismiss: true });
     } finally {
       setIsSubmitting(false);
     }
@@ -411,6 +433,78 @@ export const VacationModal: React.FC = () => {
             ) : (
               /* SETUP NEW VACATION — 3-Tier Clean Studio Hierarchy */
               <div className="space-y-3.5">
+                {pendingLimitRestore && pendingLimitRestore.failedCount > 0 && (() => {
+                  const presetList = pendingLimitRestore.stuckPresets || [];
+                  const namesSummary = presetList
+                    .map((p) =>
+                      pendingLimitRestore.hasSavedLimits
+                        ? `${p.name} (0 → ${p.target})`
+                        : p.name
+                    )
+                    .join(', ') || '-';
+                  return (
+                    <div
+                      role="alert"
+                      className="p-4 rounded-xl border bg-[var(--status-warning-soft)] border-[var(--status-warning)]/35 space-y-2.5"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <svg
+                          className="w-4 h-4 text-[var(--status-warning-text)] shrink-0 mt-0.5"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                          <line x1="12" y1="9" x2="12" y2="13" />
+                          <line x1="12" y1="17" x2="12.01" y2="17" />
+                        </svg>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-[12.5px] font-semibold text-[var(--status-warning-text)]">
+                            {t('vacationLimitRestoreWarningTitle')}
+                          </div>
+                          <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed text-pretty">
+                            {pendingLimitRestore.hasSavedLimits
+                              ? t('vacationLimitRestoreWarningSub', {
+                                  n: pendingLimitRestore.failedCount,
+                                  names: namesSummary,
+                                })
+                              : t('vacationLimitRestoreEmptySub', {
+                                  n: pendingLimitRestore.failedCount,
+                                  names: namesSummary,
+                                })}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={handleDismissRestoreWarning}
+                          disabled={isSubmitting}
+                          className="btn-secondary vacation-action-btn !h-8 !px-3 !text-[11.5px]"
+                        >
+                          {t('vacationLimitRestoreDismissBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleRetryRestoreLimits}
+                          disabled={isSubmitting}
+                          className="vacation-action-btn !h-8 px-3.5 rounded-lg bg-[var(--status-warning)] text-white text-[11.5px] font-semibold cursor-pointer transition-opacity hover:opacity-92 disabled:opacity-60"
+                        >
+                          {isSubmitting
+                            ? t('processingText')
+                            : pendingLimitRestore.hasSavedLimits
+                            ? t('vacationLimitRestoreRetryBtn')
+                            : t('vacationLimitRestoreDefaultBtn')}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Tier 1: Duration Selector (Presets + Studio Range Slider) */}
                 <StudioDurationControl
                   heading={t('vacationDurationLabel')}

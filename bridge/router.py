@@ -1248,6 +1248,9 @@ class BridgeRouter:
     def action_cancel_vacation(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.vacation_service.cancel_vacation(data)
 
+    def action_restore_vacation_limits(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.vacation_service.restore_vacation_limits(data)
+
     def action_get_vacation_history(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.vacation_service.get_vacation_history(data)
 

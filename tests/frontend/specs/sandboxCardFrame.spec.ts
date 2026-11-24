@@ -466,3 +466,42 @@ test('buildSandboxSrcDoc provides anki.imageOcclusion shim supporting rect/ellip
   toggleListeners[0]();
   assert.ok(drawCalls.some((c) => c.op === 'fillRect'), 'toggle back on must redraw rect masks');
 });
+
+test('buildSandboxSrcDoc injects CSS-extracted headHtml in <head> before #qa body scripts (GitHub #3)', () => {
+  const headScript =
+    "<script>window.CryptoJS = { decrypt: function () { return 'decrypted question'; } };</script>";
+  const bodyHtml =
+    '<div id="q"></div><script>document.getElementById("q").textContent = window.CryptoJS.decrypt();</script>';
+  const doc = buildSandboxSrcDoc({
+    cardId: 'enc-1',
+    initialBody: bodyHtml,
+    cssText: '.card { font-family: sans-serif; }',
+    headHtml: headScript,
+    isDark: false,
+    initialZoom: 1,
+  });
+
+  const headCloseIdx = doc.indexOf('</head>');
+  const qaIdx = doc.indexOf('<div id="qa">');
+  const cryptoIdx = doc.indexOf('window.CryptoJS');
+  assert.ok(cryptoIdx > 0, 'headHtml script must be present in srcDoc');
+  assert.ok(cryptoIdx < headCloseIdx, 'headHtml script must be injected inside <head>');
+  assert.ok(headCloseIdx < qaIdx, '<head> must close before #qa body');
+  assert.ok(doc.includes('newScript.async = false;'), 'flip script runner must preserve DOM execution order');
+
+  // Execute head script then body script in a VM sandbox to verify CryptoJS is defined before body executes
+  const qEl = { textContent: '' };
+  const fakeWindow: Record<string, unknown> = {};
+  const ctx = vm.createContext({
+    window: fakeWindow,
+    document: {
+      getElementById: (id: string) => (id === 'q' ? qEl : null),
+    },
+  });
+  const headMatch = headScript.match(/<script>([\s\S]*?)<\/script>/);
+  const bodyMatch = bodyHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(headMatch && bodyMatch);
+  vm.runInContext(headMatch[1], ctx);
+  vm.runInContext(bodyMatch[1], ctx);
+  assert.equal(qEl.textContent, 'decrypted question');
+});

@@ -91,6 +91,7 @@ export interface CardDebugCardSnapshot {
   sandboxFrontHtml?: string;
   sandboxBackHtml?: string;
   sandboxCss?: string;
+  sandboxHeadHtml?: string;
   fields?: Record<string, string>;
   fieldOrder?: string[];
   previewFrontHtml?: string;
@@ -348,6 +349,9 @@ function buildCardDebugReportWithAnomalies(input: BuildCardDebugReportInput): {
       sandboxFrontHtml: sanitizeDebugString(card.sandboxFrontHtml),
       sandboxBackHtml: sanitizeDebugString(card.sandboxBackHtml),
       sandboxCss: sanitizeDebugString(card.sandboxCss, 12000),
+      sandboxHeadHtml: card.sandboxHeadHtml
+        ? sanitizeDebugString(card.sandboxHeadHtml, 4000)
+        : undefined,
       previewFrontHtml: card.previewFrontHtml
         ? sanitizeDebugString(card.previewFrontHtml)
         : undefined,
@@ -454,6 +458,7 @@ export function cardDebugSnapshotFromReviewCard(card: ReviewCardItem): CardDebug
     sandboxFrontHtml: card.sandboxFrontHtml,
     sandboxBackHtml: card.sandboxBackHtml,
     sandboxCss: card.sandboxCss,
+    sandboxHeadHtml: card.sandboxHeadHtml,
     fields: card.fields,
     fieldOrder: card.fieldOrder,
   };
