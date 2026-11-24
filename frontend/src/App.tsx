@@ -329,15 +329,30 @@ export const App: React.FC = () => {
         return;
       }
 
+      const hasNativeDialogOpen =
+        typeof document !== 'undefined' && Boolean(document.querySelector('dialog[open]'));
+      const hasBlockingOverlayOpen =
+        hasNativeDialogOpen ||
+        quickAddOpen ||
+        Boolean(editingCardData) ||
+        vacationModalOpen ||
+        icuModalOpen ||
+        customStudyModalOpen ||
+        supportPromptModalOpen;
+
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
-        e.preventDefault();
-        appActions.unlockAndOpenDesignSystem();
+        if (!typing && !hasBlockingOverlayOpen && !cmdKOpen && !settingsOpen) {
+          e.preventDefault();
+          appActions.unlockAndOpenDesignSystem();
+        }
         return;
       }
 
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setAppState((prev) => ({ cmdKOpen: !prev.cmdKOpen }));
+        if (cmdKOpen || (!hasBlockingOverlayOpen && !settingsOpen)) {
+          e.preventDefault();
+          setAppState((prev) => ({ cmdKOpen: !prev.cmdKOpen }));
+        }
         return;
       }
 
@@ -354,13 +369,8 @@ export const App: React.FC = () => {
           !inReviewMode &&
           !inlineEditing &&
           !cmdKOpen &&
-          !quickAddOpen &&
-          !editingCardData &&
           !settingsOpen &&
-          !vacationModalOpen &&
-          !icuModalOpen &&
-          !customStudyModalOpen &&
-          !supportPromptModalOpen
+          !hasBlockingOverlayOpen
         ) {
           e.preventDefault();
           appActions.toggleSidebar();
@@ -374,12 +384,14 @@ export const App: React.FC = () => {
         !e.shiftKey &&
         (e.key.toLowerCase() === 'p' || e.key === ',')
       ) {
-        e.preventDefault();
-        setAppState((prev) =>
-          prev.settingsOpen
-            ? { settingsOpen: false }
-            : { settingsOpen: true, settingsInitialTab: 'appearance' }
-        );
+        if (!hasBlockingOverlayOpen && !cmdKOpen) {
+          e.preventDefault();
+          setAppState((prev) =>
+            prev.settingsOpen
+              ? { settingsOpen: false }
+              : { settingsOpen: true, settingsInitialTab: 'appearance' }
+          );
+        }
         return;
       }
 
@@ -388,14 +400,14 @@ export const App: React.FC = () => {
         !typing &&
         !zenMode &&
         !inReviewMode &&
+        !inlineEditing &&
         !cmdKOpen &&
-        !quickAddOpen &&
         !settingsOpen &&
-        !supportPromptModalOpen &&
+        !hasBlockingOverlayOpen &&
         e.key.toLowerCase() === 'n'
       ) {
         e.preventDefault();
-        setAppState({ quickAddOpen: true });
+        appActions.openQuickAdd();
         return;
       }
 
@@ -403,10 +415,10 @@ export const App: React.FC = () => {
       if (
         !typing &&
         !inReviewMode &&
+        !inlineEditing &&
         !cmdKOpen &&
-        !quickAddOpen &&
         !settingsOpen &&
-        !supportPromptModalOpen &&
+        !hasBlockingOverlayOpen &&
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&

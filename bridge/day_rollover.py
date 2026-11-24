@@ -88,6 +88,20 @@ def read_day_timing(col: Any, now_ts: Optional[float] = None) -> Dict[str, Any]:
     }
 
 
+def logical_today(col: Any, now_ts: Optional[float] = None) -> datetime.date:
+    """Return Anki's active logical study date (respecting `day_cutoff` / rollover hour)."""
+    timing = read_day_timing(col, now_ts=now_ts)
+    raw_iso = timing.get("logicalDate")
+    if isinstance(raw_iso, str) and raw_iso:
+        try:
+            return datetime.date.fromisoformat(raw_iso)
+        except ValueError:
+            pass
+    if now_ts is not None:
+        return datetime.datetime.fromtimestamp(now_ts).date()
+    return datetime.date.today()
+
+
 def refresh_scheduler_if_needed(col: Any, now_ts: Optional[float] = None) -> bool:
     """Advance Anki's scheduler day counters when wall-clock time passes `day_cutoff`."""
     sched = getattr(col, "sched", None) if col is not None else None

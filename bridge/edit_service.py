@@ -632,8 +632,21 @@ class EditService:
         img_bytes = base64.b64decode(raw_b64)
         ext = str(data.get("ext", "png")).strip().lstrip(".") or "png"
         safe_ext = re.sub(r"[^a-zA-Z0-9]", "", ext) or "png"
-        requested_name = str(data.get("filename", "")).strip()
-        filename = requested_name or f"paste_{int(time.time() * 1000)}.{safe_ext}"
+        raw_requested = str(data.get("filename", "")).strip()
+        base_name = os.path.basename(raw_requested.replace("\\", "/")) if raw_requested else ""
+        # Strip null bytes, hidden dotfiles, or path segments so filename stays strictly inside collection.media
+        if (
+            not base_name
+            or "\x00" in base_name
+            or base_name in (".", "..")
+            or base_name.startswith(".")
+            or "/" in base_name
+            or "\\" in base_name
+        ):
+            filename = f"paste_{int(time.time() * 1000)}.{safe_ext}"
+        else:
+            cleaned_base = re.sub(r"[^\w.\- ]+", "_", base_name).strip(" .")
+            filename = cleaned_base or f"paste_{int(time.time() * 1000)}.{safe_ext}"
 
         col = self.col
         if col is None:
@@ -645,19 +658,35 @@ class EditService:
 
         actual_name = filename
         media_dir = ""
+        written = False
+        write_error = ""
         try:
             if hasattr(col, "media"):
+                if hasattr(col.media, "dir"):
+                    media_dir = str(col.media.dir() or "")
                 if hasattr(col.media, "write_data"):
-                    actual_name = col.media.write_data(filename, img_bytes)
-                elif hasattr(col.media, "dir"):
-                    media_dir = str(col.media.dir() or "")
-                    if media_dir:
-                        target_path = Path(media_dir) / filename
-                        target_path.write_bytes(img_bytes)
-                if not media_dir and hasattr(col.media, "dir"):
-                    media_dir = str(col.media.dir() or "")
-        except Exception:
-            pass
+                    actual_name = str(col.media.write_data(filename, img_bytes) or filename)
+                    written = True
+                elif media_dir:
+                    base_dir = Path(media_dir).resolve()
+                    candidate_raw = base_dir / filename
+                    if candidate_raw.is_symlink():
+                        raise ValueError("Refusing to write image through symlink")
+                    candidate = candidate_raw.resolve()
+                    rel = candidate.relative_to(base_dir)
+                    if len(rel.parts) != 1 or rel.parts[0] != filename:
+                        raise ValueError("Unsafe media filename")
+                    candidate.write_bytes(img_bytes)
+                    written = True
+        except Exception as exc:
+            write_error = str(exc)
+
+        if not written:
+            return {
+                "saved": False,
+                "filename": filename,
+                "error": write_error or "Failed to write image to collection.media",
+            }
 
         file_url = actual_name
         if media_dir:
@@ -1208,15 +1237,6 @@ class EditService:
                         card.flags = (prev_flags & ~7) | (flag & 7)
                         if hasattr(col, "update_card"):
                             col.update_card(card)
-                except Exception:
-                    pass
-                try:
-                    if hasattr(col, "db") and hasattr(col.db, "conn"):
-                        col.db.conn.execute(
-                            "UPDATE cards SET flags = (coalesce(flags, 0) & ~7) | ? WHERE id = ?",
-                            (flag & 7, int(cid)),
-                        )
-                        col.db.conn.commit()
                 except Exception:
                     pass
 

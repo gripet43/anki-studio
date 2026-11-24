@@ -24,6 +24,7 @@ import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .day_rollover import logical_today
 from .safety import (
     begin_ticket,
     begin_undo_group,
@@ -303,7 +304,7 @@ class VacationService:
         remaining_days = 0
         if is_active and end_date_str:
             try:
-                delta = (datetime.date.fromisoformat(end_date_str) - datetime.date.today()).days
+                delta = (datetime.date.fromisoformat(end_date_str) - logical_today(self.col)).days
                 remaining_days = max(1, delta + 1) if delta >= 0 else 0
             except Exception:
                 remaining_days = max(1, days)
@@ -355,7 +356,7 @@ class VacationService:
             end_date = datetime.date.fromisoformat(end_str)
         except (ValueError, TypeError):
             return None
-        if (end_date - datetime.date.today()).days >= 0:
+        if (end_date - logical_today(self.col)).days >= 0:
             return None
         if self.col is None and state.get("freeze_new_cards", False):
             return None
@@ -485,7 +486,7 @@ class VacationService:
         shift_reviews = bool(data.get("shiftReviewCards", True))
         freeze_streak = bool(data.get("freezeStreak", True))
 
-        today = datetime.date.today()
+        today = logical_today(self.col)
         start_date = today.isoformat()
         end_date = (today + datetime.timedelta(days=days - 1)).isoformat()
 
@@ -717,7 +718,7 @@ class VacationService:
             "vacation_history": vacation_history,
         }
         if is_active and reason != "auto_expired":
-            today_iso = datetime.date.today().isoformat()
+            today_iso = logical_today(col).isoformat()
             own_frozen = [str(d) for d in (vacation_cfg.get("frozen_dates") or [])]
             unconsumed = {d for d in own_frozen if d >= today_iso}
             updated_state["frozen_dates"] = [d for d in own_frozen if d < today_iso]
@@ -1162,7 +1163,7 @@ class VacationService:
                 crt = getattr(col, "crt", int(time.time()))
                 sched_today = int((time.time() - crt) // 86400)
 
-            today_date = datetime.date.today()
+            today_date = logical_today(col)
             day_counts = {d: 0 for d in range(1, days + 1)}
             card_samples = []
             weekday_names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]

@@ -816,6 +816,7 @@ export const dict: TranslationTable = {
   forgetCardTooltip: "Вернуть карточку в новые и начать расписание заново",
   forgetCardToast: "Прогресс карточки сброшен",
   forgetCardFailedToast: "Не удалось сбросить прогресс карточки",
+  operationFailedToast: "Не удалось сохранить действие. Попробуйте ещё раз.",
   copyDebugInfoShort: "Отладка",
   weeklyRhythmAvgPaceLabel: "Ср. / карточка",
   weeklyRhythmCardsLabel: "Повторено",

@@ -762,11 +762,12 @@ export interface CallAnkiOptions {
   timeoutMs?: number | null;
 }
 
-/** Actions that open modal native OS dialogs where user interaction can exceed 8s. */
+/** Actions that open modal native OS dialogs or run long collection scans where execution can exceed 8s. */
 const NO_TIMEOUT_ACTIONS = new Set([
   'pick_avatar_image',
   'trigger_native_import',
   'trigger_native_export',
+  'run_maintenance',
 ]);
 
 export function isAnkiNativeEnv(): boolean {

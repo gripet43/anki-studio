@@ -816,6 +816,7 @@ export const dict: TranslationTable = {
   forgetCardTooltip: "이 카드를 새 카드로 되돌려 학습 일정을 다시 시작합니다",
   forgetCardToast: "카드 진도를 초기화했습니다",
   forgetCardFailedToast: "카드 진도 초기화에 실패했습니다",
+  operationFailedToast: "작업을 저장하지 못했습니다. 다시 시도해 주세요",
   copyDebugInfoShort: "디버그 정보",
   weeklyRhythmAvgPaceLabel: "카드당 평균",
   weeklyRhythmCardsLabel: "복습량",

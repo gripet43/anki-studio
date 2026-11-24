@@ -31,10 +31,10 @@
 |---|---|---|
 | `Ctrl+Opt+M` / `Ctrl+Alt+M` | 切回原生 Anki 界面（逃生舱） | 始终生效 |
 | `Cmd+Shift+Z` / `Ctrl+Shift+Z` | 进入 / 退出极简禅模式（会话态） | 非输入态、无模态弹窗与行内编辑打开 |
-| `Cmd+K` / `Ctrl+K` | 打开 / 关闭命令搜索面板 | 非禅模式始终生效（禅模式下屏蔽） |
+| `Cmd+K` / `Ctrl+K` | 打开 / 关闭命令搜索面板 | 非禅模式、无其他阻塞型模态弹窗或原生 `<dialog>` 打开时生效（已打开时可再次按收起） |
 | `Cmd+\` / `Ctrl+\` | 收起 / 展开左侧主导航栏（全局布局偏好持久化） | 非禅模式、非输入态、非复习态、无弹窗打开 |
-| `Cmd+,` 或 `Cmd+P` / `Ctrl+,` 或 `Ctrl+P` | 打开 / 关闭设置弹窗 | 非禅模式始终生效（禅模式下屏蔽） |
-| `Ctrl+Shift+D` | 解锁并打开开发者设计系统视图 | 非禅模式始终生效（禅模式下屏蔽） |
+| `Cmd+,` 或 `Cmd+P` / `Ctrl+,` 或 `Ctrl+P` | 打开 / 关闭设置弹窗 | 非禅模式、无其他阻塞型模态弹窗或原生 `<dialog>`（如头像裁切框）打开时生效 |
+| `Ctrl+Shift+D` | 解锁并打开开发者设计系统视图 | 非禅模式、非输入态、无模态弹窗打开 |
 | `N` | 打开快速制卡抽屉 | 非禅模式、非输入态、非复习态、无弹窗打开 |
 | `Y` | 触发 Anki 原生云同步 | 非输入态、非复习态、无弹窗打开（禅意首页亦静默支持） |
 
@@ -93,7 +93,7 @@
 
 1. **禁止穿透关闭**：父弹窗（如 `SettingsModal`）监听全局 `Escape` 时，若内部存在打开的子弹窗（如 `AvatarCropModal`），父弹窗必须主动 `return` 让权。
 2. **保存中防中断**：在保存/裁切/提交进行中（`saving === true`），弹窗必须禁用取消/关闭按钮并拦截 `<dialog>` 的 `cancel` 事件及外部点击关闭，防止产生半提交状态。
-3. **原生系统文件弹窗无超时**：调用 `pick_avatar_image`、`trigger_native_import`、`trigger_native_export` 时，前端 IPC 必须免除 8 秒超时限制（`NO_TIMEOUT_ACTIONS`），允许用户在 Finder / 资源管理器中长时间挑选文件；用户主动取消返回 `{ picked: false, canceled: true }`，**静默关闭且不弹出错误提示**。
+3. **原生系统弹窗与耗时维护无超时**：调用 `pick_avatar_image`、`trigger_native_import`、`trigger_native_export`、`run_maintenance` 时，前端 IPC 必须免除 8 秒超时限制（`NO_TIMEOUT_ACTIONS`），允许用户在 Finder / 资源管理器中长时间挑选文件或在大库上完成数据库/媒体扫描；用户主动取消返回 `{ picked: false, canceled: true }`，**静默关闭且不弹出错误提示**。
 
 ---
 

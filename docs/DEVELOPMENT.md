@@ -72,7 +72,7 @@ anki_modern_os/
   - 响应格式：`{ status: "success", data: T }` 或 `{ status: "error", message: string }`
 - **超时策略**：
   - 默认超时 **`8000ms`**，超时直接 `reject`（严禁静默返回 `{}`）。
-  - 会打开操作系统原生模态文件框的动作，**必须加入 `NO_TIMEOUT_ACTIONS`**（当前包含 `pick_avatar_image`、`trigger_native_import`、`trigger_native_export`），也可单次传 `{ timeoutMs: null }` 禁用超时。
+  - 会打开操作系统原生模态文件框或执行耗时集合扫描的动作，**必须加入 `NO_TIMEOUT_ACTIONS`**（当前包含 `pick_avatar_image`、`trigger_native_import`、`trigger_native_export`、`run_maintenance`），也可单次传 `{ timeoutMs: null }` 禁用超时。
 - **离线开发模式**：非 Anki 宿主（无 `window.pycmd`）时 `callAnki` 返回 `null`，便于 Vite 本地预览与 Node 同步测试。
 
 ### 2.3 Python → JS 事件推送协议

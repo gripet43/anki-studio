@@ -9,6 +9,7 @@ Anki relative filenames (`src="foo.png"`) before saving notes to SQLite.
 from __future__ import annotations
 
 import html
+from html.parser import HTMLParser
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -933,45 +934,260 @@ def _apply_jlpt_script_transforms(raw_html: str) -> str:
     return text
 
 
-def sanitize_rendered_card_html(raw_html: str, reveal_hints: bool = True) -> str:
-    """把 Anki 模板渲出的 HTML 清理成能安全塞进 React innerHTML 的形态。
+_TRACK_A_DROP_WITH_CONTENT_TAGS = frozenset({
+    "script",
+    "style",
+    "iframe",
+    "frame",
+    "frameset",
+    "object",
+    "embed",
+    "applet",
+    "noscript",
+    "template",
+    "noframes",
+    "noembed",
+    "foreignobject",
+    "title",
+    "textarea",
+    "animate",
+    "animatetransform",
+    "animatemotion",
+    "set",
+    "handler",
+    "listener",
+    "use",
+})
+_TRACK_A_DROP_TAG_ONLY = frozenset({
+    "meta",
+    "link",
+    "base",
+    "form",
+    "html",
+    "head",
+    "body",
+})
+_TRACK_A_VOID_TAGS = frozenset({
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+})
+_TRACK_A_URL_ATTRS = frozenset({
+    "href",
+    "xlink:href",
+    "src",
+    "action",
+    "data",
+    "poster",
+    "background",
+})
+_TRACK_A_BLOCKED_ATTRS = frozenset({
+    "srcdoc",
+    "formaction",
+    "dynsrc",
+    "lowsrc",
+    "ping",
+})
+_SAFE_ATTR_NAME_RE = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_.:-]*$")
+_SAFE_DATA_IMAGE_RE = re.compile(
+    r"^data:image/(?:png|jpeg|jpg|gif|webp|bmp|avif)(?:;[a-z0-9=_-]+)*,",
+    flags=re.I,
+)
+_CSS_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+_UNSAFE_STYLE_RE = re.compile(
+    r"(?:expression\s*\(|javascript\s*:|vbscript\s*:|@import\b|behavior\s*:|-moz-binding\s*:|"
+    r"url\s*\(\s*[\"']?\s*(?:javascript|vbscript|data\s*:\s*(?:text/html|image/svg|application/)))",
+    flags=re.I,
+)
 
-    三类必须清掉的东西，都是模板写给 Anki 桌面复习界面用的：
 
-    1. ``<script>``：卡片脚本。``dangerouslySetInnerHTML`` 本来就不执行它，留着只是脏
-       HTML；而真要执行，等于让第三方卡包在本插件的特权 WebView 里跑任意 JS，
-       那个 WebView 手里握着 pycmd 桥。
-    2. ``<style>``：正文内联样式一律清掉。模板自己的样式表由
-       :func:`extract_model_css_text` 单独抽取、作用域化后注入，跟正文分两路走。
-    3. ``{{hint:字段}}`` 脚手架：``<a class=hint>标签</a>`` 加一个
-       ``<div class=hint style="display:none">内容</div>``，原本靠上面那段脚本点开。
-       ``reveal_hints=True``（默认，供**背面**使用）直接把内容露出来、丢掉标签，
-       否则内容永远不可达；``reveal_hints=False``（**正面**）保留 ``display:none``，
-       让正面和原生一样只显示入口提示，不提前剧透答案。
+def _is_safe_track_a_url(raw_val: str) -> bool:
+    """Allows safe relative, http(s), file, mailto, tel, and raster image data URIs."""
+    if not raw_val:
+        return True
+    cleaned = re.sub(r"[\x00-\x20\x7f]+", "", str(raw_val))
+    if not cleaned:
+        return True
+    lower = cleaned.lower()
+    if lower.startswith("#") or lower.startswith("/"):
+        return True
+    colon_idx = lower.find(":")
+    if colon_idx < 0:
+        return True
+    # Relative path containing a colon after '/', '?', or '#'
+    for sep in ("/", "?", "#"):
+        sep_idx = lower.find(sep)
+        if 0 <= sep_idx < colon_idx:
+            return True
+    scheme = lower[:colon_idx]
+    if scheme in ("http", "https", "file", "mailto", "tel"):
+        return True
+    if scheme == "data":
+        return bool(_SAFE_DATA_IMAGE_RE.match(cleaned))
+    return False
 
-    顺带清掉 ``onclick`` 之类内联事件属性，免得用户一点就抛 ReferenceError，以及
-    ``[anki:play:a:0]`` 这类重播按钮占位符。最后交给
-    :func:`normalize_rendered_whitespace` 压平模板缩进。
+
+def _is_unsafe_inline_style(raw_style: str) -> bool:
+    if not raw_style:
+        return False
+    # Strip CSS comments and backslash escapes that could split keywords like `java\script:`
+    deobfuscated = _CSS_COMMENT_RE.sub("", str(raw_style)).replace("\\", "")
+    return bool(_UNSAFE_STYLE_RE.search(deobfuscated))
+
+
+class _TrackAHtmlSanitizer(HTMLParser):
+    """HTMLParser-based sanitizer for Track A card HTML rendered in the privileged WebView."""
+
+    def __init__(self, reveal_hints: bool = True) -> None:
+        super().__init__(convert_charrefs=False)
+        self._reveal_hints = reveal_hints
+        self._drop_stack: List[str] = []
+        self._parts: List[str] = []
+
+    def _emit_start(self, tag: str, attrs: List[Tuple[str, Any]], self_closing: bool) -> None:
+        tag_lower = tag.lower()
+        is_void = tag_lower in _TRACK_A_VOID_TAGS
+        if self._drop_stack:
+            if not self_closing and not is_void and tag_lower == self._drop_stack[-1]:
+                self._drop_stack.append(tag_lower)
+            return
+
+        if tag_lower in _TRACK_A_DROP_WITH_CONTENT_TAGS:
+            if not self_closing and not is_void:
+                self._drop_stack.append(tag_lower)
+            return
+
+        if tag_lower in _TRACK_A_DROP_TAG_ONLY:
+            return
+
+        attr_map = {str(k or "").lower(): ("" if v is None else str(v)) for k, v in attrs}
+        class_tokens = set(attr_map.get("class", "").lower().split())
+        id_val = attr_map.get("id", "").strip().lower()
+        is_hint_el = "hint" in class_tokens
+
+        if tag_lower == "a" and is_hint_el:
+            if not self_closing:
+                self._drop_stack.append("a")
+            return
+        if tag_lower == "span" and id_val == "timer":
+            if not self_closing:
+                self._drop_stack.append("span")
+            return
+        if tag_lower == "input" and id_val == "typeans":
+            return
+
+        cleaned_attrs: List[str] = []
+        for raw_name, raw_val in attrs:
+            if not raw_name:
+                continue
+            name_lower = raw_name.lower()
+            if not _SAFE_ATTR_NAME_RE.match(name_lower):
+                continue
+            if name_lower.startswith("on") or name_lower in _TRACK_A_BLOCKED_ATTRS:
+                continue
+            if raw_val is None:
+                cleaned_attrs.append(f" {name_lower}")
+                continue
+            val_str = str(raw_val)
+            if name_lower in _TRACK_A_URL_ATTRS and not _is_safe_track_a_url(val_str):
+                continue
+            if name_lower == "style":
+                if self._reveal_hints and is_hint_el and DISPLAY_NONE_RE.search(val_str):
+                    continue
+                if _is_unsafe_inline_style(val_str):
+                    continue
+            escaped_val = html.escape(val_str, quote=True)
+            cleaned_attrs.append(f' {name_lower}="{escaped_val}"')
+
+        suffix = " /" if self_closing else ""
+        self._parts.append(f"<{tag_lower}{''.join(cleaned_attrs)}{suffix}>")
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Any]]) -> None:
+        self._emit_start(tag, attrs, self_closing=False)
+
+    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Any]]) -> None:
+        self._emit_start(tag, attrs, self_closing=True)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_lower = tag.lower()
+        if self._drop_stack:
+            if tag_lower == self._drop_stack[-1]:
+                self._drop_stack.pop()
+            return
+        if (
+            tag_lower in _TRACK_A_DROP_WITH_CONTENT_TAGS
+            or tag_lower in _TRACK_A_DROP_TAG_ONLY
+            or tag_lower in _TRACK_A_VOID_TAGS
+        ):
+            return
+        self._parts.append(f"</{tag_lower}>")
+
+    def handle_data(self, data: str) -> None:
+        if not self._drop_stack:
+            self._parts.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        if not self._drop_stack:
+            self._parts.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if not self._drop_stack:
+            self._parts.append(f"&#{name};")
+
+    def handle_comment(self, data: str) -> None:
+        return
+
+    def handle_decl(self, decl: str) -> None:
+        return
+
+    def handle_pi(self, data: str) -> None:
+        return
+
+    def unknown_decl(self, data: str) -> None:
+        return
+
+    def get_html(self) -> str:
+        return "".join(self._parts)
+
+
+def sanitize_rendered_card_html(
+    raw_html: str,
+    reveal_hints: bool = True,
+    *,
+    normalize_whitespace: bool = True,
+) -> str:
+    """把 Anki 模板或原始字段 HTML 清理成能安全塞进特权 React innerHTML 的形态。
+
+    基于标准库 :class:`html.parser.HTMLParser` 逐标签/逐属性重建，防止正则清洗被
+    HTML5 斜杠分隔属性（``<img src=x/onerror=...>``）、属性值内 ``>``、同源
+    ``<iframe srcdoc>``、SVG ``<animate onbegin>`` 或 ``javascript:`` 链接绕过。
     """
     if not raw_html:
         return ""
 
-    text = _apply_jlpt_script_transforms(raw_html)
-    text = SCRIPT_BLOCK_RE.sub("", text)
-    text = STYLE_BLOCK_RE.sub("", text)
-    text = TIMER_SPAN_RE.sub("", text)
-    text = HINT_ANCHOR_RE.sub("", text)
+    text = _apply_jlpt_script_transforms(str(raw_html))
     text = MEDIA_PLACEHOLDER_RE.sub("", text)
     text = MDX_INDEX_MARKER_RE.sub("", text)
-    text = re.sub(r'<input\b[^>]*\bid\s*=\s*["\']?typeans["\']?[^>]*>', "", text, flags=re.I)
 
-    def _fix_tag(tag_match):
-        tag = tag_match.group(0)
-        if reveal_hints and HINT_ELEMENT_RE.search(tag) and DISPLAY_NONE_RE.search(tag):
-            tag = STYLE_ATTR_RE.sub("", tag, count=1)
-        return INLINE_HANDLER_RE.sub("", tag)
+    parser = _TrackAHtmlSanitizer(reveal_hints=reveal_hints)
+    parser.feed(text)
+    parser.close()
+    cleaned = parser.get_html()
 
-    cleaned = normalize_rendered_whitespace(ANY_TAG_RE.sub(_fix_tag, text))
+    if normalize_whitespace:
+        cleaned = normalize_rendered_whitespace(cleaned)
+
     if "<ruby" in cleaned:
         cleaned = re.sub(
             r"(?<=[\u3040-\u30ff\u4e00-\u9fff\u3400-\u4dbf</>])\s+(?=<ruby\b|<b\b[^>]*>\s*<ruby\b)",
@@ -980,6 +1196,15 @@ def sanitize_rendered_card_html(raw_html: str, reveal_hints: bool = True) -> str
         )
         cleaned = re.sub(r"(<b\b[^>]*>)\s+(?=<ruby\b)", r"\1", cleaned)
     return cleaned
+
+
+def sanitize_card_fragment_html(raw_html: str, reveal_hints: bool = True) -> str:
+    """清洗非沙盒卡片原始字段/摘要 HTML，保留纯文本换行同时剥离所有可执行载体。"""
+    return sanitize_rendered_card_html(
+        raw_html,
+        reveal_hints=reveal_hints,
+        normalize_whitespace=False,
+    )
 
 
 def strip_front_side_from_answer(answer_html: str, question_html: str = "") -> str:

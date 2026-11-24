@@ -45,6 +45,7 @@ from .media_utils import (
     resolve_media_img_src_for_webview,
     resolve_replace_front_on_flip,
     restore_rendered_io_rects,
+    sanitize_card_fragment_html,
     sanitize_rendered_card_html,
     split_card_side_audio,
     split_native_cloze_answer,
@@ -838,6 +839,7 @@ class ReviewService:
 
         processed = SOUND_TAG_RE.sub(_sound_replacer, raw_html)
         processed = convert_furigana_to_ruby(processed, strip_reading=strip_furigana_reading)
+        processed = sanitize_card_fragment_html(processed, reveal_hints=not is_question_side)
 
         if media_dir:
             processed = resolve_media_img_src_for_webview(processed, media_dir)

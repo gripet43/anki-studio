@@ -42,6 +42,7 @@ import './specs/zenMode.spec';
 import './specs/sandboxCardFrame.spec';
 import './specs/reviewSwipeGesture.spec';
 import './specs/supportPrompt.spec';
+import './specs/auditFixes.spec';
 
 import { report } from './harness';
 

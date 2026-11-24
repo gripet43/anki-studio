@@ -1123,57 +1123,102 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [frameHeight, setFrameHeight] = useState<number>(280);
-  const initialSideHtmlRef = useRef<string>(isFlipped ? backHtml : frontHtml);
-  const initialScaleRef = useRef<number>(contentScale);
-  const initialFlippedRef = useRef<boolean>(isFlipped);
-  const prevCardIdRef = useRef<string>(cardId);
+  const currentSideHtml = isFlipped ? backHtml : frontHtml;
+  const latestSideHtmlRef = useRef<string>(currentSideHtml);
+  const latestScaleRef = useRef<number>(contentScale);
+  const latestFlippedRef = useRef<boolean>(isFlipped);
+  latestSideHtmlRef.current = currentSideHtml;
+  latestScaleRef.current = contentScale;
+  latestFlippedRef.current = isFlipped;
 
-  if (prevCardIdRef.current !== cardId) {
-    prevCardIdRef.current = cardId;
-    initialSideHtmlRef.current = isFlipped ? backHtml : frontHtml;
-    initialScaleRef.current = contentScale;
-    initialFlippedRef.current = isFlipped;
-  }
+  // Snapshot the side/scale baked into the most recently generated srcDoc so `onLoad`
+  // only replays a flip/scale message when state drifted while the iframe was still loading
+  // (preventing double script execution on normal initial loads while catching early flips).
+  const bakedSideHtmlRef = useRef<string>(currentSideHtml);
+  const bakedFlippedRef = useRef<boolean>(isFlipped);
+  const bakedScaleRef = useRef<number>(contentScale);
 
   const preloadKey = (preloadScripts || []).join('\u0000');
 
-  const srcDocHtml = useMemo(
-    () =>
-      buildSandboxSrcDoc({
-        cardId,
-        cardOrd,
-        initialBody: initialSideHtmlRef.current || '',
-        cssText,
-        headHtml,
-        isDark,
-        initialZoom: initialScaleRef.current || 1,
-        initialIsFlipped: initialFlippedRef.current,
-        mediaHttpBaseUrl,
-        preloadScripts,
-      }),
+  const srcDocHtml = useMemo(() => {
+    bakedSideHtmlRef.current = latestSideHtmlRef.current;
+    bakedFlippedRef.current = latestFlippedRef.current;
+    bakedScaleRef.current = latestScaleRef.current;
+    return buildSandboxSrcDoc({
+      cardId,
+      cardOrd,
+      initialBody: latestSideHtmlRef.current || '',
+      cssText,
+      headHtml,
+      isDark,
+      initialZoom: latestScaleRef.current || 1,
+      initialIsFlipped: latestFlippedRef.current,
+      mediaHttpBaseUrl,
+      preloadScripts,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cardId, cardOrd, cssText, headHtml, isDark, mediaHttpBaseUrl, preloadKey]
-  );
+  }, [cardId, cardOrd, cssText, headHtml, isDark, mediaHttpBaseUrl, preloadKey]);
+
+  const handleIframeLoad = () => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    if (
+      latestFlippedRef.current !== bakedFlippedRef.current ||
+      latestSideHtmlRef.current !== bakedSideHtmlRef.current
+    ) {
+      bakedFlippedRef.current = latestFlippedRef.current;
+      bakedSideHtmlRef.current = latestSideHtmlRef.current;
+      win.postMessage(
+        {
+          type: 'anki-sandbox-flip',
+          cardId,
+          isFlipped: latestFlippedRef.current,
+          html: renderLatexInSandboxHtml(latestSideHtmlRef.current),
+        },
+        '*'
+      );
+    }
+    if (latestScaleRef.current !== bakedScaleRef.current) {
+      bakedScaleRef.current = latestScaleRef.current;
+      win.postMessage(
+        {
+          type: 'anki-sandbox-scale',
+          cardId,
+          scale: latestScaleRef.current,
+        },
+        '*'
+      );
+    }
+  };
 
   // Swap #qa in-place on flip without reloading the iframe (prevents white flash!)
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
+    if (isFlipped === bakedFlippedRef.current && currentSideHtml === bakedSideHtmlRef.current) {
+      return;
+    }
+    bakedFlippedRef.current = isFlipped;
+    bakedSideHtmlRef.current = currentSideHtml;
     win.postMessage(
       {
         type: 'anki-sandbox-flip',
         cardId,
         isFlipped,
-        html: renderLatexInSandboxHtml(isFlipped ? backHtml : frontHtml),
+        html: renderLatexInSandboxHtml(currentSideHtml),
       },
       '*'
     );
-  }, [cardId, isFlipped, frontHtml, backHtml]);
+  }, [cardId, isFlipped, currentSideHtml]);
 
   // Update internal #qa scale live without reloading the iframe
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
+    if (contentScale === bakedScaleRef.current) {
+      return;
+    }
+    bakedScaleRef.current = contentScale;
     win.postMessage(
       {
         type: 'anki-sandbox-scale',
@@ -1271,6 +1316,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
       title={`card-sandbox-${cardId}`}
       sandbox="allow-scripts"
       srcDoc={srcDocHtml}
+      onLoad={handleIframeLoad}
       style={{ height: `${frameHeight}px` }}
       className="w-full border-0 bg-transparent rounded-xl transition-[height] duration-150 block"
     />

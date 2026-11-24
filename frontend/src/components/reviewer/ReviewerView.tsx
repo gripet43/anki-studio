@@ -3381,6 +3381,9 @@ export const ReviewerView: React.FC = () => {
                 data-swipe-threshold="false"
                 onClick={handleCardMediaClick}
                 onDoubleClick={(e) => {
+                  if (inlineEditing || isTypingTarget(e.target)) {
+                    return;
+                  }
                   const target = e.target as HTMLElement | null;
                   if (
                     (target && target.tagName === 'IMG') ||

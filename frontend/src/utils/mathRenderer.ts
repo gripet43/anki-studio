@@ -97,6 +97,267 @@ const MDX_INDEX_MARKER_RE = /`\d+`/g;
 const EMBEDDED_SCRIPT_RE = /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi;
 const EMBEDDED_STYLE_TAG_RE = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
 
+const CLIENT_DROP_CONTENT_TAGS = new Set([
+  'script',
+  'iframe',
+  'frame',
+  'frameset',
+  'object',
+  'embed',
+  'applet',
+  'noscript',
+  'template',
+  'noframes',
+  'noembed',
+  'foreignobject',
+  'textarea',
+  'animate',
+  'animatetransform',
+  'animatemotion',
+  'set',
+  'handler',
+  'listener',
+  'use',
+]);
+const CLIENT_DROP_TAG_ONLY = new Set(['meta', 'link', 'base', 'form']);
+const CLIENT_VOID_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+const CLIENT_URL_ATTRS = new Set([
+  'href',
+  'xlink:href',
+  'src',
+  'action',
+  'data',
+  'poster',
+  'background',
+]);
+const CLIENT_BLOCKED_ATTRS = new Set(['srcdoc', 'formaction', 'dynsrc', 'lowsrc', 'ping']);
+const CLIENT_SAFE_DATA_IMG_RE =
+  /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|avif)(?:;[a-z0-9=_-]+)*,/i;
+const CLIENT_UNSAFE_STYLE_RE =
+  /(?:expression\s*\(|javascript\s*:|vbscript\s*:|@import\b|behavior\s*:|-moz-binding\s*:|url\s*\(\s*["']?\s*(?:javascript|vbscript|data\s*:\s*(?:text\/html|image\/svg|application\/)))/i;
+
+function isSafeClientCardUrl(rawVal: string): boolean {
+  if (!rawVal) return true;
+  const decoded = decodeMathEntities(rawVal);
+  const cleaned = decoded.replace(/[\x00-\x20\x7f]+/g, '');
+  if (!cleaned) return true;
+  const lower = cleaned.toLowerCase();
+  if (lower.startsWith('#') || lower.startsWith('/')) return true;
+  const colonIdx = lower.indexOf(':');
+  if (colonIdx < 0) return true;
+  for (const sep of ['/', '?', '#']) {
+    const sepIdx = lower.indexOf(sep);
+    if (sepIdx >= 0 && sepIdx < colonIdx) return true;
+  }
+  const scheme = lower.slice(0, colonIdx);
+  if (
+    scheme === 'http' ||
+    scheme === 'https' ||
+    scheme === 'file' ||
+    scheme === 'mailto' ||
+    scheme === 'tel'
+  ) {
+    return true;
+  }
+  if (scheme === 'data') {
+    return CLIENT_SAFE_DATA_IMG_RE.test(cleaned);
+  }
+  return false;
+}
+
+function escapeHtmlAttr(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function parseAndSanitizeHtmlAttrs(rawAttrs: string): string {
+  const out: string[] = [];
+  const len = rawAttrs.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len && /[\s/]/.test(rawAttrs[i])) i++;
+    if (i >= len) break;
+    const nameStart = i;
+    while (i < len && !/[\s=/>"'<]/.test(rawAttrs[i])) i++;
+    const attrName = rawAttrs.slice(nameStart, i);
+    if (!attrName) {
+      i++;
+      continue;
+    }
+    const lowerName = attrName.toLowerCase();
+    while (i < len && /\s/.test(rawAttrs[i])) i++;
+    let hasValue = false;
+    let rawVal = '';
+    if (i < len && rawAttrs[i] === '=') {
+      hasValue = true;
+      i++;
+      while (i < len && /\s/.test(rawAttrs[i])) i++;
+      if (i < len && (rawAttrs[i] === '"' || rawAttrs[i] === "'")) {
+        const quote = rawAttrs[i++];
+        const valStart = i;
+        while (i < len && rawAttrs[i] !== quote) i++;
+        rawVal = rawAttrs.slice(valStart, i);
+        if (i < len && rawAttrs[i] === quote) i++;
+      } else {
+        const valStart = i;
+        while (i < len && !/[\s>]/.test(rawAttrs[i])) i++;
+        rawVal = rawAttrs.slice(valStart, i);
+      }
+    }
+    if (!/^[a-z_:][a-z0-9_.:-]*$/i.test(lowerName)) continue;
+    if (lowerName.startsWith('on') || CLIENT_BLOCKED_ATTRS.has(lowerName)) continue;
+    if (!hasValue) {
+      out.push(` ${lowerName}`);
+      continue;
+    }
+    if (CLIENT_URL_ATTRS.has(lowerName) && !isSafeClientCardUrl(rawVal)) continue;
+    if (lowerName === 'style') {
+      const deobf = decodeMathEntities(rawVal)
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\\/g, '');
+      if (CLIENT_UNSAFE_STYLE_RE.test(deobf)) continue;
+    }
+    out.push(` ${lowerName}="${escapeHtmlAttr(decodeMathEntities(rawVal))}"`);
+  }
+  return out.join('');
+}
+
+/**
+ * Quote-aware, SSR-safe HTML sanitizer for Track A card HTML rendered via `dangerouslySetInnerHTML`.
+ * Blocks active elements (`<script>`, `<iframe>`, `<object>`, SVG animation/use), `on*` handlers
+ * (including slash-separated HTML5 attributes and `>` inside quoted attrs), and unsafe URI schemes.
+ */
+export function sanitizeClientCardHtml(rawHtml: string): string {
+  if (!rawHtml || !rawHtml.includes('<')) return rawHtml;
+  const out: string[] = [];
+  const dropStack: string[] = [];
+  const len = rawHtml.length;
+  let i = 0;
+
+  while (i < len) {
+    const lt = rawHtml.indexOf('<', i);
+    if (lt < 0) {
+      if (dropStack.length === 0) out.push(rawHtml.slice(i));
+      break;
+    }
+    if (lt > i && dropStack.length === 0) {
+      out.push(rawHtml.slice(i, lt));
+    }
+
+    // HTML comments `<!-- ... -->`
+    if (rawHtml.startsWith('<!--', lt)) {
+      const endComment = rawHtml.indexOf('-->', lt + 4);
+      i = endComment >= 0 ? endComment + 3 : len;
+      continue;
+    }
+
+    const nextChar = rawHtml[lt + 1];
+    // Preserve raw math inequalities like `a < b` or `x < 5`
+    if (!nextChar || !/[A-Za-z/!?]/.test(nextChar)) {
+      if (dropStack.length === 0) out.push('<');
+      i = lt + 1;
+      continue;
+    }
+
+    // Scan to matching '>' respecting quoted attribute values
+    let j = lt + 1;
+    let quote: string | null = null;
+    while (j < len) {
+      const ch = rawHtml[j];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        break;
+      }
+      j++;
+    }
+    if (j >= len) {
+      // Unclosed tag at EOF: drop safely
+      break;
+    }
+
+    const inner = rawHtml.slice(lt + 1, j);
+    i = j + 1;
+
+    if (inner.startsWith('!') || inner.startsWith('?')) {
+      continue;
+    }
+
+    const isEnd = inner.startsWith('/');
+    const body = isEnd ? inner.slice(1).trim() : inner;
+    const tagMatch = /^([A-Za-z][A-Za-z0-9:-]*)/.exec(body);
+    if (!tagMatch) {
+      if (dropStack.length === 0) out.push(rawHtml.slice(lt, j + 1));
+      continue;
+    }
+    const tagLower = tagMatch[1].toLowerCase();
+
+    if (isEnd) {
+      if (dropStack.length > 0) {
+        if (dropStack[dropStack.length - 1] === tagLower) dropStack.pop();
+        continue;
+      }
+      if (
+        CLIENT_DROP_CONTENT_TAGS.has(tagLower) ||
+        CLIENT_DROP_TAG_ONLY.has(tagLower) ||
+        CLIENT_VOID_TAGS.has(tagLower)
+      ) {
+        continue;
+      }
+      out.push(`</${tagLower}>`);
+      continue;
+    }
+
+    const isSelfClosing = /\/\s*$/.test(body);
+    const isVoid = CLIENT_VOID_TAGS.has(tagLower);
+    if (dropStack.length > 0) {
+      if (!isSelfClosing && !isVoid && dropStack[dropStack.length - 1] === tagLower) {
+        dropStack.push(tagLower);
+      }
+      continue;
+    }
+
+    if (CLIENT_DROP_CONTENT_TAGS.has(tagLower)) {
+      if (!isSelfClosing && !isVoid) {
+        dropStack.push(tagLower);
+      }
+      continue;
+    }
+    if (CLIENT_DROP_TAG_ONLY.has(tagLower)) {
+      continue;
+    }
+
+    let rawAttrs = body.slice(tagMatch[1].length);
+    if (isSelfClosing) {
+      rawAttrs = rawAttrs.replace(/\/\s*$/, '');
+    }
+    const safeAttrs = parseAndSanitizeHtmlAttrs(rawAttrs);
+    out.push(`<${tagLower}${safeAttrs}${isSelfClosing ? ' /' : ''}>`);
+  }
+
+  return out.join('');
+}
+
 /**
  * 数学表达式来自卡包字段，里面可能带 HTML 实体（PCSI 这类法语卡组用
  * `[$]&nbsp;sin(...)[/$]` 手写公式占位）。如果先转义 `&` 再处理，`&nbsp;`
@@ -314,6 +575,7 @@ export function renderMathAndRichHtml(
     }
     return '';
   });
+  html = sanitizeClientCardHtml(html);
 
   // Convert Japanese Furigana bracket syntax ` 漢字[かな]` into `<ruby>漢字<rt>かな</rt></ruby>`
   if (html.includes('[') && html.includes(']')) {

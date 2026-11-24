@@ -243,7 +243,7 @@ export const SettingsModal: React.FC = () => {
 
   const supportsNativeSwitch =
     typeof HTMLInputElement !== 'undefined' && 'switch' in HTMLInputElement.prototype;
-  const studioVersion = envInfo.studioVersion || '1.7.5';
+  const studioVersion = envInfo.studioVersion || '1.7.6';
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
 

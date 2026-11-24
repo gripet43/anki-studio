@@ -16,7 +16,7 @@ from pathlib import Path
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
-from .day_rollover import read_day_timing, refresh_scheduler_if_needed
+from .day_rollover import logical_today, read_day_timing, refresh_scheduler_if_needed
 from .media_utils import get_media_base_url, get_media_dir, get_media_http_base_url
 from .profile_config import resolve_custom_avatar
 from .vacation_service import effective_frozen_dates, inspect_pending_limit_restore
@@ -578,7 +578,7 @@ class DeckService:
             if is_vacation_active and vacation_cfg.get("end_date"):
                 try:
                     v_end = datetime.date.fromisoformat(vacation_cfg["end_date"])
-                    v_delta = (v_end - datetime.date.today()).days
+                    v_delta = (v_end - logical_today(col)).days
                     if v_delta < 0:
                         is_vacation_active = False
                         vacation_remaining_days = 0
@@ -1296,7 +1296,35 @@ class DeckService:
         if col is None:
             return {"saved": False, "error": "Collection unavailable"}
 
+        lang = self._resolve_language(data.get("language"))
+        deck_obj = None
+        if hasattr(col, "decks") and hasattr(col.decks, "get"):
+            try:
+                deck_obj = col.decks.get(did, default=False)
+            except Exception:
+                deck_obj = None
+        if isinstance(deck_obj, dict) and int(deck_obj.get("dyn", 0) or 0) == 1:
+            return {
+                "saved": False,
+                "deckId": str(did),
+                "error": (
+                    "筛选牌组不支持普通预设参数，请在原生 Anki 牌组选项中调整其筛选条件。"
+                    if lang == "zh-CN"
+                    else "Filtered decks do not use standard deck presets; edit filter rules in native Anki."
+                ),
+            }
+
         conf = self._resolve_deck_config(col, did)
+        if isinstance(conf, dict) and int(conf.get("dyn", 0) or 0) == 1:
+            return {
+                "saved": False,
+                "deckId": str(did),
+                "error": (
+                    "筛选牌组不支持普通预设参数，请在原生 Anki 牌组选项中调整其筛选条件。"
+                    if lang == "zh-CN"
+                    else "Filtered decks do not use standard deck presets; edit filter rules in native Anki."
+                ),
+            }
         if not isinstance(conf.get("new"), dict):
             conf["new"] = {"perDay": 20, "delays": [1.0, 10.0]}
         if not isinstance(conf.get("rev"), dict):
@@ -1346,8 +1374,12 @@ class DeckService:
                 col.decks.save(conf)
             if hasattr(col, "save") and not hasattr(col, "_backend"):
                 col.save()
-        except Exception:
-            pass
+        except Exception as exc:
+            return {
+                "saved": False,
+                "deckId": str(did),
+                "error": str(exc) or "Failed to save deck options",
+            }
 
         return {
             "saved": True,
@@ -1645,16 +1677,37 @@ class DeckService:
         }
 
     def _scan_empty_cards(self, col) -> List[Dict[str, Any]]:
-        """Scans the collection for empty cards (blank front or missing Cloze ordinal)."""
+        """Scans the collection for empty cards using Anki 26's native `get_empty_cards()` first."""
         if col is None:
             return []
 
         import re
         empty_items: List[Dict[str, Any]] = []
         seen_cids = set()
-        html_tag_re = re.compile(r"<[^>]+>")
-        media_tag_re = re.compile(r"<img\b|\[sound:", flags=re.I)
 
+        # Priority 1: Authoritative Anki 26 Rust backend check (respects real templates, conditional
+        # fields, reverse cards, SVG/media, and case-insensitive Cloze ordinals).
+        if hasattr(col, "get_empty_cards"):
+            try:
+                rep = col.get_empty_cards()
+                for note_entry in getattr(rep, "notes", None) or []:
+                    nid_str = str(getattr(note_entry, "note_id", "") or "")
+                    will_delete_note = bool(getattr(note_entry, "will_delete_note", False))
+                    for cid in getattr(note_entry, "card_ids", None) or []:
+                        c_int = int(cid)
+                        if c_int not in seen_cids:
+                            seen_cids.add(c_int)
+                            empty_items.append({
+                                "cardId": str(c_int),
+                                "noteId": nid_str,
+                                "willDeleteNote": will_delete_note,
+                                "reason": "native_empty",
+                            })
+                return empty_items
+            except Exception:
+                pass
+
+        # Priority 2: Legacy Anki native API (`col.empty_cards()`).
         if hasattr(col, "empty_cards"):
             try:
                 rep = col.empty_cards()
@@ -1664,10 +1717,14 @@ class DeckService:
                     if c_int not in seen_cids:
                         seen_cids.add(c_int)
                         empty_items.append({"cardId": str(c_int), "noteId": "", "reason": "native_empty"})
+                return empty_items
             except Exception:
                 pass
 
-        # Single-query read-only SQL fast path on real Anki collections (avoids 2N get_card/get_note)
+        # Fallback heuristic strictly for collections without `get_empty_cards` / `empty_cards`.
+        html_tag_re = re.compile(r"<[^>]+>")
+        media_tag_re = re.compile(r"<(?:img|svg|audio|video|canvas)\b|\[sound:", flags=re.I)
+
         if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
             try:
                 cloze_mids = set()
@@ -1714,7 +1771,7 @@ class DeckService:
                     mid_val = int(row[4] or 0)
                     if mid_val in cloze_mids:
                         target_ord = int(row[2] or 0) + 1
-                        if f"{{{{c{target_ord}::" not in flds_raw:
+                        if not re.search(rf"\{{\{{c{target_ord}::", flds_raw, flags=re.I):
                             seen_cids.add(c_int)
                             empty_items.append({
                                 "cardId": str(c_int),
@@ -1759,7 +1816,7 @@ class DeckService:
                 elif is_cloze:
                     target_ord = int(getattr(card, "ord", 0) or 0) + 1
                     all_text = "\n".join(flds_vals)
-                    if f"{{{{c{target_ord}::" not in all_text:
+                    if not re.search(rf"\{{\{{c{target_ord}::", all_text, flags=re.I):
                         seen_cids.add(c_int)
                         empty_items.append({
                             "cardId": str(c_int),
@@ -1772,7 +1829,7 @@ class DeckService:
         return empty_items
 
     def _scan_media_health(self, col) -> Dict[str, Any]:
-        """Scans collection.media directory vs. note field references (<img src> and [sound:])."""
+        """Scans `collection.media` health via native `col.media.check()` with `_`-prefix asset protection."""
         import os
         import re
         import urllib.parse
@@ -1788,7 +1845,8 @@ class DeckService:
         if media_dir and os.path.isdir(media_dir):
             try:
                 for fname in os.listdir(media_dir):
-                    if fname.startswith("."):
+                    # Anki reserves leading '.' for system files and leading '_' for template/CSS assets.
+                    if fname.startswith(".") or fname.startswith("_"):
                         continue
                     full_p = os.path.join(media_dir, fname)
                     if os.path.isfile(full_p):
@@ -1796,31 +1854,64 @@ class DeckService:
             except Exception:
                 pass
 
+        # Priority 1: Authoritative Anki 26 Rust media check (parses templates, CSS, SVG, HTML5, `_` assets).
+        if col is not None and hasattr(col, "media") and hasattr(col.media, "check"):
+            try:
+                resp = col.media.check()
+                unused_list = sorted(
+                    str(f)
+                    for f in (getattr(resp, "unused", None) or [])
+                    if str(f) and not str(f).startswith(("_", "."))
+                )
+                missing_list = sorted(
+                    str(f) for f in (getattr(resp, "missing", None) or []) if str(f)
+                )
+                total_files = len(disk_files)
+                referenced_count = max(0, total_files - len(unused_list))
+                return {
+                    "mediaDir": media_dir,
+                    "totalFiles": total_files,
+                    "referencedCount": referenced_count,
+                    "unusedCount": len(unused_list),
+                    "missingCount": len(missing_list),
+                    "unusedFiles": unused_list[:25],
+                    "missingFiles": missing_list[:25],
+                    "_allUnusedFiles": unused_list,
+                }
+            except Exception:
+                pass
+
         referenced_files = set()
         if col is not None and hasattr(col, "db") and hasattr(col.db, "all"):
             try:
                 rows = col.db.all("SELECT flds FROM notes")
-                img_re = re.compile(r'<img\b[^>]*?\bsrc\s*=\s*(["\'])([^"\']+)\1', flags=re.I)
+                attr_media_re = re.compile(
+                    r'<(?:img|audio|video|source|track|object|embed|image)\b[^>]*?'
+                    r'\b(?:src|data|href|xlink:href)\s*=\s*(?:(["\'])([^"\']+)\1|([^\s>"\']+))',
+                    flags=re.I,
+                )
                 data_media_re = re.compile(r'\bdata-anki-media\s*=\s*(["\'])([^"\']+)\1', flags=re.I)
+                css_url_re = re.compile(r'url\(\s*["\']?([^"\')\s]+)["\']?\s*\)', flags=re.I)
                 snd_re = re.compile(r"\[sound:([^\]]+)\]")
+
+                def _record_ref(raw_val: str) -> None:
+                    val = raw_val.strip()
+                    if not val or val.startswith(("http://", "https://", "data:", "#")):
+                        return
+                    clean_name = os.path.basename(urllib.parse.unquote(val.split("?", 1)[0].split("#", 1)[0]))
+                    if clean_name:
+                        referenced_files.add(clean_name)
 
                 for r in rows:
                     flds_str = str(r[0] or "")
-                    for m in img_re.finditer(flds_str):
-                        raw_src = m.group(2).strip()
-                        if raw_src.startswith(("http://", "https://", "data:")):
-                            continue
-                        clean_name = os.path.basename(urllib.parse.unquote(raw_src))
-                        if clean_name:
-                            referenced_files.add(clean_name)
+                    for m in attr_media_re.finditer(flds_str):
+                        _record_ref(m.group(2) or m.group(3) or "")
                     for m in data_media_re.finditer(flds_str):
-                        clean_name = os.path.basename(urllib.parse.unquote(m.group(2).strip()))
-                        if clean_name:
-                            referenced_files.add(clean_name)
+                        _record_ref(m.group(2) or "")
+                    for m in css_url_re.finditer(flds_str):
+                        _record_ref(m.group(1) or "")
                     for m in snd_re.finditer(flds_str):
-                        clean_name = m.group(1).strip()
-                        if clean_name:
-                            referenced_files.add(clean_name)
+                        _record_ref(m.group(1) or "")
             except Exception:
                 pass
 
@@ -1928,27 +2019,52 @@ class DeckService:
             cids_to_remove = [int(item["cardId"]) for item in empty_items if str(item.get("cardId", "")).isdigit()]
             removed_cnt = 0
             if cids_to_remove:
-                if hasattr(col, "rem_cards"):
-                    try:
+                try:
+                    if hasattr(col, "remove_cards_and_orphaned_notes"):
+                        op_res = col.remove_cards_and_orphaned_notes(cids_to_remove)
+                        removed_cnt = int(getattr(op_res, "count", len(cids_to_remove)) or len(cids_to_remove))
+                    elif hasattr(col, "rem_cards"):
                         col.rem_cards(cids_to_remove)
                         removed_cnt = len(cids_to_remove)
-                    except Exception:
-                        pass
-                if removed_cnt == 0:
-                    try:
-                        if hasattr(col, "db") and hasattr(col.db, "conn"):
-                            placeholders = ",".join("?" for _ in cids_to_remove)
-                            col.db.conn.execute(
-                                f"DELETE FROM cards WHERE id IN ({placeholders})",
-                                tuple(cids_to_remove),
-                            )
-                            col.db.conn.execute(
-                                "DELETE FROM notes WHERE id NOT IN (SELECT DISTINCT nid FROM cards)"
-                            )
-                            col.db.conn.commit()
+                    elif hasattr(col, "remove_notes"):
+                        # Test-double fallback: remove only notes whose cards are all empty (never raw SQL).
+                        cid_set = set(cids_to_remove)
+                        nids_to_remove: List[int] = []
+                        seen_nids = set()
+                        for item in empty_items:
+                            nid_raw = str(item.get("noteId") or "")
+                            if not nid_raw.isdigit():
+                                continue
+                            nid_int = int(nid_raw)
+                            if nid_int in seen_nids:
+                                continue
+                            seen_nids.add(nid_int)
+                            try:
+                                note_obj = col.get_note(nid_int) if hasattr(col, "get_note") else None
+                                note_cids = (
+                                    [int(c) for c in note_obj.card_ids()]
+                                    if note_obj is not None and hasattr(note_obj, "card_ids")
+                                    else []
+                                )
+                                if not note_cids or set(note_cids).issubset(cid_set):
+                                    nids_to_remove.append(nid_int)
+                            except Exception:
+                                continue
+                        if nids_to_remove:
+                            col.remove_notes(nids_to_remove)
                             removed_cnt = len(cids_to_remove)
-                    except Exception:
-                        pass
+                    else:
+                        return {
+                            "success": False,
+                            "toolType": "clean_empty_cards",
+                            "error": "Collection does not expose native empty-card removal API",
+                        }
+                except Exception as exc:
+                    return {
+                        "success": False,
+                        "toolType": "clean_empty_cards",
+                        "error": str(exc) or "Failed to remove empty cards",
+                    }
             return {
                 "success": True,
                 "toolType": "clean_empty_cards",
@@ -1985,22 +2101,37 @@ class DeckService:
         if tool_type == "clean_unused_media":
             import os
             report = self._scan_media_health(col)
-            unused_all = report.get("_allUnusedFiles", [])
+            unused_all = [
+                f
+                for f in report.get("_allUnusedFiles", [])
+                if isinstance(f, str)
+                and f
+                and not f.startswith(("_", "."))
+                and os.path.basename(f) == f
+            ]
             media_dir = report.get("mediaDir", "")
             removed_cnt = 0
-            if unused_all and col is not None and hasattr(col, "media") and hasattr(col.media, "trash_files"):
-                try:
-                    col.media.trash_files(unused_all)
-                    removed_cnt = len(unused_all)
-                except Exception:
-                    pass
-            if removed_cnt == 0 and unused_all and media_dir and os.path.isdir(media_dir):
-                for fname in unused_all:
+            if unused_all:
+                if col is not None and hasattr(col, "media") and hasattr(col.media, "trash_files"):
                     try:
-                        os.remove(os.path.join(media_dir, fname))
-                        removed_cnt += 1
-                    except Exception:
-                        pass
+                        col.media.trash_files(unused_all)
+                        removed_cnt = len(unused_all)
+                    except Exception as exc:
+                        return {
+                            "success": False,
+                            "toolType": "clean_unused_media",
+                            "error": str(exc) or "Failed to trash unused media files",
+                        }
+                elif media_dir and os.path.isdir(media_dir):
+                    base_dir = Path(media_dir).resolve()
+                    for fname in unused_all:
+                        try:
+                            target = (base_dir / fname).resolve()
+                            if target.parent == base_dir and target.is_file() and not target.is_symlink():
+                                target.unlink()
+                                removed_cnt += 1
+                        except Exception:
+                            pass
             return {
                 "success": True,
                 "toolType": "clean_unused_media",

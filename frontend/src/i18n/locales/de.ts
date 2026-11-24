@@ -816,6 +816,7 @@ export const dict: TranslationTable = {
   forgetCardTooltip: "Diese Karte wieder als neu einstufen und den Lernplan neu starten",
   forgetCardToast: "Lernfortschritt zurückgesetzt",
   forgetCardFailedToast: "Fortschritt konnte nicht zurückgesetzt werden",
+  operationFailedToast: "Aktion konnte nicht gespeichert werden. Bitte erneut versuchen.",
   copyDebugInfoShort: "Debug-Infos",
   weeklyRhythmAvgPaceLabel: "Ø / Karte",
   weeklyRhythmCardsLabel: "Wiederholt",

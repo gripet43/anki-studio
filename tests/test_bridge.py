@@ -266,7 +266,12 @@ class MockCol:
                 return col_self._media_dir
 
         class Sched:
-            day_cutoff = int(time.time()) + 3600
+            day_cutoff = int(
+                datetime.datetime.combine(
+                    datetime.date.today() + datetime.timedelta(days=1),
+                    datetime.time(0, 0),
+                ).timestamp()
+            )
             today = 10
 
             @staticmethod
@@ -477,8 +482,8 @@ class MockCol:
         self.updated_cards.append(card.id)
         try:
             self.db.conn.execute(
-                "UPDATE cards SET due = ?, ivl = ?, queue = ? WHERE id = ?",
-                (card.due, card.ivl, card.queue, card.id),
+                "UPDATE cards SET due = ?, ivl = ?, queue = ?, flags = ? WHERE id = ?",
+                (card.due, card.ivl, card.queue, int(getattr(card, "flags", 0) or 0), card.id),
             )
             self.db.conn.commit()
         except Exception:

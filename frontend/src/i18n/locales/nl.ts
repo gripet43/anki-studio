@@ -816,6 +816,7 @@ export const dict: TranslationTable = {
   forgetCardTooltip: "Zet deze kaart terug naar nieuw en herstart de planning",
   forgetCardToast: "Voortgang gereset",
   forgetCardFailedToast: "Kon voortgang niet resetten",
+  operationFailedToast: "Actie kon niet worden opgeslagen. Probeer het opnieuw.",
   copyDebugInfoShort: "Debug-info",
   weeklyRhythmAvgPaceLabel: "Gem. / kaart",
   weeklyRhythmCardsLabel: "Herhaald",

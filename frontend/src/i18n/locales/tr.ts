@@ -816,6 +816,7 @@ export const dict: TranslationTable = {
   forgetCardTooltip: "Bu kartı yeni olarak sıfırla ve planlamayı yeniden başlat",
   forgetCardToast: "Kart ilerlemesi sıfırlandı",
   forgetCardFailedToast: "Kart ilerlemesi sıfırlanamadı",
+  operationFailedToast: "İşlem kaydedilemedi. Lütfen tekrar deneyin.",
   copyDebugInfoShort: "Hata ayıklama",
   weeklyRhythmAvgPaceLabel: "Ort. / kart",
   weeklyRhythmCardsLabel: "Tekrar",

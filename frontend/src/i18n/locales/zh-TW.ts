@@ -816,6 +816,7 @@ export const dict: TranslationTable = {
   forgetCardTooltip: "將此卡片重設為新卡，重新開始學習進度",
   forgetCardToast: "已重設學習進度",
   forgetCardFailedToast: "重設學習進度失敗，請稍後再試",
+  operationFailedToast: "操作未能儲存，請稍後再試",
   copyDebugInfoShort: "除錯資訊",
   weeklyRhythmAvgPaceLabel: "平均每張",
   weeklyRhythmCardsLabel: "複習量",

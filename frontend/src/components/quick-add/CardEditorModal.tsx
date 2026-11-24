@@ -166,6 +166,7 @@ export const CardEditorModal: React.FC = () => {
   const {
     quickAddOpen,
     editingCardData,
+    activeDeckId,
     decks,
     libraryCards,
     theme,
@@ -227,6 +228,7 @@ export const CardEditorModal: React.FC = () => {
   const [tagInput, setTagInput] = useState('');
   const [showTagInput, setShowTagInput] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [ioEditorOpen, setIoEditorOpen] = useState(false);
   // 遮挡编辑器产出的原生 Image Occlusion 载荷；有值时正面正文改用摘要展示，
@@ -326,6 +328,11 @@ export const CardEditorModal: React.FC = () => {
       .catch(() => {});
   }, [quickAddOpen]);
 
+  const latestActiveDeckIdRef = useRef(activeDeckId);
+  latestActiveDeckIdRef.current = activeDeckId;
+  const latestDecksRef = useRef(decks);
+  latestDecksRef.current = decks;
+
   // Initialize data on modal open or card switch
   useEffect(() => {
     if (!quickAddOpen) return;
@@ -396,8 +403,15 @@ export const CardEditorModal: React.FC = () => {
         deckId: initDeckId,
       });
     } else {
-      const fallbackDeckId = decks[0]?.id || '1';
-      setSelectedDeckId(fallbackDeckId);
+      const targetDeckId = latestActiveDeckIdRef.current;
+      const availableDecks = latestDecksRef.current;
+      const preferredDeckId =
+        targetDeckId &&
+        targetDeckId !== 'all' &&
+        availableDecks.some((d) => d.id === targetDeckId)
+          ? targetDeckId
+          : availableDecks[0]?.id || '1';
+      setSelectedDeckId(preferredDeckId);
       setSelectedPreset('basic');
       setFrontFieldName('正面');
       setBackFieldName('背面');
@@ -412,7 +426,7 @@ export const CardEditorModal: React.FC = () => {
         front: '',
         back: '',
         tags: [],
-        deckId: fallbackDeckId,
+        deckId: preferredDeckId,
       });
     }
 
@@ -421,6 +435,7 @@ export const CardEditorModal: React.FC = () => {
     setDeckSearchQuery('');
     setTagInput('');
     setShowTagInput(false);
+    submittingRef.current = false;
     setSubmitting(false);
     setConfirmDiscardOpen(false);
     setBackendDupCount(0);
@@ -981,10 +996,28 @@ export const CardEditorModal: React.FC = () => {
   };
 
   const handleSubmit = async () => {
-    // 双保险：即使某个快捷键/按钮漏了禁用，也绝不能把只读的遮挡卡写回去。
+    // 双保险：即使某个快捷键/按钮漏了禁用，也绝不能把只读的遮挡卡写回去；
+    // 同步 ref 互斥锁防止极速双击或连按 Cmd+Enter 在 React 重渲染前触发重复建卡。
     if (readOnlyImageOcclusion || isIoModelSelected || !canSubmit || submitting) return;
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     applyFormatting('cloze');
+
+    // 若标签输入框仍有未按回车的草稿，保存时自动合入本次标签，避免静默丢失。
+    const pendingTagTokens = tagInput
+      .split(/[\s,，]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const effectiveTags =
+      pendingTagTokens.length > 0
+        ? Array.from(new Set([...tags, ...pendingTagTokens]))
+        : tags;
+    if (pendingTagTokens.length > 0) {
+      setTags(effectiveTags);
+      setTagInput('');
+      setShowTagInput(false);
+    }
 
     try {
       if (isEditMode && editingCardData) {
@@ -1028,7 +1061,7 @@ export const CardEditorModal: React.FC = () => {
           deckName: currentDeck.name,
           front: formattedFront,
           back: formattedBack,
-          tags,
+          tags: effectiveTags,
           fields: mergedFields,
         });
       } else {
@@ -1042,12 +1075,12 @@ export const CardEditorModal: React.FC = () => {
           if (v.trim()) extraClean[k] = v.trim();
         }
 
-        await appActions.quickAddCard({
+        const savedOk = await appActions.quickAddCard({
           deckId: currentDeck.id,
           deckName: currentDeck.name,
           front: formattedFront,
           back: formattedBack,
-          tags,
+          tags: effectiveTags,
           modelId: customModelId,
           createReverseCard: selectedPreset === 'reversed',
           fields: Object.keys(extraClean).length > 0 ? extraClean : undefined,
@@ -1057,13 +1090,16 @@ export const CardEditorModal: React.FC = () => {
             : undefined,
         });
 
-        if (continuousCardCreation) {
-          resetComposerForNextCard();
-        } else {
-          setAppState({ quickAddOpen: false });
+        if (savedOk) {
+          if (continuousCardCreation) {
+            resetComposerForNextCard();
+          } else {
+            setAppState({ quickAddOpen: false });
+          }
         }
       }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

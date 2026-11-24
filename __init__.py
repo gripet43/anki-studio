@@ -34,6 +34,7 @@ from .bridge.router import BridgeRouter
 ADDON_DIR = Path(__file__).resolve().parent
 WEB_DIST_DIR = ADDON_DIR / "web"
 CONFIG_FILE = ADDON_DIR / "config.json"
+DEFAULT_CONFIG_FILE = ADDON_DIR / "config.default.json"
 
 # Comfortable default & minimum workspace dimensions so Windows first-run (683x609)
 # never crushes the multi-column modern dashboard into vertical single-character lines.
@@ -377,6 +378,8 @@ class AnkiModernHost:
         self._last_focus_rollover_check: float = 0.0
         self._wheel_phase_filter: Optional[Any] = None
         self._wheel_filter_targets: Any = weakref.WeakSet()
+        self._resize_filter: Optional[Any] = None
+        self._resize_filter_targets: List[Any] = []
         self._did_initial_expand: bool = bool(
             self.get_config().get("windowInitialExpandDone", False)
         )
@@ -401,19 +404,39 @@ class AnkiModernHost:
     def _read_raw_config(self) -> Dict[str, Any]:
         with self._config_lock:
             mw = self._get_active_mw()
+            mgr = getattr(mw, "addonManager", None) if mw else None
             try:
-                if mw and getattr(mw, "addonManager", None):
-                    cfg = mw.addonManager.getConfig(__name__)
+                if mgr is not None:
+                    cfg = mgr.getConfig(__name__)
                     if isinstance(cfg, dict):
                         return cfg
             except Exception:
                 pass
-            if CONFIG_FILE.exists():
+            # Clean Git clones omit gitignored `config.json`, causing Anki's
+            # `addonManager.getConfig()` to return None even when `meta.json` holds saved user config.
+            # Merge `config.default.json` + `addonMeta()["config"]` so preferences persist seamlessly.
+            fallback_cfg: Dict[str, Any] = {}
+            for candidate in (DEFAULT_CONFIG_FILE, CONFIG_FILE):
+                if candidate.exists():
+                    try:
+                        loaded = json.loads(candidate.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict):
+                            fallback_cfg.update(loaded)
+                    except Exception:
+                        pass
+            if mgr is not None:
                 try:
-                    return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+                    addon_id = (
+                        mgr.addonFromModule(__name__)
+                        if hasattr(mgr, "addonFromModule")
+                        else __name__
+                    )
+                    meta = mgr.addonMeta(addon_id) if hasattr(mgr, "addonMeta") else None
+                    if isinstance(meta, dict) and isinstance(meta.get("config"), dict):
+                        fallback_cfg.update(meta["config"])
                 except Exception:
                     pass
-            return {}
+            return fallback_cfg
 
     def _write_raw_config(self, raw_cfg: Dict[str, Any]) -> None:
         with self._config_lock:
@@ -1305,14 +1328,23 @@ class AnkiModernHost:
                 current_parent = self.webview.parent()
             except RuntimeError:
                 self.webview = None
+                self._wheel_phase_filter = None
+                self._wheel_filter_targets = weakref.WeakSet()
             else:
                 if target_parent is not None and current_parent is not target_parent:
                     try:
                         self.webview.setParent(target_parent)
                     except RuntimeError:
                         self.webview = None
+                        self._wheel_phase_filter = None
+                        self._wheel_filter_targets = weakref.WeakSet()
                 if self.webview is not None:
                     return self.webview
+
+        # Always start with a clean WheelPhaseFilter bound to the newly constructed WebView
+        # so Windows/Linux profile switches never reuse a Qt-deleted C++ event filter.
+        self._wheel_phase_filter = None
+        self._wheel_filter_targets = weakref.WeakSet()
 
         self.webview = AnkiWebView(parent=target_parent)
         self._webview_profile_key = resolve_profile_key(mw)
@@ -1382,11 +1414,20 @@ class AnkiModernHost:
                 "</body></html>"
             )
 
+        if self._resize_filter is not None:
+            for prev_target in list(self._resize_filter_targets):
+                try:
+                    prev_target.removeEventFilter(self._resize_filter)
+                except Exception:
+                    pass
+            self._resize_filter_targets = []
         resize_filter = self._create_resize_filter(mw)
         mw.installEventFilter(resize_filter)
+        self._resize_filter_targets = [mw]
         if target_parent is not None and target_parent is not mw:
             try:
                 target_parent.installEventFilter(resize_filter)
+                self._resize_filter_targets.append(target_parent)
             except Exception:
                 pass
         self._attach_wheel_phase_filter(self.webview)
@@ -1402,6 +1443,14 @@ class AnkiModernHost:
             return
 
         host = self
+        if self._wheel_phase_filter is not None:
+            try:
+                # Probe C++ QObject liveness; deleted filters raise RuntimeError on parent().
+                _ = self._wheel_phase_filter.parent()
+            except RuntimeError:
+                self._wheel_phase_filter = None
+                self._wheel_filter_targets = weakref.WeakSet()
+
         if self._wheel_phase_filter is None:
             state: Dict[str, Any] = {
                 "phase": None,
@@ -1640,8 +1689,13 @@ class AnkiModernHost:
                     and host.webview
                     and host.is_modern_visible
                 ):
-                    target = host.webview.parent() or mw_obj
-                    host._sync_webview_rect(host.webview, target)
+                    try:
+                        target = host.webview.parent() or mw_obj
+                        host._sync_webview_rect(host.webview, target)
+                    except RuntimeError:
+                        host.webview = None
+                        host._wheel_phase_filter = None
+                        host._wheel_filter_targets = weakref.WeakSet()
                 return False
 
         self._resize_filter = ResizeFilter(mw_obj)

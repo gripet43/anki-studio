@@ -60,13 +60,18 @@ export const VacationModal: React.FC = () => {
     onClose: () => appActions.closeVacationModal(),
   });
 
+  const logicalDateIso = store.dayBoundary?.available ? store.dayBoundary.logicalDate : '';
   const dateRangePreview = useMemo(() => {
-    const start = new Date();
-    const end = new Date();
-    end.setDate(start.getDate() + Math.max(1, days) - 1);
+    let start = new Date();
+    if (logicalDateIso && /^\d{4}-\d{2}-\d{2}$/.test(logicalDateIso)) {
+      const [y, m, d] = logicalDateIso.split('-').map(Number);
+      start = new Date(y, m - 1, d);
+    }
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+    end.setDate(end.getDate() + Math.max(1, days) - 1);
     const fmt = (d: Date) => `${d.getMonth() + 1}/${d.getDate()}`;
     return `${fmt(start)} – ${fmt(end)}`;
-  }, [days]);
+  }, [days, logicalDateIso]);
 
   const presence = usePresence(store.vacationModalOpen, 120);
   if (!presence.mounted) return null;

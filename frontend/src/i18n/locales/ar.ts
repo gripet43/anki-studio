@@ -816,6 +816,7 @@ export const dict: TranslationTable = {
   forgetCardTooltip: "إعادة هذه البطاقة كجديدة وبدء جدولتها من البداية",
   forgetCardToast: "تمت إعادة تعيين تقدم البطاقة",
   forgetCardFailedToast: "تعذّرت إعادة تعيين تقدم البطاقة",
+  operationFailedToast: "تعذّر حفظ الإجراء. يُرجى المحاولة مرة أخرى.",
   copyDebugInfoShort: "معلومات التصحيح",
   weeklyRhythmAvgPaceLabel: "متوسط / بطاقة",
   weeklyRhythmCardsLabel: "المراجعات",

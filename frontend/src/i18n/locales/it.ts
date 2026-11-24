@@ -816,6 +816,7 @@ export const dict: TranslationTable = {
   forgetCardTooltip: "Riporta questa carta a nuova e riavvia la programmazione",
   forgetCardToast: "Progresso reimpostato",
   forgetCardFailedToast: "Impossibile reimpostare il progresso",
+  operationFailedToast: "Impossibile salvare l'operazione. Riprova.",
   copyDebugInfoShort: "Info debug",
   weeklyRhythmAvgPaceLabel: "Media / carta",
   weeklyRhythmCardsLabel: "Ripassate",

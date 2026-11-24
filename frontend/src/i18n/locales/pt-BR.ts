@@ -816,6 +816,7 @@ export const dict: TranslationTable = {
   forgetCardTooltip: "Voltar este cartão para novo e reiniciar seu agendamento",
   forgetCardToast: "Progresso redefinido",
   forgetCardFailedToast: "Falha ao redefinir o progresso do cartão",
+  operationFailedToast: "Não foi possível salvar a ação. Tente novamente.",
   copyDebugInfoShort: "Info de depuração",
   weeklyRhythmAvgPaceLabel: "Média / cartão",
   weeklyRhythmCardsLabel: "Revisados",

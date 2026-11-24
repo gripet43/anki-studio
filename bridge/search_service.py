@@ -33,6 +33,7 @@ from .media_utils import (
     resolve_media_img_src_for_webview,
     resolve_replace_front_on_flip,
     restore_rendered_io_rects,
+    sanitize_card_fragment_html,
     split_card_side_audio,
     style_native_cloze_spans,
 )
@@ -1479,15 +1480,6 @@ class SearchService:
                                 col.update_card(c)
                     except Exception:
                         pass
-                    try:
-                        if hasattr(col, "db") and hasattr(col.db, "conn"):
-                            col.db.conn.execute(
-                                "UPDATE cards SET flags = (coalesce(flags, 0) & ~7) | ? WHERE id = ?",
-                                (flag_val & 7, int(cid)),
-                            )
-                            col.db.conn.commit()
-                    except Exception:
-                        pass
         elif action_type == "delete":
             nids = self._resolve_nids_for_cids(col, card_ids)
             if nids:
@@ -2042,6 +2034,7 @@ class SearchService:
 
         s = SOUND_TAG_RE.sub(_snd, raw)
         s = convert_furigana_to_ruby(s, strip_reading=strip_furigana_reading)
+        s = sanitize_card_fragment_html(s, reveal_hints=reveal_io_masks)
         if media_dir:
             s = resolve_media_img_src_for_webview(s, media_dir)
         if "anki-io-rect" in s:
