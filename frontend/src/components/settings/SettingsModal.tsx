@@ -1709,6 +1709,10 @@ export const SettingsModal: React.FC = () => {
                         <dd className="shrink-0"><Keycap>E</Keycap></dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('skipCard30mShortcutLabel')}</dt>
+                        <dd className="shrink-0"><Keycap>S</Keycap></dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
                         <dt className={`${subText} truncate`}>{t('cardInfoTitle')}</dt>
                         <dd className="shrink-0">
                           <Keycap>{formatShortcut('Cmd + I', envInfo.platform)}</Keycap>

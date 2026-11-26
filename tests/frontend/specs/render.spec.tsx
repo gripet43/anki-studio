@@ -349,24 +349,33 @@ test('open card editor modal renders ui-modal-backdrop without GPU backdrop-blur
   }
 });
 
-section('render · ThemeIllustrations (color-bound artworks)');
+section('render · ThemeIllustrations (unified artworks)');
 
-test('official default indigo renders zero decorative illustration markup', () => {
-  for (const Comp of [GreetingVignette, ReviewerCornerDecor, CelebrationIllustration, EmptyStateIllustration]) {
-    equal(renderToStaticMarkup(React.createElement(Comp, { accentColor: 'indigo' })), '');
+test('official default indigo starts with showIllustrations=false and renders zero illustration markup when off', () => {
+  const prevState = getAppState();
+  setAppState({ accentColor: 'indigo', showIllustrations: false });
+  try {
+    for (const Comp of [GreetingVignette, ReviewerCornerDecor, CelebrationIllustration, EmptyStateIllustration]) {
+      equal(renderToStaticMarkup(React.createElement(Comp, { accentColor: 'indigo' })), '');
+    }
+    equal(
+      renderToStaticMarkup(React.createElement(ThemedDeckEmblem, { accentColor: 'indigo', deckAccent: 'indigo' })),
+      ''
+    );
+  } finally {
+    setAppState({
+      accentColor: prevState.accentColor,
+      showIllustrations: prevState.showIllustrations,
+    });
   }
-  equal(
-    renderToStaticMarkup(React.createElement(ThemedDeckEmblem, { accentColor: 'indigo', deckAccent: 'indigo' })),
-    ''
-  );
 });
 
-test('all 7 themed accent colors render valid accessible masked illustrations and greeting watermarks across light and dark modes', () => {
-  const nonDefault = ACCENT_COLOR_LIST.filter((a) => a.id !== 'indigo').map((a) => a.id);
+test('all 8 accent colors (including indigo when enabled) render valid accessible masked unified illustrations across light and dark modes', () => {
+  const allAccents = ACCENT_COLOR_LIST.map((a) => a.id);
   const deckSlots = ['indigo', 'blue', 'emerald', 'amber', 'rose', 'purple'] as const;
-  for (const accent of nonDefault) {
+  for (const accent of allAccents) {
     for (const isDark of [false, true]) {
-      const greetingHtml = render(React.createElement(GreetingVignette, { accentColor: accent, isDark }));
+      const greetingHtml = render(React.createElement(GreetingVignette, { accentColor: accent, isDark, enabled: true }));
       ok(
         greetingHtml.includes('greeting-watermark-stage') &&
           greetingHtml.includes('greeting-watermark-glyph') &&
@@ -375,7 +384,7 @@ test('all 7 themed accent colors render valid accessible masked illustrations an
         `${accent}: expected accessible masked greeting watermark`
       );
 
-      const cornerHtml = render(React.createElement(ReviewerCornerDecor, { accentColor: accent, isDark }));
+      const cornerHtml = render(React.createElement(ReviewerCornerDecor, { accentColor: accent, isDark, enabled: true }));
       ok(
         cornerHtml.includes('reviewer-corner-decor') &&
           cornerHtml.includes('reviewer-corner-glyph--left') &&
@@ -388,14 +397,14 @@ test('all 7 themed accent colors render valid accessible masked illustrations an
       );
 
       const cornerInspectorHtml = render(
-        React.createElement(ReviewerCornerDecor, { accentColor: accent, isDark, inspectorOpen: true })
+        React.createElement(ReviewerCornerDecor, { accentColor: accent, isDark, enabled: true, inspectorOpen: true })
       );
       ok(
         cornerInspectorHtml.includes('opacity-0'),
         `${accent}: expected ReviewerCornerDecor to hide with opacity-0 when inspectorOpen=true`
       );
 
-      const celebrationHtml = render(React.createElement(CelebrationIllustration, { accentColor: accent, isDark }));
+      const celebrationHtml = render(React.createElement(CelebrationIllustration, { accentColor: accent, isDark, enabled: true }));
       ok(
         celebrationHtml.includes('celebration-illustration-stage') &&
           celebrationHtml.includes('celebration-illustration-glyph') &&
@@ -405,7 +414,7 @@ test('all 7 themed accent colors render valid accessible masked illustrations an
         `${accent}: expected accessible masked CelebrationIllustration without inline SVG`
       );
 
-      const emptyHtml = render(React.createElement(EmptyStateIllustration, { accentColor: accent, isDark }));
+      const emptyHtml = render(React.createElement(EmptyStateIllustration, { accentColor: accent, isDark, enabled: true }));
       ok(
         emptyHtml.includes('empty-illustration-stage') &&
           emptyHtml.includes('empty-illustration-glyph') &&
@@ -425,7 +434,7 @@ test('all 7 themed accent colors render valid accessible masked illustrations an
 
       for (const deckAccent of deckSlots) {
         const html = render(
-          React.createElement(ThemedDeckEmblem, { accentColor: accent, deckAccent, isDark })
+          React.createElement(ThemedDeckEmblem, { accentColor: accent, deckAccent, isDark, enabled: true })
         );
         ok(html.includes('<svg') && html.includes('aria-hidden="true"'), `${accent}/${deckAccent}: expected emblem SVG`);
       }

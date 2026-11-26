@@ -68,26 +68,46 @@ test('buildSandboxSrcDoc omits resolver and preload tags when not needed', () =>
   assert.equal(doc.includes('_jquery.min.js'), false);
 });
 
-test('buildSandboxSrcDoc renders LaTeX formulas while preserving <script> and <code> blocks verbatim', () => {
+test('buildSandboxSrcDoc renders KaTeX formulas without highlight boxes or CORS font requests, while preserving <script> and <code> verbatim', () => {
   const doc = buildSandboxSrcDoc({
     cardId: 'math-1',
     initialBody:
-      '<div>Formula: \\( A \\times B \\) and $$\\frac{1}{2}$$</div>' +
+      '<div>Formula: \\( X \\subset \\mathbb R^n \\) and $$\\frac{1}{2}$$</div>' +
       '<script>var a = $("#qa"); var b = $("#x"); var r = /\\(test\\)/;</script>' +
       '<code>$not_math$</code>',
     cssText: '',
     isDark: false,
     initialZoom: 1,
   });
-  assert.ok(doc.includes('.anki-math-inline'), 'must include self-contained inline math CSS in sandbox');
-  assert.ok(doc.includes('.anki-math-display'), 'must include self-contained display math CSS in sandbox');
-  assert.ok(doc.includes('<span class="anki-math-inline">A × B</span>'), 'inline LaTeX should render');
-  assert.ok(doc.includes('class="anki-math-frac"'), 'display \\frac should render with sandbox classes');
+  assert.ok(doc.includes('.anki-math-inline'), 'must include inline math CSS in sandbox');
+  assert.ok(doc.includes('.anki-math-display'), 'must include display math CSS in sandbox');
+  assert.ok(doc.includes('<style id="anki-katex-layout">'), 'must embed KaTeX layout CSS in sandbox');
+  assert.ok(doc.includes('<style id="anki-katex-fonts"></style>'), 'must expose on-demand font style tag');
+  assert.ok(doc.includes("data.type === 'anki-sandbox-katex-fonts'"), 'must wire live KaTeX font injection handler');
+  assert.equal(doc.includes('#ECF3FA'), false, 'must not force blue highlight box on math formulas');
+  assert.equal(/url\((?:fonts|katex)\//i.test(doc), false, 'must never emit doomed relative font URLs in opaque srcDoc');
+  assert.ok(doc.includes('<span class="anki-math-inline"><span class="katex">'), 'inline LaTeX should render via KaTeX');
+  assert.ok(doc.includes('class="anki-math-display"><span class="katex-display">'), 'display math should render via KaTeX');
+  assert.ok(doc.includes('mfrac'), 'display \\frac should render as KaTeX fraction');
+  assert.equal(/katex-error/i.test(doc.slice(doc.indexOf('<body'))), false, 'valid KaTeX should have zero errors');
   assert.ok(
     doc.includes('<script>var a = $("#qa"); var b = $("#x"); var r = /\\(test\\)/;</script>'),
     '<script> contents with $ and \\( must never be corrupted'
   );
   assert.ok(doc.includes('<code>$not_math$</code>'), '<code> blocks must not be rewritten as math');
+
+  const docWithFonts = buildSandboxSrcDoc({
+    cardId: 'math-2',
+    initialBody: '<div>\\(x\\)</div>',
+    cssText: '',
+    isDark: true,
+    initialZoom: 1,
+    katexFontCss: '@font-face{font-family:KaTeX_Main;src:url(data:font/woff2;base64,AAA) format("woff2")}',
+  });
+  assert.ok(
+    docWithFonts.includes('<style id="anki-katex-fonts">@font-face{font-family:KaTeX_Main;'),
+    'cached base64 WOFF2 font rules should bake into <style id="anki-katex-fonts">'
+  );
 });
 
 test('buildSandboxSrcDoc attaches native Anki cardN body class (defaulting to card1)', () => {

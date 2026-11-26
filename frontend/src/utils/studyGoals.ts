@@ -132,6 +132,57 @@ export function selectPrimaryStudyGoal(
   return null;
 }
 
+/**
+ * Returns true when the goal being created or edited will be the sole active
+ * goal eligible for the dashboard countdown capsule. Because
+ * `selectPrimaryStudyGoal` always surfaces the sole active goal on Home as the
+ * entry point into Study Goals, its pin toggle must remain locked ON.
+ */
+export function isStudyGoalPinRequired(
+  goals: StudyGoalItem[] | undefined | null,
+  editingGoalId?: string | null,
+  draftDaysLeft?: number | null
+): boolean {
+  const excludeId = editingGoalId || '';
+  const others = (goals || []).filter((g) => !g.archived && g.id !== excludeId);
+  const otherUpcoming = others.filter((g) => g.daysLeft >= 0);
+  if (draftDaysLeft == null || draftDaysLeft >= 0) {
+    return otherUpcoming.length === 0;
+  }
+  return others.length === 0;
+}
+
+/**
+ * Guarantees that if exactly one active upcoming goal exists after a create,
+ * edit, archive, or delete mutation, it is marked `pinned: true` so storage
+ * stays consistent with what `selectPrimaryStudyGoal` displays on Home.
+ */
+export function ensureSoleActiveGoalPinned(
+  drafts: StudyGoalDraft[],
+  logicalDate: string
+): StudyGoalDraft[] {
+  const activeUpcomingIds: string[] = [];
+  for (const draft of drafts) {
+    if (draft.archived) continue;
+    if (parseIsoDateUtcMs(draft.targetDate) === null) continue;
+    if (diffIsoDays(draft.targetDate, logicalDate) >= 0) {
+      activeUpcomingIds.push(draft.id);
+    }
+  }
+  if (activeUpcomingIds.length !== 1) return drafts;
+  const soleId = activeUpcomingIds[0];
+  let changed = false;
+  const next = drafts.map((draft) => {
+    const shouldPin = draft.id === soleId;
+    if (Boolean(draft.pinned) !== shouldPin) {
+      changed = true;
+      return { ...draft, pinned: shouldPin };
+    }
+    return draft;
+  });
+  return changed ? next : drafts;
+}
+
 export function partitionStudyGoals(goals: StudyGoalItem[] | undefined | null): {
   primaryGoal: StudyGoalItem | null;
   overviewGoals: StudyGoalItem[];
@@ -531,4 +582,49 @@ export function resolveDeckUnseenCount(deck: DeckItem): { activeCards: number; u
     )
   );
   return { activeCards, unseenNew };
+}
+
+export type StudyGoalTimelineBarKind = 'today' | 'study' | 'review';
+
+/**
+ * Recommends a sensible untouched review buffer for newly created goals based on
+ * the countdown length (e.g. 30d+ -> 7d, 14d -> 3d, 7d -> 1d, <=3d -> 0d).
+ */
+export function resolveDefaultWizardBufferDays(daysLeft: number): number {
+  const safeDays = Math.max(0, Math.round(Number(daysLeft) || 0));
+  if (safeDays <= 1) return 0;
+  return Math.min(DEFAULT_STUDY_GOAL_BUFFER_DAYS, Math.floor(safeDays / 4));
+}
+
+/**
+ * Builds discrete proportional bars for the Step 3 pacing timeline
+ * ("new-card study phase" vs "pre-exam review-only buffer").
+ */
+export function buildStudyGoalTimelineSegments(
+  daysLeft: number,
+  effectiveBufferDays: number,
+  maxBars = 45
+): StudyGoalTimelineBarKind[] {
+  const safeDays = Math.max(0, Math.round(Number(daysLeft) || 0));
+  if (safeDays <= 0) return [];
+  const cap = Math.max(1, Math.round(maxBars));
+  const totalBars = Math.min(safeDays, cap);
+  const safeBuffer = Math.max(0, Math.min(safeDays - 1, Math.round(Number(effectiveBufferDays) || 0)));
+  const bufferBars =
+    safeBuffer > 0 && totalBars > 1
+      ? Math.min(totalBars - 1, Math.max(1, Math.round((safeBuffer / safeDays) * totalBars)))
+      : 0;
+  const studyBars = Math.max(1, totalBars - bufferBars);
+
+  const segments: StudyGoalTimelineBarKind[] = [];
+  for (let i = 0; i < totalBars; i += 1) {
+    if (i === 0) {
+      segments.push('today');
+    } else if (i < studyBars) {
+      segments.push('study');
+    } else {
+      segments.push('review');
+    }
+  }
+  return segments;
 }

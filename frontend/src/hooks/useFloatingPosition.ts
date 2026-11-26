@@ -397,6 +397,31 @@ function getAvailableSpace(
   }
 }
 
+function getFixedContainingBlockOrigin(el: HTMLElement): { top: number; left: number } {
+  if (typeof window === 'undefined') {
+    return { top: 0, left: 0 };
+  }
+  let cur = el.parentElement;
+  while (cur && cur !== document.documentElement && cur !== document.body) {
+    const st = window.getComputedStyle(cur);
+    const trapsFixed =
+      (st.transform && st.transform !== 'none') ||
+      (st.perspective && st.perspective !== 'none') ||
+      (st.filter && st.filter !== 'none') ||
+      (st.backdropFilter && st.backdropFilter !== 'none') ||
+      (st.contain && /(layout|paint|strict|content)/.test(st.contain));
+    if (trapsFixed) {
+      const rect = cur.getBoundingClientRect();
+      return {
+        top: rect.top + (parseFloat(st.borderTopWidth) || 0),
+        left: rect.left + (parseFloat(st.borderLeftWidth) || 0),
+      };
+    }
+    cur = cur.parentElement;
+  }
+  return { top: 0, left: 0 };
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (max <= min) {
     return min;
@@ -545,19 +570,22 @@ export function useFloatingPosition({
       vw,
       vh,
     );
+    const cbOrigin = getFixedContainingBlockOrigin(floatingEl);
+    const resolvedTop = Math.round(next.top - cbOrigin.top);
+    const resolvedLeft = Math.round(next.left - cbOrigin.left);
 
     setCoords((prev) => {
       if (
         prev.positioned &&
-        prev.top === next.top &&
-        prev.left === next.left &&
+        prev.top === resolvedTop &&
+        prev.left === resolvedLeft &&
         prev.side === next.side
       ) {
         return prev;
       }
       return {
-        top: next.top,
-        left: next.left,
+        top: resolvedTop,
+        left: resolvedLeft,
         side: next.side,
         positioned: true,
       };

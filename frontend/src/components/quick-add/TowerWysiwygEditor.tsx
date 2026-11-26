@@ -1751,7 +1751,11 @@ export const TowerWysiwygEditor: React.FC<TowerWysiwygEditorProps> = ({
     range.deleteContents();
 
     if (selected) {
-      const mathNode = document.createTextNode(`\\( ${selected} \\)`);
+      const wrapped =
+        /^\\\(.*\\\)$/s.test(selected) || /^\\\[.*\\\]$/s.test(selected)
+          ? selected
+          : `\\(${selected}\\)`;
+      const mathNode = document.createTextNode(wrapped);
       range.insertNode(mathNode);
       placeCaret(mathNode, mathNode.data.length);
     } else {
@@ -1843,6 +1847,41 @@ export const TowerWysiwygEditor: React.FC<TowerWysiwygEditorProps> = ({
         .replace(/>/g, '&gt;');
       const deserialized = deserializeToWysiwyg(escaped, mediaBaseUrl);
       document.execCommand('insertHTML', false, deserialized);
+      handleInput();
+      return;
+    }
+
+    const htmlText = e.clipboardData?.getData('text/html') || '';
+    const selection = window.getSelection();
+    const anchorNode = selection?.rangeCount ? selection.getRangeAt(0).startContainer : null;
+    const caretInMath = (() => {
+      if (!anchorNode || anchorNode.nodeType !== Node.TEXT_NODE) return false;
+      const offset = selection!.getRangeAt(0).startOffset;
+      const text = (anchorNode as Text).data;
+      const before = text.slice(0, offset);
+      const after = text.slice(offset);
+      const lastOpenInline = before.lastIndexOf('\\(');
+      const lastCloseInline = before.lastIndexOf('\\)');
+      if (lastOpenInline > lastCloseInline && after.includes('\\)')) return true;
+      const lastOpenDisplay = before.lastIndexOf('\\[');
+      const lastCloseDisplay = before.lastIndexOf('\\]');
+      return lastOpenDisplay > lastCloseDisplay && after.includes('\\]');
+    })();
+
+    if (plainText && editorRef.current && (!htmlText || caretInMath)) {
+      e.preventDefault();
+      focusAndRestoreSelection();
+      const inserted = document.execCommand('insertText', false, plainText);
+      if (!inserted) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const r = sel.getRangeAt(0);
+          r.deleteContents();
+          const tNode = document.createTextNode(plainText);
+          r.insertNode(tNode);
+          placeCaret(tNode, tNode.data.length);
+        }
+      }
       handleInput();
     }
   };
@@ -2035,11 +2074,11 @@ export const TowerWysiwygEditor: React.FC<TowerWysiwygEditorProps> = ({
         const text = tNode.data;
         if (
           e.key === 'Backspace' &&
-          offset >= 2 &&
-          text.slice(offset - 3, offset + 2) === '\\(  \\)'
+          offset >= 3 &&
+          text.slice(offset - 3, offset + 3) === '\\(  \\)'
         ) {
           e.preventDefault();
-          tNode.deleteData(offset - 3, 5);
+          tNode.deleteData(offset - 3, 6);
           placeCaret(tNode, offset - 3);
           handleInput();
           return;

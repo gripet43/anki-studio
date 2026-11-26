@@ -542,37 +542,6 @@ export const CommandPaletteModal: React.FC = () => {
                 </button>
               ))}
             </div>
-
-            <div className="mt-2.5 flex items-center justify-center">
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setAppState({ cmdKOpen: false });
-                  appActions.openStudyGoalsModal();
-                }}
-                className={`h-7 px-3 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 transition-[background-color,border-color,color,transform] cursor-pointer motion-safe:active:scale-[0.975] focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2 ${
-                  isDark
-                    ? 'border-white/[0.08] bg-white/[0.03] text-[#B8BAC6] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-text)] hover:border-[var(--brand-border)]'
-                    : 'border-black/[0.06] bg-white text-[#52525B] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-text)] hover:border-[var(--brand-border)] shadow-2xs'
-                }`}
-              >
-                <svg
-                  className="w-3 h-3 shrink-0 opacity-75"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
-                  <line x1="4" y1="22" x2="4" y2="15" />
-                </svg>
-                <span>{t('studyGoalCmdKQuickBtn')}</span>
-              </button>
-            </div>
           </div>
         ) : displayedResults.length === 0 && renderSearching ? (
           /* Calm Searching State — avoids flashing a false "No results" screen while IPC is in flight */

@@ -15,7 +15,8 @@ export default defineConfig({
     outDir: '../web',
     emptyOutDir: true,
     assetsDir: 'assets',
-    assetsInlineLimit: (filePath) => (filePath.includes('/illustrations/') ? false : undefined),
+    assetsInlineLimit: (filePath) =>
+      filePath.includes('/illustrations/') || filePath.endsWith('.woff2') ? false : undefined,
     rollupOptions: {
       output: {
         entryFileNames: 'assets/index.js',

@@ -9,6 +9,7 @@ and instant undo.
 
 from __future__ import annotations
 
+import base64
 import html
 from html.parser import HTMLParser
 import os
@@ -77,14 +78,45 @@ IO_RECT_SPAN_RE = re.compile(
 )
 STYLE_ATTR_RE = re.compile(r'\bstyle\s*=\s*(["\'])(.*?)\1', flags=re.I)
 
+_KATEX_WOFF2_FONT_SPECS: List[Tuple[str, str, str, str]] = [
+    ("KaTeX_AMS-Regular.woff2", "KaTeX_AMS", "normal", "400"),
+    ("KaTeX_Caligraphic-Bold.woff2", "KaTeX_Caligraphic", "normal", "700"),
+    ("KaTeX_Caligraphic-Regular.woff2", "KaTeX_Caligraphic", "normal", "400"),
+    ("KaTeX_Fraktur-Bold.woff2", "KaTeX_Fraktur", "normal", "700"),
+    ("KaTeX_Fraktur-Regular.woff2", "KaTeX_Fraktur", "normal", "400"),
+    ("KaTeX_Main-Bold.woff2", "KaTeX_Main", "normal", "700"),
+    ("KaTeX_Main-BoldItalic.woff2", "KaTeX_Main", "italic", "700"),
+    ("KaTeX_Main-Italic.woff2", "KaTeX_Main", "italic", "400"),
+    ("KaTeX_Main-Regular.woff2", "KaTeX_Main", "normal", "400"),
+    ("KaTeX_Math-BoldItalic.woff2", "KaTeX_Math", "italic", "700"),
+    ("KaTeX_Math-Italic.woff2", "KaTeX_Math", "italic", "400"),
+    ("KaTeX_SansSerif-Bold.woff2", '"KaTeX_SansSerif"', "normal", "700"),
+    ("KaTeX_SansSerif-Italic.woff2", '"KaTeX_SansSerif"', "italic", "400"),
+    ("KaTeX_SansSerif-Regular.woff2", '"KaTeX_SansSerif"', "normal", "400"),
+    ("KaTeX_Script-Regular.woff2", "KaTeX_Script", "normal", "400"),
+    ("KaTeX_Size1-Regular.woff2", "KaTeX_Size1", "normal", "400"),
+    ("KaTeX_Size2-Regular.woff2", "KaTeX_Size2", "normal", "400"),
+    ("KaTeX_Size3-Regular.woff2", "KaTeX_Size3", "normal", "400"),
+    ("KaTeX_Size4-Regular.woff2", "KaTeX_Size4", "normal", "400"),
+    ("KaTeX_Typewriter-Regular.woff2", "KaTeX_Typewriter", "normal", "400"),
+]
+_KATEX_FONT_CSS_CACHE: Dict[str, Tuple[str, int]] = {}
+
 
 class ReviewService:
     """Service managing active review sessions, rich HTML/media/audio, FSRS predictions, and undo stack."""
 
-    def __init__(self, col_getter, mw_getter=None, lang_getter: Optional[Callable[[], str]] = None):
+    def __init__(
+        self,
+        col_getter,
+        mw_getter=None,
+        lang_getter: Optional[Callable[[], str]] = None,
+        search_service=None,
+    ):
         self._get_col = col_getter
         self._get_mw = mw_getter or (lambda: None)
         self._get_lang = lang_getter or (lambda: "zh-CN")
+        self.search_service = search_service
 
     @property
     def col(self):
@@ -125,18 +157,60 @@ class ReviewService:
         refresh_scheduler_if_needed(col)
 
         deck_id = data.get("deckId")
-        limit = max(1, int(data.get("limit") or 100))
+        limit = max(1, min(500, int(data.get("limit") or 100)))
         include_preview = bool(data.get("includePreviewWhenEmpty", False))
         explicit_cids = data.get("cardIds")
+        only_intraday_learning = bool(data.get("onlyIntradayLearning", False))
 
         if isinstance(explicit_cids, list) and len(explicit_cids) > 0:
-            selected_cids = [int(c) for c in explicit_cids if str(c).isdigit()][:limit]
-            cards_out = [self._serialize_review_card(col, cid, lang, False) for cid in selected_cids]
+            deduped_cids: List[int] = []
+            seen_explicit = set()
+            for raw_cid in explicit_cids:
+                s_cid = str(raw_cid or "").strip()
+                if s_cid.isdigit():
+                    cid_int = int(s_cid)
+                    if cid_int not in seen_explicit:
+                        seen_explicit.add(cid_int)
+                        deduped_cids.append(cid_int)
+
+            if only_intraday_learning:
+                today_sched = (
+                    int(getattr(col.sched, "today", 0) or 0)
+                    if hasattr(col, "sched")
+                    else 0
+                )
+                learning_entries: List[Tuple[int, int, int]] = []
+                for idx, cid_int in enumerate(deduped_cids):
+                    try:
+                        c_obj = col.get_card(cid_int)
+                    except Exception:
+                        c_obj = None
+                    if c_obj is None:
+                        continue
+                    c_queue = int(getattr(c_obj, "queue", 0) or 0)
+                    c_due = int(getattr(c_obj, "due", 0) or 0)
+                    # queue == 1: intraday learning / relearning (unix ts)
+                    # queue == 3: day-learning (only include if due today)
+                    if c_queue == 1 or (c_queue == 3 and c_due <= today_sched):
+                        learning_entries.append((c_due, idx, cid_int))
+                learning_entries.sort(key=lambda item: (item[0], item[1]))
+                selected_cids = [item[2] for item in learning_entries[:limit]]
+            else:
+                selected_cids = deduped_cids[:limit]
+
+            cards_out = [
+                c
+                for c in (
+                    self._serialize_review_card(col, cid, lang, False)
+                    for cid in selected_cids
+                )
+                if c is not None
+            ]
             return {
                 "deckId": str(deck_id) if deck_id else "all",
-                "totalDue": len(selected_cids),
+                "totalDue": len(cards_out),
                 "isPreviewOnly": False,
-                "cards": [c for c in cards_out if c is not None],
+                "cards": cards_out,
             }
 
         # Anki 原生 v3 调度器才是「下一张卡是哪张」的唯一真实源：它决定 gather /
@@ -311,12 +385,32 @@ class ReviewService:
         sort_order = str(data.get("sortOrder", "") or "").strip()
         if not sort_order:
             sort_order = (
-                "lapses_desc"
-                if preset == "mistakes"
-                else ("due_asc" if preset in ("ahead", "extra_new") else "ivl_asc")
+                "keep_order"
+                if preset == "library"
+                else (
+                    "lapses_desc"
+                    if preset == "mistakes"
+                    else ("due_asc" if preset in ("ahead", "extra_new") else "ivl_asc")
+                )
             )
 
-        is_preview_only = bool(data.get("isPreviewOnly", True))
+        default_preview = False if preset == "library" else True
+        is_preview_only = bool(data.get("isPreviewOnly", default_preview))
+
+        raw_card_ids = data.get("cardIds")
+        card_ids: List[int] = []
+        if isinstance(raw_card_ids, list):
+            seen_cids = set()
+            for item in raw_card_ids:
+                s_item = str(item or "").strip()
+                if s_item.isdigit():
+                    cid_int = int(s_item)
+                    if cid_int not in seen_cids:
+                        seen_cids.add(cid_int)
+                        card_ids.append(cid_int)
+
+        raw_lib_filter = data.get("libraryFilter")
+        library_filter = raw_lib_filter if isinstance(raw_lib_filter, dict) else None
 
         deck_clause = ""
         target_dids: Optional[set] = None
@@ -344,6 +438,145 @@ class ReviewService:
             "is_preview_only": is_preview_only,
             "deck_clause": deck_clause,
             "target_dids": target_dids,
+            "card_ids": card_ids,
+            "library_filter": library_filter,
+        }
+
+    @staticmethod
+    def _parse_custom_study_limit(data: Dict[str, Any], preset: str) -> int:
+        raw_limit = data.get("limit")
+        if raw_limit == "all":
+            return 500
+        if raw_limit is None and preset == "library":
+            return 500
+        try:
+            return max(1, min(500, int(raw_limit or 30)))
+        except Exception:
+            return 500 if preset == "library" else 30
+
+    def _resolve_library_custom_study(
+        self,
+        col,
+        params: Dict[str, Any],
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Resolves `preset == "library"` from either explicit checked `cardIds`
+        or an active `libraryFilter` payload. Automatically excludes suspended
+        cards (`queue == -1`), preserves exact selection/library order when
+        `sortOrder == "keep_order"`, and computes a card-state breakdown.
+        """
+        raw_cids: List[int] = list(params.get("card_ids") or [])
+        if not raw_cids and params.get("library_filter") is not None:
+            search_svc = self.search_service
+            if search_svc is None:
+                from .search_service import SearchService
+                search_svc = SearchService(self._get_col, self._get_lang)
+            raw_cids = search_svc.resolve_filtered_cids(params["library_filter"])
+
+        breakdown = {
+            "new": 0,
+            "learning": 0,
+            "dueReview": 0,
+            "aheadReview": 0,
+            "skippedSuspended": 0,
+        }
+        if not raw_cids:
+            return {
+                "totalMatched": 0,
+                "selectedCids": [],
+                "breakdown": breakdown,
+            }
+
+        today_sched = (
+            int(getattr(col.sched, "today", 0) or 0)
+            if hasattr(col, "sched")
+            else 0
+        )
+
+        # Fetch lightweight metadata via single batched SQL query on real Anki SQLite,
+        # falling back to col.get_card() on lightweight mock collections.
+        meta_by_cid: Dict[int, Tuple[int, int, int, int, int]] = {}
+        used_sql = False
+        if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
+            try:
+                for start in range(0, len(raw_cids), 500):
+                    chunk = raw_cids[start : start + 500]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = col.db.all(
+                        f"SELECT id, type, queue, due, ivl, lapses FROM cards WHERE id IN ({placeholders})",
+                        *chunk,
+                    )
+                    for r in rows:
+                        meta_by_cid[int(r[0])] = (
+                            int(r[1] or 0),
+                            int(r[2] or 0),
+                            int(r[3] or 0),
+                            int(r[4] or 0),
+                            int(r[5] or 0),
+                        )
+                used_sql = True
+            except Exception:
+                meta_by_cid.clear()
+                used_sql = False
+
+        if not used_sql:
+            for cid in raw_cids:
+                try:
+                    c_obj = col.get_card(int(cid))
+                except Exception:
+                    c_obj = None
+                if c_obj is None:
+                    continue
+                meta_by_cid[int(cid)] = (
+                    int(getattr(c_obj, "type", 0) or 0),
+                    int(getattr(c_obj, "queue", 0) or 0),
+                    int(getattr(c_obj, "due", 0) or 0),
+                    int(getattr(c_obj, "ivl", 0) or 0),
+                    int(getattr(c_obj, "lapses", 0) or 0),
+                )
+
+        # Preserve order, filter suspended cards, and tally state breakdown.
+        eligible: List[Tuple[int, int, int, int, int]] = []  # (orig_idx, cid, due, ivl, lapses)
+        for orig_idx, cid in enumerate(raw_cids):
+            meta = meta_by_cid.get(int(cid))
+            if meta is None:
+                continue
+            c_type, c_queue, c_due, c_ivl, c_lapses = meta
+            if c_queue == -1:
+                breakdown["skippedSuspended"] += 1
+                continue
+
+            if c_queue == 0 or (c_queue in (-2, -3) and c_type == 0):
+                breakdown["new"] += 1
+            elif c_queue in (1, 3) or (c_queue in (-2, -3) and c_type in (1, 3)):
+                breakdown["learning"] += 1
+            elif c_due <= today_sched:
+                breakdown["dueReview"] += 1
+            else:
+                breakdown["aheadReview"] += 1
+
+            eligible.append((orig_idx, int(cid), c_due, c_ivl, c_lapses))
+
+        sort_order = params.get("sort_order", "keep_order")
+        if sort_order == "lapses_desc":
+            eligible.sort(key=lambda item: (-item[4], item[3], item[0]))
+        elif sort_order == "ivl_asc":
+            eligible.sort(key=lambda item: (item[3], -item[4], item[0]))
+        elif sort_order == "due_asc":
+            eligible.sort(key=lambda item: (item[2], item[0]))
+        elif sort_order == "random":
+            import random
+            rng = random.Random(int(time.time() * 1000) & 0xFFFFFFFF)
+            rng.shuffle(eligible)
+        # else keep_order: preserve exact input/Library order
+
+        total_matched = len(eligible)
+        selected_slice = eligible[:limit] if limit is not None else eligible
+        return {
+            "totalMatched": total_matched,
+            "selectedCids": [item[1] for item in selected_slice],
+            "breakdown": breakdown,
         }
 
     def _query_custom_study_sql(
@@ -664,8 +897,18 @@ class ReviewService:
         col = self.col
         if col is None:
             return {"success": False, "totalMatched": 0, "count": 0}
-        limit = max(1, min(200, int(data.get("limit") or 30)))
         params = self._parse_custom_study_params(col, data)
+        limit = self._parse_custom_study_limit(data, params["preset"])
+        if params["preset"] == "library":
+            resolved = self._resolve_library_custom_study(col, params, limit=limit)
+            total_matched = resolved["totalMatched"]
+            return {
+                "success": True,
+                "totalMatched": total_matched,
+                "count": min(limit, total_matched),
+                "isPreviewOnly": params["is_preview_only"],
+                "breakdown": resolved["breakdown"],
+            }
         sql_res = self._query_custom_study_sql(col, params, count_only=True)
         if sql_res is not None:
             total_matched = sql_res[0]
@@ -699,16 +942,24 @@ class ReviewService:
                 "error": "Collection unavailable",
             }
 
-        limit = max(1, min(200, int(data.get("limit") or 30)))
         params = self._parse_custom_study_params(col, data)
-        sql_res = self._query_custom_study_sql(col, params, count_only=False, limit=limit)
-        if sql_res is not None:
-            total_matched, selected_cids = sql_res
+        limit = self._parse_custom_study_limit(data, params["preset"])
+        breakdown = None
+        if params["preset"] == "library":
+            resolved = self._resolve_library_custom_study(col, params, limit=limit)
+            total_matched = resolved["totalMatched"]
+            selected_cids = resolved["selectedCids"]
             is_preview_only = params["is_preview_only"]
+            breakdown = resolved["breakdown"]
         else:
-            cids, is_preview_only = self._collect_custom_study_cids(col, data)
-            total_matched = len(cids)
-            selected_cids = cids[:limit]
+            sql_res = self._query_custom_study_sql(col, params, count_only=False, limit=limit)
+            if sql_res is not None:
+                total_matched, selected_cids = sql_res
+                is_preview_only = params["is_preview_only"]
+            else:
+                cids, is_preview_only = self._collect_custom_study_cids(col, data)
+                total_matched = len(cids)
+                selected_cids = cids[:limit]
         cards_out = [
             c
             for c in (
@@ -717,7 +968,7 @@ class ReviewService:
             )
             if c is not None
         ]
-        return {
+        result = {
             "success": True,
             "preset": str(data.get("preset", "mistakes") or "mistakes"),
             "deckId": str(data.get("deckId") or "all"),
@@ -727,6 +978,9 @@ class ReviewService:
             "cardIds": [str(c["id"]) for c in cards_out],
             "cards": cards_out,
         }
+        if breakdown is not None:
+            result["breakdown"] = breakdown
+        return result
 
     def play_audio(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Plays one or more audio files sequentially from Anki's collection.media using aqt.sound."""
@@ -1623,11 +1877,14 @@ class ReviewService:
 
     def _predict_intervals(self, col, card, lang: str = "zh-CN") -> Dict[str, str]:
         """Queries Anki 26.x backend for exact FSRS next state labels."""
-        default_preds = (
-            {"again": "10分钟后", "hard": "2天后", "good": "4天后", "easy": "9天后"}
-            if lang == "zh-CN"
-            else {"again": "in 10m", "hard": "in 2d", "good": "in 4d", "easy": "in 9d"}
-        )
+        if lang == "zh-CN":
+            default_preds = {"again": "10分钟后", "hard": "2天后", "good": "4天后", "easy": "9天后"}
+        elif lang == "zh-TW":
+            default_preds = {"again": "10分鐘後", "hard": "2天後", "good": "4天後", "easy": "9天後"}
+        elif lang == "en":
+            default_preds = {"again": "in 10m", "hard": "in 2d", "good": "in 4d", "easy": "in 9d"}
+        else:
+            default_preds = {"again": "10m", "hard": "2d", "good": "4d", "easy": "9d"}
         try:
             states = col._backend.get_scheduling_states(card.id)
             labels = list(col._backend.describe_next_states(states))
@@ -1682,64 +1939,134 @@ class ReviewService:
                 "error": str(e),
             }
 
-        return {
+        lang = data.get("language") or self._get_lang()
+        updated_queue = None
+        updated_type = None
+        updated_due = None
+        predictions = None
+        try:
+            refreshed = col.get_card(card_id)
+            if refreshed is not None:
+                updated_queue = int(getattr(refreshed, "queue", 0) or 0)
+                updated_type = int(getattr(refreshed, "type", 0) or 0)
+                updated_due = int(getattr(refreshed, "due", 0) or 0)
+                if updated_queue in (1, 3):
+                    predictions = self._predict_intervals(col, refreshed, lang)
+        except Exception:
+            pass
+
+        resp: Dict[str, Any] = {
             "answered": True,
             "cardId": str(card_id),
             "ease": ease,
             "elapsedMs": elapsed_ms,
         }
+        if updated_queue is not None:
+            resp["updatedQueue"] = updated_queue
+            resp["updatedType"] = updated_type
+            resp["updatedDue"] = updated_due
+        if predictions is not None:
+            resp["predictions"] = predictions
+        return resp
 
     def undo_last_action(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
         """Executes instant native undo via mw.col.undo()."""
         lang = (data or {}).get("language") or self._get_lang()
         col = self.col
         if col is None:
-            return {"undone": True, "label": "已撤销上一次评分" if lang == "zh-CN" else "Undid last rating"}
+            if lang == "zh-CN":
+                msg = "已撤销上一次评分"
+            elif lang == "zh-TW":
+                msg = "已撤銷上一次評分"
+            else:
+                msg = "Undid last rating"
+            return {"undone": True, "label": msg}
 
         status = col.undo_status()
         if not status.undo:
-            return {"undone": False, "label": "当前没有可撤销的操作" if lang == "zh-CN" else "Nothing to undo"}
+            if lang == "zh-CN":
+                msg = "当前没有可撤销的操作"
+            elif lang == "zh-TW":
+                msg = "目前沒有可撤銷的操作"
+            else:
+                msg = "Nothing to undo"
+            return {"undone": False, "label": msg}
 
         col.undo()
+        if lang == "zh-CN":
+            done_label = f"已撤销：{status.undo}"
+        elif lang == "zh-TW":
+            done_label = f"已撤銷：{status.undo}"
+        else:
+            done_label = f"Undone: {status.undo}"
         return {
             "undone": True,
-            "label": f"已撤销：{status.undo}" if lang == "zh-CN" else f"Undone: {status.undo}",
+            "label": done_label,
         }
 
     @staticmethod
     def _localize_interval_label(label: str, lang: str = "zh-CN") -> str:
-        s = label.strip()
+        s = str(label or "").strip()
+        if not s:
+            return ""
+        if lang == "zh-CN":
+            s = re.sub(r"^<(\d+)m$", r"<\1分钟后", s)
+            s = re.sub(r"^(\d+)m$", r"\1分钟后", s)
+            s = re.sub(r"^(\d+)h$", r"\1小时后", s)
+            s = re.sub(r"^(\d+)d$", r"\1天后", s)
+            s = re.sub(r"^(\d+(?:\.\d+)?)mo$", r"\1个月后", s)
+            s = re.sub(r"^(\d+(?:\.\d+)?)y$", r"\1年后", s)
+            if not s.endswith("后"):
+                s = f"{s}后"
+            return s
+        if lang == "zh-TW":
+            s = re.sub(r"^<(\d+)m$", r"<\1分鐘後", s)
+            s = re.sub(r"^(\d+)m$", r"\1分鐘後", s)
+            s = re.sub(r"^(\d+)h$", r"\1小時後", s)
+            s = re.sub(r"^(\d+)d$", r"\1天後", s)
+            s = re.sub(r"^(\d+(?:\.\d+)?)mo$", r"\1個月後", s)
+            s = re.sub(r"^(\d+(?:\.\d+)?)y$", r"\1年後", s)
+            if not (s.endswith("後") or s.endswith("后")):
+                s = f"{s}後"
+            return s
         if lang == "en":
             return f"in {s}" if not s.startswith("in ") else s
-        s = re.sub(r"^<(\d+)m$", r"\1分钟后", s)
-        s = re.sub(r"^(\d+)m$", r"\1分钟后", s)
-        s = re.sub(r"^(\d+)h$", r"\1小时后", s)
-        s = re.sub(r"^(\d+)d$", r"\1天后", s)
-        s = re.sub(r"^(\d+(?:\.\d+)?)mo$", r"\1个月后", s)
-        s = re.sub(r"^(\d+(?:\.\d+)?)y$", r"\1年后", s)
-        if not s.endswith("后"):
-            s = f"{s}后"
         return s
 
     @staticmethod
     def _format_relative_days(last_rev_ms: int, lang: str = "zh-CN") -> str:
+        is_zh = lang in ("zh-CN", "zh-TW")
         if not last_rev_ms:
-            return "新卡片" if lang == "zh-CN" else "New card"
+            return "新卡片" if is_zh else "New card"
         diff_days = max(0, int((time.time() * 1000 - last_rev_ms) / 86400000))
         if diff_days == 0:
-            return "上次今天" if lang == "zh-CN" else "Reviewed today"
-        return f"上次 {diff_days} 天前" if lang == "zh-CN" else f"{diff_days}d ago"
+            return "上次今天" if is_zh else "Reviewed today"
+        return f"上次 {diff_days} 天前" if is_zh else f"{diff_days}d ago"
 
     @staticmethod
     def _format_ivl(ivl: int, lang: str = "zh-CN") -> str:
         if ivl is None:
-            return "10分钟" if lang == "zh-CN" else "10m"
+            if lang == "zh-CN":
+                return "10分钟"
+            if lang == "zh-TW":
+                return "10分鐘"
+            return "10m"
         if ivl < 0:
             mins = max(1, round(abs(ivl) / 60))
-            return f"{mins}分钟" if lang == "zh-CN" else f"{mins}m"
+            if lang == "zh-CN":
+                return f"{mins}分钟"
+            if lang == "zh-TW":
+                return f"{mins}分鐘"
+            return f"{mins}m"
         if ivl == 0:
-            return "当天" if lang == "zh-CN" else "Same day"
-        return f"{ivl}天" if lang == "zh-CN" else f"{ivl}d"
+            if lang == "zh-CN":
+                return "当天"
+            if lang == "zh-TW":
+                return "當天"
+            return "Same day"
+        if lang in ("zh-CN", "zh-TW"):
+            return f"{ivl}天"
+        return f"{ivl}d"
 
     @staticmethod
     def _analyze_cloze_and_chars(
@@ -1982,3 +2309,39 @@ class ReviewService:
             },
             "clozeAndCharDiagnostics": diagnostics,
         }
+
+    def get_katex_font_css(
+        self,
+        data: Dict[str, Any] = None,
+        assets_dir: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """Builds cached `@font-face` data-URI rules from built `web/assets/KaTeX_*.woff2` for opaque sandbox iframes."""
+        resolved_dir = Path(assets_dir) if assets_dir is not None else (Path(__file__).resolve().parent.parent / "web" / "assets")
+        cache_key = str(resolved_dir)
+        cached = _KATEX_FONT_CSS_CACHE.get(cache_key)
+        if cached is not None:
+            css_str, count = cached
+            return {"css": css_str, "fontCount": count}
+
+        if not resolved_dir.is_dir():
+            return {"css": "", "fontCount": 0}
+
+        rules: List[str] = []
+        for filename, family, style, weight in _KATEX_WOFF2_FONT_SPECS:
+            font_path = resolved_dir / filename
+            if not font_path.is_file():
+                continue
+            try:
+                raw_bytes = font_path.read_bytes()
+            except OSError:
+                continue
+            b64 = base64.b64encode(raw_bytes).decode("ascii")
+            rules.append(
+                f'@font-face{{font-display:block;font-family:{family};font-style:{style};font-weight:{weight};src:url(data:font/woff2;base64,{b64}) format("woff2")}}'
+            )
+
+        css_str = "".join(rules)
+        count = len(rules)
+        if count > 0:
+            _KATEX_FONT_CSS_CACHE[cache_key] = (css_str, count)
+        return {"css": css_str, "fontCount": count}

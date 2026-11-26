@@ -17,6 +17,7 @@ import './specs/mediaUrl.spec';
 import './specs/translations.spec';
 import './specs/render.spec';
 import './specs/mathRenderer.spec';
+import './specs/wysiwygMath.spec';
 import './specs/ioRects.spec';
 import './specs/nativeOcclusion.spec';
 import './specs/occlusionPreview.spec';
@@ -43,7 +44,9 @@ import './specs/sandboxCardFrame.spec';
 import './specs/reviewSwipeGesture.spec';
 import './specs/supportPrompt.spec';
 import './specs/auditFixes.spec';
+import './specs/datePicker.spec';
 import './specs/studyGoals.spec';
+import './specs/reviewSnoozeAndLibraryStudy.spec';
 
 import { report } from './harness';
 

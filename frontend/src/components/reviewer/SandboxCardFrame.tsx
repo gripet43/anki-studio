@@ -1,7 +1,31 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { callAnki, isAnkiNativeEnv } from '../../bridge/pycmd';
 import { appActions } from '../../stores/useAppStore';
+import { KATEX_SANDBOX_LAYOUT_CSS } from '../../utils/katexSandboxCss';
 import { renderLatexInSandboxHtml } from '../../utils/mathRenderer';
 import { getSandboxPlayAudioFile } from '../../utils/reviewAudio';
+
+let cachedSandboxKatexFontCss: string | null = null;
+let katexFontCssPromise: Promise<string> | null = null;
+
+async function loadSandboxKatexFontCss(): Promise<string> {
+  if (cachedSandboxKatexFontCss !== null) return cachedSandboxKatexFontCss;
+  if (!isAnkiNativeEnv()) return '';
+  if (!katexFontCssPromise) {
+    katexFontCssPromise = callAnki<{ css?: string }>('get_katex_font_css')
+      .then((res) => {
+        const css = String(res?.css || '');
+        if (css) cachedSandboxKatexFontCss = css;
+        katexFontCssPromise = null;
+        return css;
+      })
+      .catch(() => {
+        katexFontCssPromise = null;
+        return '';
+      });
+  }
+  return katexFontCssPromise;
+}
 
 interface SandboxCardFrameProps {
   cardId: string;
@@ -63,6 +87,7 @@ export interface BuildSandboxSrcDocParams {
   initialIsFlipped?: boolean;
   mediaHttpBaseUrl?: string;
   preloadScripts?: string[];
+  katexFontCss?: string;
 }
 
 export function buildSandboxSrcDoc({
@@ -76,6 +101,7 @@ export function buildSandboxSrcDoc({
   initialIsFlipped = false,
   mediaHttpBaseUrl,
   preloadScripts,
+  katexFontCss,
 }: BuildSandboxSrcDocParams): string {
   const safeCardOrd =
     typeof cardOrd === 'number' && Number.isFinite(cardOrd) && cardOrd >= 1
@@ -348,84 +374,44 @@ export function buildSandboxSrcDoc({
     color: inherit;
   }
   .anki-math-inline {
-    display: inline-block;
+    display: inline;
+    color: inherit;
+    background: transparent;
+    padding: 0;
+    border: 0;
     vertical-align: baseline;
-    padding: 1px 6px;
-    margin: 0 2px;
-    border-radius: 5px;
-    background: #ECF3FA;
-    color: #235F9F;
-    font-family: Georgia, "Times New Roman", serif;
-    font-style: italic;
-    font-size: 1.02em;
+  }
+  .anki-math-inline .katex {
+    font-size: 1.08em;
   }
   .anki-math-display {
     display: block;
-    margin: 10px 0;
-    padding: 8px 14px;
-    border-radius: 12px;
-    background: #ECF3FA;
-    border: 1px solid #B0D0EF;
-    color: #235F9F;
+    margin: 0.75em 0;
     text-align: center;
-    font-family: Georgia, "Times New Roman", serif;
-    font-style: italic;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    max-width: 100%;
+  }
+  .anki-math-display .katex-display {
+    margin: 0;
+  }
+  .anki-math-display .katex {
     font-size: 1.08em;
-    letter-spacing: 0.02em;
   }
-  .nightMode .anki-math-inline,
-  .night_mode .anki-math-inline {
-    background: rgba(62, 138, 217, 0.18);
-    color: #98CCFD;
+  .anki-math-error {
+    color: #c43643;
   }
-  .nightMode .anki-math-display,
-  .night_mode .anki-math-display {
-    background: rgba(62, 138, 217, 0.18);
-    border-color: rgba(152, 204, 253, 0.35);
-    color: #98CCFD;
-  }
-  .anki-math-fn {
-    font-style: normal;
-  }
-  .anki-math-text {
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
-    font-style: normal;
-  }
-  .anki-math-frac {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: center;
-    vertical-align: middle;
-    margin: 0 4px;
-    font-size: 0.9em;
-    line-height: 1.2;
-  }
-  .anki-math-frac-num {
-    border-bottom: 1px solid currentColor;
-    padding: 0 4px 2px;
-  }
-  .anki-math-frac-den {
-    padding: 2px 4px 0;
-  }
-  .anki-math-sqrt {
-    display: inline-flex;
-    align-items: baseline;
-  }
-  .anki-math-sqrt-idx {
-    font-size: 0.7em;
-    margin-inline-end: 2px;
-  }
-  .anki-math-sqrt-rad {
-    border-top: 1px solid currentColor;
-    padding: 0 2px;
-  }
-  .anki-math-sup,
-  .anki-math-sub {
-    font-size: 0.75em;
-    line-height: 1;
-    margin-inline-start: 1px;
+  .nightMode .katex-error,
+  .night_mode .katex-error {
+    color: #f27782 !important;
   }
 </style>
+<style id="anki-katex-fonts">${katexFontCss || ''}</style>
+<style id="anki-katex-layout">${KATEX_SANDBOX_LAYOUT_CSS}</style>
 <style id="anki-model-css">
 ${cssText || ''}
 </style>
@@ -883,6 +869,21 @@ ${preloadScriptTags}
   window.addEventListener('message', function(ev) {
     var data = ev.data;
     if (!data || data.cardId !== ${JSON.stringify(cardId)}) return;
+    if (data.type === 'anki-sandbox-katex-fonts') {
+      var fontsEl = document.getElementById('anki-katex-fonts');
+      if (fontsEl && typeof data.css === 'string' && fontsEl.textContent !== data.css) {
+        fontsEl.textContent = data.css;
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(function() {
+            reportHeight();
+            setTimeout(reportHeight, 40);
+          }).catch(function() {});
+        } else {
+          requestAnimationFrame(reportHeight);
+        }
+      }
+      return;
+    }
     if (data.type === 'anki-sandbox-scale') {
       var qaEl = document.getElementById('qa');
       if (qaEl) {
@@ -1012,6 +1013,7 @@ ${preloadScriptTags}
       k === '4' ||
       k.toLowerCase() === 'r' ||
       k.toLowerCase() === 'e' ||
+      (!e.metaKey && !e.ctrlKey && !e.altKey && k.toLowerCase() === 's') ||
       ((e.metaKey || e.ctrlKey) && (
         k.toLowerCase() === 'z' ||
         k.toLowerCase() === 'i' ||
@@ -1137,13 +1139,22 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   const bakedSideHtmlRef = useRef<string>(currentSideHtml);
   const bakedFlippedRef = useRef<boolean>(isFlipped);
   const bakedScaleRef = useRef<number>(contentScale);
+  const bakedKatexFontsRef = useRef<string>(cachedSandboxKatexFontCss || '');
 
   const preloadKey = (preloadScripts || []).join('\u0000');
+
+  const hasRenderedMath = useMemo(
+    () =>
+      renderLatexInSandboxHtml(frontHtml).includes('anki-math-') ||
+      renderLatexInSandboxHtml(backHtml).includes('anki-math-'),
+    [frontHtml, backHtml]
+  );
 
   const srcDocHtml = useMemo(() => {
     bakedSideHtmlRef.current = latestSideHtmlRef.current;
     bakedFlippedRef.current = latestFlippedRef.current;
     bakedScaleRef.current = latestScaleRef.current;
+    bakedKatexFontsRef.current = cachedSandboxKatexFontCss || '';
     return buildSandboxSrcDoc({
       cardId,
       cardOrd,
@@ -1155,6 +1166,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
       initialIsFlipped: latestFlippedRef.current,
       mediaHttpBaseUrl,
       preloadScripts,
+      katexFontCss: bakedKatexFontsRef.current,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cardId, cardOrd, cssText, headHtml, isDark, mediaHttpBaseUrl, preloadKey]);
@@ -1162,6 +1174,17 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   const handleIframeLoad = () => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
+    if (cachedSandboxKatexFontCss && bakedKatexFontsRef.current !== cachedSandboxKatexFontCss) {
+      bakedKatexFontsRef.current = cachedSandboxKatexFontCss;
+      win.postMessage(
+        {
+          type: 'anki-sandbox-katex-fonts',
+          cardId,
+          css: cachedSandboxKatexFontCss,
+        },
+        '*'
+      );
+    }
     if (
       latestFlippedRef.current !== bakedFlippedRef.current ||
       latestSideHtmlRef.current !== bakedSideHtmlRef.current
@@ -1308,6 +1331,26 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
     sandboxAnswerAudioFiles,
     onImageZoom,
   ]);
+
+  useEffect(() => {
+    if (!hasRenderedMath || !isAnkiNativeEnv()) return;
+    let cancelled = false;
+    const injectFonts = (css: string) => {
+      if (cancelled || !css) return;
+      const win = iframeRef.current?.contentWindow;
+      if (!win || bakedKatexFontsRef.current === css) return;
+      bakedKatexFontsRef.current = css;
+      win.postMessage({ type: 'anki-sandbox-katex-fonts', cardId, css }, '*');
+    };
+    if (cachedSandboxKatexFontCss) {
+      injectFonts(cachedSandboxKatexFontCss);
+      return;
+    }
+    void loadSandboxKatexFontCss().then(injectFonts);
+    return () => {
+      cancelled = true;
+    };
+  }, [cardId, hasRenderedMath]);
 
   return (
     <iframe

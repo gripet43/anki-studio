@@ -108,16 +108,36 @@ export const ANKI_FLAG_PALETTE: Record<Exclude<CardFlagColor, 0>, FlagColorSpec>
   },
 };
 
+export interface CustomStudyLibraryFilter {
+  query?: string;
+  status?: string;
+  difficulty?: string;
+  flag?: string;
+  tag?: string;
+  deckId?: string;
+  sortBy?: string;
+}
+
+export interface CustomStudyBreakdown {
+  new: number;
+  learning: number;
+  dueReview: number;
+  aheadReview: number;
+  skippedSuspended: number;
+}
+
 export interface CustomStudyParams {
-  preset: 'mistakes' | 'flagged' | 'ahead' | 'extra_new' | 'custom';
+  preset: 'mistakes' | 'flagged' | 'ahead' | 'extra_new' | 'library' | 'custom';
   deckId?: string;
   days?: number;
   flag?: string;
   tag?: string;
   cardScope?: 'all' | 'due' | 'review' | 'new';
-  sortOrder?: 'lapses_desc' | 'ivl_asc' | 'random' | 'due_asc';
-  limit?: number;
+  sortOrder?: 'keep_order' | 'lapses_desc' | 'ivl_asc' | 'random' | 'due_asc';
+  limit?: number | 'all';
   isPreviewOnly?: boolean;
+  cardIds?: string[];
+  libraryFilter?: CustomStudyLibraryFilter;
 }
 
 export type MaintenanceToolType =

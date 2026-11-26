@@ -1544,47 +1544,41 @@ assert(
   'Item #55: Local profile avatar isolation, sanitization, safe crop/render, i18n keys, unit spec wiring, and built web/ bundle artifact must remain intact (rebuild with `cd frontend && npm run build`)'
 );
 
-// Item #56: 首页标题栏 Alpha 蒙版水彩位图水印与 1x/2x AVIF/WebP 构建产物守卫
-const GREETING_THEMES = ['emerald', 'teal', 'amber', 'rose', 'violet', 'cyan', 'slate'];
+// Item #56: 首页标题栏统一伴读小猫 Alpha 蒙版水印与 1x/2x PNG 构建产物守卫
 const greetingAssetSrcDir = path.resolve(ADDON_ROOT, 'frontend/src/assets/illustrations/greeting');
 const webAssetsDir = path.resolve(ADDON_ROOT, 'web/assets');
-for (const theme of GREETING_THEMES) {
-  for (const density of ['1x', '2x']) {
-    for (const ext of ['avif', 'webp']) {
-      const file = `greeting-${theme}-${density}.${ext}`;
-      assert(
-        fs.existsSync(path.join(greetingAssetSrcDir, file)),
-        `Item #56: Missing source greeting watermark asset: ${file}`
-      );
-      assert(
-        fs.existsSync(path.join(webAssetsDir, file)),
-        `Item #56: Missing built web/assets greeting watermark asset: ${file} (run \`cd frontend && npm run build\`)`
-      );
-    }
-  }
+for (const density of ['1x', '2x']) {
+  const file = `greeting-unified-${density}.png`;
   assert(
-    cssBundle.includes(`data-accent=${theme}`) || cssBundle.includes(`data-accent="${theme}"`),
-    `Item #56: Compiled web/assets/index.css is missing greeting watermark rule for accent "${theme}"`
+    fs.existsSync(path.join(greetingAssetSrcDir, file)),
+    `Item #56: Missing source greeting watermark asset: ${file}`
+  );
+  assert(
+    fs.existsSync(path.join(webAssetsDir, file)),
+    `Item #56: Missing built web/assets greeting watermark asset: ${file} (run \`cd frontend && npm run build\`)`
   );
 }
 assert(
   cssBundle.includes('.greeting-watermark-stage') &&
     cssBundle.includes('.greeting-watermark-glyph') &&
+    cssBundle.includes('greeting-unified-2x.png') &&
     cssBundle.includes('opacity:.44') &&
     cssBundle.includes('opacity:.52') &&
     cssBundle.includes('forced-colors:active') &&
     !cssBundle.includes('__VITE_ASSET__') &&
     !cssBundle.includes('./assets/illustrations/greeting/'),
-  'Item #56: Compiled web/assets/index.css must include greeting watermark mask rules, 0.44/0.52 opacities, forced-colors rule, and clean resolved URLs'
+  'Item #56: Compiled web/assets/index.css must include unified greeting watermark mask rules, 0.44/0.52 opacities, forced-colors rule, and clean resolved URLs'
 );
 
-// Item #57: 设置「显示插画」开关与前后端偏好持久化、全插画门控联查守卫
+// Item #57: 设置「显示插画」开关与前后端偏好持久化、全插画门控联查守卫（经典蓝默认关闭、其余配色默认开启）
 assert(
   routerPySrc.includes('"showIllustrations"') &&
     routerPySrc.includes('"show_illustrations"') &&
     deckSrc.includes('"showIllustrations"') &&
+    deckSrc.includes('def _resolve_show_illustrations') &&
     pycmdSrc.includes('showIllustrations?: boolean') &&
-    storeSrc.includes('showIllustrations: true') &&
+    storeSrc.includes('showIllustrations: false') &&
+    storeSrc.includes('defaultShowIllustrationsForAccent') &&
     settingsSrc.includes("t('settingsShowIllustrationsLabel')") &&
     settingsSrc.includes('anki-switch-sm') &&
     translationsSrc.includes('settingsShowIllustrationsLabel: "显示插画"') &&
@@ -1592,7 +1586,7 @@ assert(
     jsBundle.includes('settingsShowIllustrationsLabel') &&
     (cssBundle.includes('.anki-switch-sm[data-switch-fallback=true]') ||
       cssBundle.includes('.anki-switch-sm[data-switch-fallback="true"]')),
-  'Item #57: Show Illustrations toggle switch must wire through backend prefs, store, SettingsModal, i18n, and built web/ bundle (rebuild with `cd frontend && npm run build`)'
+  'Item #57: Show Illustrations toggle switch must wire through backend prefs, per-accent default helper, store, SettingsModal, i18n, and built web/ bundle (rebuild with `cd frontend && npm run build`)'
 );
 
 // Item #58: 复习模式显式撤销按钮与重置进度收敛进「···」抽屉 2×3 网格并与统一撤销栈联动守卫
@@ -1658,29 +1652,25 @@ assert(
   'Item #60: Reviewer audio popover must match Display popover surface tokens, bordered header, .anki-switch-sm toggles, and .reviewer-popover-link footer button (rebuild with `cd frontend && npm run build`)'
 );
 
-// Item #61: 位点 C/D1/D2 单色细线淡墨 Alpha 蒙版位图插画与 1x/2x AVIF/WebP 构建产物守卫
+// Item #61: 位点 C/D1/D2 统一单色稚拙手绘 Alpha 蒙版位图插画与 1x/2x PNG 构建产物守卫
 const PLACEMENT_ASSETS = [
   { subdir: 'corner', prefix: 'corner-left' },
   { subdir: 'corner', prefix: 'corner-right' },
   { subdir: 'celebration', prefix: 'celebration' },
   { subdir: 'empty', prefix: 'empty' },
 ];
-for (const theme of GREETING_THEMES) {
-  for (const { subdir, prefix } of PLACEMENT_ASSETS) {
-    const assetSrcDir = path.resolve(ADDON_ROOT, `frontend/src/assets/illustrations/${subdir}`);
-    for (const density of ['1x', '2x']) {
-      for (const ext of ['avif', 'webp']) {
-        const file = `${prefix}-${theme}-${density}.${ext}`;
-        assert(
-          fs.existsSync(path.join(assetSrcDir, file)),
-          `Item #61: Missing source placement asset: ${subdir}/${file}`
-        );
-        assert(
-          fs.existsSync(path.join(webAssetsDir, file)),
-          `Item #61: Missing built web/assets placement asset: ${file} (run \`cd frontend && npm run build\`)`
-        );
-      }
-    }
+for (const { subdir, prefix } of PLACEMENT_ASSETS) {
+  const assetSrcDir = path.resolve(ADDON_ROOT, `frontend/src/assets/illustrations/${subdir}`);
+  for (const density of ['1x', '2x']) {
+    const file = `${prefix}-unified-${density}.png`;
+    assert(
+      fs.existsSync(path.join(assetSrcDir, file)),
+      `Item #61: Missing source placement asset: ${subdir}/${file}`
+    );
+    assert(
+      fs.existsSync(path.join(webAssetsDir, file)),
+      `Item #61: Missing built web/assets placement asset: ${file} (run \`cd frontend && npm run build\`)`
+    );
   }
 }
 assert(
@@ -2072,27 +2062,92 @@ const studyGoalsCssBlock = indexCssSrc.slice(
   indexCssSrc.indexOf('/* Support Prompt Native Dialog')
 );
 assert(
-  studyGoalsModalSrc.includes("closedby: 'closerequest'") &&
+  studyGoalsModalSrc.includes("isFormDirty ? 'none' : 'closerequest'") &&
+    studyGoalsModalSrc.includes('closedby: dialogClosedBy') &&
     studyGoalsModalSrc.includes('className="study-goals-dialog"') &&
     studyGoalsModalSrc.includes('study-goals-stepper') &&
-    studyGoalsModalSrc.includes('aria-current={isCurrent ? \'step\' : undefined}') &&
+    studyGoalsModalSrc.includes("aria-current={isCurrent ? 'step' : undefined}") &&
     studyGoalsModalSrc.includes('<output') &&
+    studyGoalsModalSrc.includes('study-goal-timeline') &&
+    studyGoalsModalSrc.includes('study-goal-range-slider') &&
+    studyGoalsModalSrc.includes('study-goal-breakdown-details') &&
+    studyGoalsModalSrc.includes('<search className="study-goal-deck-search') &&
+    studyGoalsModalSrc.includes('el.indeterminate = isIndeterminate') &&
+    studyGoalsModalSrc.includes('studyGoalUnsavedPrompt') &&
     studyGoalsUtilSrc.includes('selectPrimaryStudyGoal') &&
     studyGoalsUtilSrc.includes('computeLiveGoalPreview') &&
+    studyGoalsUtilSrc.includes('buildStudyGoalTimelineSegments') &&
     dashboardSrc.includes('dashboard-goal-pill') &&
     dashboardSrc.includes('dashboard-goal-empty-trigger') &&
     storeSrc.includes('save_study_goals') &&
     storeSrc.includes('applyStudyGoalDeckLimit') &&
     studyGoalsCssBlock.includes('dialog.study-goals-dialog:modal') &&
+    studyGoalsCssBlock.includes('.study-goal-deck-checkbox:indeterminate') &&
+    studyGoalsCssBlock.includes('overflow: visible;') &&
+    !studyGoalsCssBlock.includes('transform: translateY(0) scale(1)') &&
     !studyGoalsCssBlock.includes('backdrop-filter') &&
     cssBundle.includes('study-goals-dialog') &&
     cssBundle.includes('study-goals-stepper') &&
+    cssBundle.includes('study-goal-timeline') &&
+    cssBundle.includes('study-goal-range-slider') &&
+    cssBundle.includes('study-goal-deck-search') &&
     cssBundle.includes('dashboard-goal-pill') &&
     jsBundle.includes('study-goals-dialog') &&
     jsBundle.includes('study-goals-stepper') &&
+    jsBundle.includes('study-goal-timeline') &&
+    jsBundle.includes('studyGoalUnsavedPrompt') &&
     jsBundle.includes('dashboard-goal-pill') &&
     jsBundle.includes('save_study_goals'),
-  'StudyGoalsModal (with 3-step wizard & live <output> forecast), Dashboard countdown capsule & empty trigger, and store IPC actions must exist in source and compiled web/'
+  'StudyGoalsModal (with low-cognitive-load 3-step wizard, dirty cancel guard, deck search, indeterminate checkboxes, timeline, range slider & live <output> forecast), Dashboard countdown capsule & empty trigger, and store IPC actions must exist in source and compiled web/'
 );
+
+// Qt6 macOS crash guardrail: ban native <input type="date|time|datetime-local|month|week"> and showPicker()
+// (Blink PagePopup exposes QAccessible::TableCellInterface with null table(), crashing libqcocoa with SIGSEGV)
+const datePickerSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/common/StudioDatePicker.tsx')
+);
+const datePickerUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/datePicker.ts')
+);
+const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+const datePickerCode = stripComments(datePickerSrc);
+const studyGoalsCode = stripComments(studyGoalsModalSrc);
+assert(
+  datePickerCode.includes('useFloatingPosition') &&
+    datePickerCode.includes("getClosestFromTarget(triggerEl, 'dialog[open]')") &&
+    datePickerCode.includes('ui-datepicker-popover') &&
+    !datePickerCode.includes('<table') &&
+    !datePickerCode.includes('role="grid"') &&
+    !datePickerCode.includes('role="gridcell"') &&
+    !datePickerCode.includes('showPicker') &&
+    datePickerUtilSrc.includes('buildCalendarMonthCells') &&
+    studyGoalsCode.includes('<StudioDatePicker') &&
+    !studyGoalsCode.includes('type="date"') &&
+    !studyGoalsCode.includes('showPicker') &&
+    cssBundle.includes('ui-datepicker-popover') &&
+    jsBundle.includes('ui-datepicker-popover'),
+  'StudioDatePicker must replace native <input type="date">/showPicker() with pure CSS Grid buttons (zero table/gridcell roles) across source and compiled web/'
+);
+
+const allComponentFiles = (() => {
+  const out = [];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.name.endsWith('.tsx')) out.push(full);
+    }
+  };
+  walk(path.resolve(ADDON_ROOT, 'frontend/src/components'));
+  return out;
+})();
+for (const file of allComponentFiles) {
+  const src = stripComments(readText(file));
+  const rel = path.relative(ADDON_ROOT, file);
+  assert(
+    !/type=["'](date|time|datetime-local|month|week)["']/.test(src) && !src.includes('.showPicker('),
+    `${rel} must use <StudioDatePicker> instead of native date/time input or showPicker() (prevents macOS Qt6 libqcocoa SIGSEGV)`
+  );
+}
 
 console.log('[Part 1 Guardrails + 9 UX Enhancements Audit Suite] ALL CHECKS PASSED!');

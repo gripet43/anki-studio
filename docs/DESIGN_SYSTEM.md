@@ -230,6 +230,7 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
 
 - **输入框**：使用 `.settings-text-input`（边框清晰、聚焦时 `border-color: var(--brand)` + `3px` 品牌光环）。
 - **下拉选择器**：全站严禁直接使用原生 `<select>`（Anki QtWebEngine Chromium 版本低于 `appearance: base-select` 支持线，会弹出割裂的原生系统白底菜单）；统一使用 [`StudioSelect.tsx`](../frontend/src/components/common/StudioSelect.tsx)（`role="combobox"` + Portal `role="listbox"` + `useFloatingPosition` 边缘自动翻转 + 选项数 ≥ 10 时自动启用内置搜索过滤 + 品牌柔和选中态与勾选图标）。
+- **日期选择器**：全站严禁使用原生 `<input type="date|time|datetime-local|month|week">` 或 `showPicker()`（macOS Qt6 `libqcocoa` 在处理 QtWebEngine 原生日历浮窗的 `QAccessible::TableCellInterface` 时存在空指针解引用 `SIGSEGV` 闪退）；统一使用 [`StudioDatePicker.tsx`](../frontend/src/components/common/StudioDatePicker.tsx)（纯 CSS Grid + 标准 `<button>` 网格，严禁 `<table>` / `role="gridcell"`，支持 `<dialog>` Top Layer Portal、年月快速跳转、16 语种与 RTL 适配）。
 - **单选与分段控制**：单选组使用语义 `<fieldset>` + 原生 `<input type="radio">`，多档数值（如缩放比例）使用 `.settings-segmented-bar` + `.settings-segmented-option`。
 - **滑块**：使用原生 `<input type="range">`，通过 CSS 变量驱动已填充轨道进度并支持 `:dir(rtl)` 镜像（参考 `.avatar-crop-slider`）。
 - **折叠面板**：次级多选项（如 16 语种选择器）优先使用原生 `<details>` 渐进展开，避免视觉堆砌。

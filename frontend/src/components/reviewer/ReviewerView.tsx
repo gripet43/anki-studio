@@ -20,6 +20,7 @@ import { formatShortcut, translate } from '../../i18n/translations';
 import { usePresence } from '../../hooks/usePresence';
 import {
   appActions,
+  getActiveSnoozedEntriesForSession,
   getAppState,
   setAppState,
   showToast,
@@ -268,6 +269,8 @@ export const ReviewerView: React.FC = () => {
     dayBoundary,
     pendingDayRollover,
     reviewSessionDayKey,
+    snoozedCards,
+    scopedSessionCardIds,
   } = useAppStore();
 
   const resolvedTheme = resolveThemeMode(theme, systemDark);
@@ -1440,8 +1443,28 @@ export const ReviewerView: React.FC = () => {
         setAppState({ optionKeyHeld: true });
       }
 
-      const { settingsOpen, cmdKOpen, quickAddOpen, supportPromptModalOpen, studyGoalsModalOpen } = getAppState();
-      if (settingsOpen || cmdKOpen || quickAddOpen || supportPromptModalOpen || studyGoalsModalOpen) {
+      const {
+        settingsOpen,
+        cmdKOpen,
+        quickAddOpen,
+        editingCardData,
+        customStudyModalOpen,
+        vacationModalOpen,
+        icuModalOpen,
+        supportPromptModalOpen,
+        studyGoalsModalOpen,
+      } = getAppState();
+      if (
+        settingsOpen ||
+        cmdKOpen ||
+        quickAddOpen ||
+        editingCardData ||
+        customStudyModalOpen ||
+        vacationModalOpen ||
+        icuModalOpen ||
+        supportPromptModalOpen ||
+        studyGoalsModalOpen
+      ) {
         return;
       }
 
@@ -1608,6 +1631,21 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
+      if (
+        e.key.toLowerCase() === 's' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !zenMode &&
+        !lightboxTarget
+      ) {
+        e.preventDefault();
+        if (currentCard) {
+          appActions.snoozeCurrentReviewCard();
+        }
+        return;
+      }
+
       if (e.key === 'Tab') {
         e.preventDefault();
         if (!isCardFlipped) {
@@ -1688,6 +1726,7 @@ export const ReviewerView: React.FC = () => {
     reviewContentScale,
     reviewStageWidth,
     triggerRateWithSwipe,
+    zenMode,
   ]);
 
   useEffect(() => {
@@ -1808,8 +1847,31 @@ export const ReviewerView: React.FC = () => {
     envInfo.studioVersion,
   ]);
 
+  const [snoozeClockMs, setSnoozeClockMs] = useState<number>(() => Date.now());
+  const activeSnoozedEntries = useMemo(
+    () => getActiveSnoozedEntriesForSession(getAppState(), snoozeClockMs),
+    [snoozedCards, scopedSessionCardIds, reviewScopeDeckId, activeDeckId, isPreviewSession, decks, snoozeClockMs]
+  );
+
+  useEffect(() => {
+    if (!(isSessionComplete || !currentCard)) return;
+    if (activeSnoozedEntries.length === 0) return;
+    setSnoozeClockMs(Date.now());
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setSnoozeClockMs(now);
+      appActions.wakeDueSnoozedCards(now);
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [isSessionComplete, currentCard, activeSnoozedEntries.length]);
+
   // ============== SESSION COMPLETE CELEBRATION SCREEN (Light & Dark Adapted) ==============
   if (isSessionComplete || !currentCard) {
+    const snoozedCount = activeSnoozedEntries.length;
+    const nextSnoozeMins =
+      snoozedCount > 0
+        ? Math.max(1, Math.ceil((activeSnoozedEntries[0].dueAtMs - snoozeClockMs) / 60000))
+        : 0;
     return (
       <div className={`fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ui-view-enter ${screenBg}`}>
         <header
@@ -1927,6 +1989,43 @@ export const ReviewerView: React.FC = () => {
                 <div className="reviewer-complete-stat-label">{t('sessionAvgTimeLabel')}</div>
               </div>
             </div>
+
+            {snoozedCount > 0 && !isNewDayReady && (
+              <div
+                role="status"
+                className={`w-full rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 text-[12px] ${
+                  isDark
+                    ? 'bg-white/[0.03] border-white/[0.09] text-[#D8DAE5]'
+                    : 'bg-[#F8F8FA] border-[#E6E6EC] text-[#3A3A40]'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <svg
+                    className="w-4 h-4 shrink-0 text-[var(--brand-text)]"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="12" cy="12" r="10" />
+                    <polyline points="12 6 12 12 16 14" />
+                  </svg>
+                  <span className="tabular-nums leading-snug text-start">
+                    {t('snoozedCompleteBanner', { n: snoozedCount, mins: nextSnoozeMins })}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => appActions.resumeSnoozedCardsNow()}
+                  className="shrink-0 h-7 px-2.5 rounded-lg bg-[var(--brand-soft)] text-[var(--brand-text)] border border-[var(--brand-border)] text-[11.5px] font-semibold cursor-pointer hover:opacity-90 transition-opacity tabular-nums"
+                >
+                  {t('resumeSnoozedNowBtn', { n: snoozedCount })}
+                </button>
+              </div>
+            )}
 
             <footer className="reviewer-complete-actions">
               {isNewDayReady ? (
@@ -3657,7 +3756,7 @@ export const ReviewerView: React.FC = () => {
 
                   <span className="text-[11px] text-[var(--text-secondary)]">
                     {t('fsrsPredictHeader', {
-                      ivl: (currentCard.predictions?.good || '').replace('后', ''),
+                      ivl: (currentCard.predictions?.good || '').replace(/[后後]$/, ''),
                     })}
                   </span>
                 </div>
@@ -4502,6 +4601,43 @@ export const ReviewerView: React.FC = () => {
               }`}
             >
               <div className="grid grid-cols-2 gap-1.5">
+                {/* 0. Skip Card (30m) — full-width primary secondary action inside ··· menu */}
+                <Tooltip
+                  variant="compact"
+                  content={t('skipCard30mTooltip')}
+                  shortcut="S"
+                  triggerClassName="w-full col-span-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingForget(false);
+                      setConfirmingDelete(false);
+                      appActions.snoozeCurrentReviewCard();
+                    }}
+                    aria-label={t('skipCard30mBtn')}
+                    className={`w-full h-8 px-2.5 rounded-lg border text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 min-w-0 transition-[background-color,border-color,color,opacity] focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2 ${inspectorActionIdle}`}
+                  >
+                    <svg
+                      className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)] rtl:scale-x-[-1]"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polygon points="5 4 15 12 5 20 5 4" />
+                      <line x1="19" y1="5" x2="19" y2="19" />
+                    </svg>
+                    <span className="truncate">{t('skipCard30mBtn')}</span>
+                    {showShortcutHints && (
+                      <span className="font-mono text-[9.5px] opacity-60 shrink-0">S</span>
+                    )}
+                  </button>
+                </Tooltip>
+
                 {/* 1. Undo */}
                 <Tooltip
                   variant="compact"

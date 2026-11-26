@@ -327,6 +327,7 @@ class BridgeRouter:
         self.search_service = SearchService(
             self._get_col, lambda: self.deck_service._resolve_language()
         )
+        self.review_service.search_service = self.search_service
         self.vacation_service = VacationService(
             self._get_col, self._get_mw, self._get_config, self._write_config
         )
@@ -505,7 +506,7 @@ class BridgeRouter:
             "compatMode": self.deck_service._resolve_compat_mode(cfg),
             "sandboxNoteTypeIds": [str(x) for x in (cfg.get("sandbox_notetype_ids") or [])],
             "showShortcutHints": bool(cfg.get("show_shortcut_hints", False)),
-            "showIllustrations": self.deck_service._coerce_bool(cfg.get("show_illustrations"), True),
+            "showIllustrations": self.deck_service._resolve_show_illustrations(cfg),
             "continuousCardCreation": bool(cfg.get("continuous_card_creation", False)),
             "showDashboardTips": self.deck_service._resolve_show_dashboard_tips(cfg),
             "tipsHiddenOn": self._tips_hidden_on(cfg),
@@ -706,7 +707,7 @@ class BridgeRouter:
                 "compatMode": self.deck_service._resolve_compat_mode(saved),
                 "sandboxNoteTypeIds": [str(x) for x in (saved.get("sandbox_notetype_ids") or [])],
                 "showShortcutHints": bool(saved.get("show_shortcut_hints", False)),
-                "showIllustrations": self.deck_service._coerce_bool(saved.get("show_illustrations"), True),
+                "showIllustrations": self.deck_service._resolve_show_illustrations(saved),
                 "continuousCardCreation": bool(saved.get("continuous_card_creation", False)),
                 "showDashboardTips": self.deck_service._resolve_show_dashboard_tips(saved),
                 "tipsHiddenOn": self._tips_hidden_on(saved),
@@ -898,6 +899,9 @@ class BridgeRouter:
     def action_stop_audio(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.review_service.stop_audio(data)
 
+    def action_get_katex_font_css(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.review_service.get_katex_font_css(data)
+
     def action_get_card_debug_info(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Collects raw note/model/template/render diagnostics for a single card."""
         import platform as py_platform
@@ -950,7 +954,7 @@ class BridgeRouter:
                 "reviewSwipeRightAction": self.deck_service._normalize_review_swipe_actions(cfg)[1],
                 "compatMode": self.deck_service._resolve_compat_mode(cfg),
                 "sandboxNoteTypeIds": sandbox_ids,
-                "showIllustrations": self.deck_service._coerce_bool(cfg.get("show_illustrations"), True),
+                "showIllustrations": self.deck_service._resolve_show_illustrations(cfg),
                 "compatEnabledForCardNoteType": bool(
                     self.deck_service._resolve_compat_mode(cfg) or (nt_id and nt_id in sandbox_ids)
                 ),

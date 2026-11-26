@@ -1,94 +1,11 @@
 // ============================================================================
-// Anki Studio — Pure Offline LaTeX / MathJax Formula, Furigana & Rich HTML Renderer
+// Anki Studio — Pure Offline KaTeX Formula, Furigana & Rich HTML Renderer
 // Converts \( ... \), \[ ... \], $$ ... $$, $ ... $, [latex]...[/latex],
-// [$]...[/$], Cloze {{c1::...}}, and Japanese Furigana 漢字[かな] into clean,
-// styled HTML without external CDNs.
-// Bug #13 Fix: Escapes `<` and `>` inside LaTeX expressions BEFORE injecting HTML
-// tags so inequalities like `\( a < b \)` never truncate DOM nodes!
+// [$]...[/$], [$$]...[/$$], Cloze {{c1::...}}, and Japanese Furigana 漢字[かな]
+// into clean, styled HTML without external CDNs.
 // ============================================================================
 
-const GREEK_AND_SYMBOLS: Record<string, string> = {
-  '\\alpha': 'α',
-  '\\beta': 'β',
-  '\\gamma': 'γ',
-  '\\delta': 'δ',
-  '\\epsilon': 'ε',
-  '\\varepsilon': 'ε',
-  '\\zeta': 'ζ',
-  '\\eta': 'η',
-  '\\theta': 'θ',
-  '\\iota': 'ι',
-  '\\kappa': 'κ',
-  '\\lambda': 'λ',
-  '\\mu': 'μ',
-  '\\nu': 'ν',
-  '\\xi': 'ξ',
-  '\\pi': 'π',
-  '\\rho': 'ρ',
-  '\\sigma': 'σ',
-  '\\tau': 'τ',
-  '\\upsilon': 'υ',
-  '\\phi': 'φ',
-  '\\varphi': 'φ',
-  '\\chi': 'χ',
-  '\\psi': 'ψ',
-  '\\omega': 'ω',
-  '\\Gamma': 'Γ',
-  '\\Delta': 'Δ',
-  '\\Theta': 'Θ',
-  '\\Lambda': 'Λ',
-  '\\Xi': 'Ξ',
-  '\\Pi': 'Π',
-  '\\Sigma': 'Σ',
-  '\\Phi': 'Φ',
-  '\\Psi': 'Ψ',
-  '\\Omega': 'Ω',
-  '\\times': '×',
-  '\\div': '÷',
-  '\\cdot': '·',
-  '\\pm': '±',
-  '\\mp': '∓',
-  '\\le': '≤',
-  '\\leq': '≤',
-  '\\ge': '≥',
-  '\\geq': '≥',
-  '\\ne': '≠',
-  '\\neq': '≠',
-  '\\approx': '≈',
-  '\\equiv': '≡',
-  '\\sim': '∼',
-  '\\propto': '∝',
-  '\\infty': '∞',
-  '\\partial': '∂',
-  '\\nabla': '∇',
-  '\\forall': '∀',
-  '\\exists': '∃',
-  '\\in': '∈',
-  '\\notin': '∉',
-  '\\subset': '⊂',
-  '\\subseteq': '⊆',
-  '\\cup': '∪',
-  '\\cap': '∩',
-  '\\emptyset': '∅',
-  '\\to': '→',
-  '\\rightarrow': '→',
-  '\\leftarrow': '←',
-  '\\leftrightarrow': '↔',
-  '\\Rightarrow': '⇒',
-  '\\Leftarrow': '⇐',
-  '\\Leftrightarrow': '⇔',
-  '\\sum': '∑',
-  '\\prod': '∏',
-  '\\int': '∫',
-  '\\oint': '∮',
-  '\\therefore': '∴',
-  '\\because': '∵',
-  '\\angle': '∠',
-  '\\perp': '⊥',
-  '\\parallel': '∥',
-  '\\ldots': '…',
-  '\\cdots': '⋯',
-};
+import katex from 'katex';
 
 const CLOZE_PREVIEW_RE = /\{\{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?\}\}/g;
 const FURIGANA_BRACKET_RE =
@@ -377,91 +294,154 @@ function decodeMathEntities(raw: string): string {
     .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)));
 }
 
+/**
+ * Strips accidental inline HTML formatting tags injected by Chromium `contentEditable`
+ * (e.g. `</strong><span style="font-weight: bolder;">...</span><strong>` inside `\(...\)`)
+ * while strictly preserving real LaTeX inequalities like `a < b > c` or unpaired `a<b>c`.
+ */
+export function stripAccidentalMathHtmlTags(raw: string): string {
+  if (!raw || !raw.includes('<')) return raw;
+  let s = raw.replace(/<br\s*\/?>/gi, ' ');
+
+  // Unwrap explicitly paired single-letter formatting tags (`<b>x</b>`, `<i>x</i>`, etc.)
+  for (let pass = 0; pass < 3; pass++) {
+    const next = s.replace(/<(b|i|u|s)(?:\s+[^>]*)?>([\s\S]*?)<\/\1\s*>/gi, '$2');
+    if (next === s) break;
+    s = next;
+  }
+
+  // Strip multi-letter inline/block HTML formatting tags & attribute-bearing tags
+  s = s.replace(/<\/?(?:strong|span|font|mark|em|del|ins|small|big|code|div|p)\b[^>]*>/gi, '');
+  s = s.replace(/<(?:b|i|u|s)\s+[^>]*>/gi, '');
+
+  // If a closing single-letter formatting tag (`</b>`, etc.) is present, HTML formatting
+  // spilled across delimiters — strip both closing and matching opening single-letter tags.
+  for (const tag of ['b', 'i', 'u', 's'] as const) {
+    if (new RegExp(`</${tag}\\s*>`, 'i').test(s)) {
+      s = s.replace(new RegExp(`</?${tag}(?:\\s+[^>]*)?>`, 'gi'), '');
+    }
+  }
+
+  return s;
+}
+
+function escapeBareAmpersandsForKatex(tex: string): string {
+  let out = '';
+  for (let i = 0; i < tex.length; i++) {
+    if (tex[i] === '&') {
+      let backslashes = 0;
+      for (let k = i - 1; k >= 0 && tex[k] === '\\'; k--) {
+        backslashes++;
+      }
+      if (backslashes % 2 === 0) {
+        out += '\\&';
+        continue;
+      }
+    }
+    out += tex[i];
+  }
+  return out;
+}
+
+const KATEX_RENDER_BASE_OPTIONS = {
+  strict: false,
+  trust: false,
+  output: 'htmlAndMathml' as const,
+};
+
+function renderWithKatex(tex: string, displayMode: boolean): string {
+  const opts = { ...KATEX_RENDER_BASE_OPTIONS, displayMode };
+  if (!/\\begin\s*\{/.test(tex) && /(^|[^\\])&/.test(tex)) {
+    try {
+      return katex.renderToString(tex, { ...opts, throwOnError: true });
+    } catch {
+      return katex.renderToString(escapeBareAmpersandsForKatex(tex), {
+        ...opts,
+        throwOnError: false,
+      });
+    }
+  }
+  return katex.renderToString(tex, { ...opts, throwOnError: false });
+}
+
+function escapePlainMathFallback(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 function formatLatexExpression(
   expr: string,
   isDisplayMode: boolean,
-  styleMode: 'tailwind' | 'sandbox' = 'tailwind'
+  _styleMode: 'tailwind' | 'sandbox' = 'tailwind'
 ): string {
-  // Bug #13 Fix: Escape raw `<` and `>` first so `a < b` or `x > 0` is never parsed as an HTML tag
-  let s = decodeMathEntities(expr)
-    .trim()
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  const cleaned = decodeMathEntities(stripAccidentalMathHtmlTags(expr)).trim();
+  if (!cleaned) return '';
 
-  const isSandbox = styleMode === 'sandbox';
-
-  // Remove \left and \right sizing commands
-  s = s.replace(/\\left\b/g, '').replace(/\\right\b/g, '');
-
-  // LaTeX 函数名是正体（\sin(x) 里的 sin 不该跟着变量一起斜体）
-  s = s.replace(
-    /\\(sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|lg|exp|lim|max|min|det|gcd)\b/g,
-    isSandbox ? '<span class="anki-math-fn">$1</span>' : '<span class="not-italic">$1</span>'
-  );
-
-  // \text{...} or \mathrm{...}
-  s = s.replace(
-    /\\(?:text|mathrm|mathbf|mathit)\{([^{}]*)\}/g,
-    isSandbox
-      ? '<span class="anki-math-text">$1</span>'
-      : '<span class="font-sans not-italic">$1</span>'
-  );
-
-  // \frac{a}{b} (support nested up to 2 levels)
-  const fracRegex = /\\frac\{([^{}]*)\}\{([^{}]*)\}/g;
-  const fracTpl = isSandbox
-    ? '<span class="anki-math-frac"><span class="anki-math-frac-num">$1</span><span class="anki-math-frac-den">$2</span></span>'
-    : '<span class="inline-flex flex-col items-center align-middle mx-1 text-[0.9em] leading-tight">' +
-      '<span class="border-b border-current px-1 pb-0.5">$1</span>' +
-      '<span class="px-1 pt-0.5">$2</span>' +
-      '</span>';
-  for (let pass = 0; pass < 2; pass++) {
-    s = s.replace(fracRegex, fracTpl);
+  const wrapperClass = isDisplayMode ? 'anki-math-display' : 'anki-math-inline';
+  try {
+    const rendered = renderWithKatex(cleaned, isDisplayMode);
+    return `<span class="${wrapperClass}">${rendered}</span>`;
+  } catch {
+    return `<span class="${wrapperClass} anki-math-error">${escapePlainMathFallback(cleaned)}</span>`;
   }
+}
 
-  // \sqrt[n]{x} and \sqrt{x}
-  s = s.replace(
-    /\\sqrt\[([^\]]+)\]\{([^{}]*)\}/g,
-    isSandbox
-      ? '<span class="anki-math-sqrt"><sup class="anki-math-sqrt-idx">$1</sup>√<span class="anki-math-sqrt-rad">$2</span></span>'
-      : '<span class="inline-flex items-baseline"><sup class="text-[0.7em] mr-0.5">$1</sup>√<span class="border-t border-current px-0.5">$2</span></span>'
-  );
-  s = s.replace(
-    /\\sqrt\{([^{}]*)\}/g,
-    isSandbox
-      ? '<span class="anki-math-sqrt">√<span class="anki-math-sqrt-rad">$1</span></span>'
-      : '<span class="inline-flex items-baseline">√<span class="border-t border-current px-0.5">$1</span></span>'
-  );
+const ANKI_MATH_SPAN_START_RE =
+  /<span\b[^>]*\bclass\s*=\s*["'][^"']*\b(?:anki-math-(?:inline|display)|katex)\b[^"']*["'][^>]*>/gi;
 
-  // Superscripts and subscripts: ^{...}, _{...}, ^x, _x
-  const supCls = isSandbox ? 'anki-math-sup' : 'text-[0.75em] leading-none ml-0.5';
-  const subCls = isSandbox ? 'anki-math-sub' : 'text-[0.75em] leading-none ml-0.5';
-  const supShortCls = isSandbox ? 'anki-math-sup' : 'text-[0.75em] leading-none';
-  const subShortCls = isSandbox ? 'anki-math-sub' : 'text-[0.75em] leading-none';
-  s = s.replace(/\^\{([^{}]+)\}/g, `<sup class="${supCls}">$1</sup>`);
-  s = s.replace(/_\{([^{}]+)\}/g, `<sub class="${subCls}">$1</sub>`);
-  s = s.replace(/\^([A-Za-z0-9+\-=])/g, `<sup class="${supShortCls}">$1</sup>`);
-  s = s.replace(/_([A-Za-z0-9+\-=])/g, `<sub class="${subShortCls}">$1</sub>`);
-
-  // Replace known LaTeX Greek letters and math operators
-  for (const [cmd, sym] of Object.entries(GREEK_AND_SYMBOLS)) {
-    const escaped = cmd.replace(/\\/g, '\\\\');
-    s = s.replace(new RegExp(`${escaped}(?![A-Za-z])`, 'g'), sym);
+function findBalancedSpanEnd(html: string, contentStart: number): number {
+  let depth = 1;
+  const tagRe = /<(\/?span)(?=[\s/>])([^>]*)>/gi;
+  tagRe.lastIndex = contentStart;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(html)) !== null) {
+    const isClose = m[1].startsWith('/');
+    const isSelfClosing = !isClose && /\/\s*$/.test(m[2] || '');
+    if (isClose) {
+      depth--;
+      if (depth === 0) {
+        return m.index + m[0].length;
+      }
+    } else if (!isSelfClosing) {
+      depth++;
+    }
   }
+  return -1;
+}
 
-  // Clean remaining formatting commands like \, \; \quad \qquad
-  s = s.replace(/\\(?:quad|qquad|,|;|!|:)/g, ' ');
+function maskAnkiMathSpans(html: string): { masked: string; blocks: string[] } {
+  if (!html || (!html.includes('anki-math-') && !html.includes('katex'))) {
+    return { masked: html, blocks: [] };
+  }
+  const blocks: string[] = [];
+  const parts: string[] = [];
+  let cursor = 0;
+  ANKI_MATH_SPAN_START_RE.lastIndex = 0;
+  let startMatch: RegExpExecArray | null;
+  while ((startMatch = ANKI_MATH_SPAN_START_RE.exec(html)) !== null) {
+    const matchStart = startMatch.index;
+    if (matchStart < cursor) continue;
+    const contentStart = matchStart + startMatch[0].length;
+    const blockEnd = findBalancedSpanEnd(html, contentStart);
+    if (blockEnd < 0) continue;
+    parts.push(html.slice(cursor, matchStart));
+    const idx = blocks.push(html.slice(matchStart, blockEnd)) - 1;
+    parts.push(`\uE000ANKI_PREV_MATH_${idx}\uE001`);
+    cursor = blockEnd;
+    ANKI_MATH_SPAN_START_RE.lastIndex = blockEnd;
+  }
+  if (blocks.length === 0) {
+    return { masked: html, blocks: [] };
+  }
+  parts.push(html.slice(cursor));
+  return { masked: parts.join(''), blocks };
+}
 
-  const wrapperClass = isSandbox
-    ? isDisplayMode
-      ? 'anki-math-display'
-      : 'anki-math-inline'
-    : isDisplayMode
-    ? 'my-2.5 py-2 px-3.5 rounded-xl bg-[var(--brand-soft)] border border-[var(--brand-border)] block text-center font-serif italic text-[1.08em] tracking-wide'
-    : 'px-1.5 py-0.5 mx-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)] font-serif italic text-[1.02em] inline-block align-baseline';
-
-  return `<span class="${wrapperClass}">${s}</span>`;
+function restoreMaskedAnkiMathSpans(html: string, blocks: string[]): string {
+  if (blocks.length === 0) return html;
+  return html.replace(
+    /\uE000ANKI_PREV_MATH_(\d+)\uE001/g,
+    (_, idxStr: string) => blocks[Number(idxStr)] ?? ''
+  );
 }
 
 const SANDBOX_PROTECTED_BLOCK_RE =
@@ -470,7 +450,7 @@ const SANDBOX_PROTECTED_BLOCK_RE =
 /**
  * Renders LaTeX / MathJax expressions inside sandboxed iframe card HTML while
  * strictly preserving `<script>`, `<style>`, `<pre>`, `<code>`, and `<textarea>`
- * blocks verbatim and emitting self-contained `.anki-math-*` semantic classes.
+ * blocks verbatim and emitting self-contained `.anki-math-*` KaTeX containers.
  */
 export function renderLatexInSandboxHtml(rawHtml: string | undefined | null): string {
   if (!rawHtml) return '';
@@ -485,32 +465,45 @@ export function renderLatexInSandboxHtml(rawHtml: string | undefined | null): st
     return `\uE000ANKI_SB_BLOCK_${idx}\uE001`;
   });
 
+  const mathBlocks: string[] = [];
+  const stashMath = (rendered: string): string => {
+    if (!rendered) return '';
+    const idx = mathBlocks.push(rendered) - 1;
+    return `\uE000ANKI_SB_MATH_${idx}\uE001`;
+  };
+
   // 1. Display math
   html = html.replace(/\\\[([\s\S]*?)\\\]/g, (_, expr) =>
-    formatLatexExpression(expr, true, 'sandbox')
+    stashMath(formatLatexExpression(expr, true, 'sandbox'))
   );
   html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_, expr) =>
-    formatLatexExpression(expr, true, 'sandbox')
+    stashMath(formatLatexExpression(expr, true, 'sandbox'))
   );
   html = html.replace(/\[latex\]([\s\S]*?)\[\/latex\]/gi, (_, expr) =>
-    formatLatexExpression(expr, true, 'sandbox')
+    stashMath(formatLatexExpression(expr, true, 'sandbox'))
   );
   html = html.replace(/\[\$\$\]([\s\S]*?)\[\/\$\$\]/g, (_, expr) =>
-    formatLatexExpression(expr, true, 'sandbox')
+    stashMath(formatLatexExpression(expr, true, 'sandbox'))
   );
 
   // 2. Inline math
   html = html.replace(/\\\(([\s\S]*?)\\\)/g, (_, expr) =>
-    formatLatexExpression(expr, false, 'sandbox')
+    stashMath(formatLatexExpression(expr, false, 'sandbox'))
   );
   html = html.replace(/\[\$\]([\s\S]*?)\[\/\$\]/g, (_, expr) =>
-    formatLatexExpression(expr, false, 'sandbox')
+    stashMath(formatLatexExpression(expr, false, 'sandbox'))
   );
-  html = html.replace(/\$([^\n$<>]+?)\$/g, (match, expr) => {
+  html = html.replace(/\$([^\n$<>\uE000\uE001]+?)\$/g, (match, expr) => {
     const trimmed = String(expr).trim();
     if (!trimmed || /^\d+(\.\d+)?$/.test(trimmed)) return match;
-    return formatLatexExpression(expr, false, 'sandbox');
+    return stashMath(formatLatexExpression(expr, false, 'sandbox'));
   });
+
+  if (mathBlocks.length > 0) {
+    html = html.replace(/\uE000ANKI_SB_MATH_(\d+)\uE001/g, (_, idxStr: string) => {
+      return mathBlocks[Number(idxStr)] ?? '';
+    });
+  }
 
   if (protectedBlocks.length > 0) {
     html = html.replace(/\uE000ANKI_SB_BLOCK_(\d+)\uE001/g, (_, idxStr: string) => {
@@ -630,25 +623,48 @@ export function renderMathAndRichHtml(
     });
   }
 
+  // Protect rendered KaTeX HTML from `\n -> <br/>` conversion below
+  const mathBlocks: string[] = [];
+  const stashMath = (rendered: string): string => {
+    if (!rendered) return '';
+    const idx = mathBlocks.push(rendered) - 1;
+    return `\uE000ANKI_MATH_${idx}\uE001`;
+  };
+
   // 1. Display math: \[ ... \] or $$ ... $$ or [latex] ... [/latex] or [$$] ... [/$$]
-  html = html.replace(/\\\[([\s\S]*?)\\\]/g, (_, expr) => formatLatexExpression(expr, true));
-  html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_, expr) => formatLatexExpression(expr, true));
-  html = html.replace(/\[latex\]([\s\S]*?)\[\/latex\]/gi, (_, expr) => formatLatexExpression(expr, true));
-  html = html.replace(/\[\$\$\]([\s\S]*?)\[\/\$\$\]/g, (_, expr) => formatLatexExpression(expr, true));
+  html = html.replace(/\\\[([\s\S]*?)\\\]/g, (_, expr) => stashMath(formatLatexExpression(expr, true)));
+  html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_, expr) => stashMath(formatLatexExpression(expr, true)));
+  html = html.replace(/\[latex\]([\s\S]*?)\[\/latex\]/gi, (_, expr) =>
+    stashMath(formatLatexExpression(expr, true))
+  );
+  html = html.replace(/\[\$\$\]([\s\S]*?)\[\/\$\$\]/g, (_, expr) =>
+    stashMath(formatLatexExpression(expr, true))
+  );
 
   // 2. Inline math: \( ... \) or [$] ... [/$] or $ ... $ (single line, non-currency)
-  html = html.replace(/\\\(([\s\S]*?)\\\)/g, (_, expr) => formatLatexExpression(expr, false));
-  html = html.replace(/\[\$\]([\s\S]*?)\[\/\$\]/g, (_, expr) => formatLatexExpression(expr, false));
-  html = html.replace(/\$([^\n$]+?)\$/g, (match, expr) => {
-    if (/^\d+(\.\d+)?$/.test(expr.trim())) return match;
-    return formatLatexExpression(expr, false);
+  html = html.replace(/\\\(([\s\S]*?)\\\)/g, (_, expr) =>
+    stashMath(formatLatexExpression(expr, false))
+  );
+  html = html.replace(/\[\$\]([\s\S]*?)\[\/\$\]/g, (_, expr) =>
+    stashMath(formatLatexExpression(expr, false))
+  );
+  html = html.replace(/\$([^\n$\uE000\uE001]+?)\$/g, (match, expr) => {
+    const trimmed = String(expr).trim();
+    if (!trimmed || /^\d+(\.\d+)?$/.test(trimmed)) return match;
+    return stashMath(formatLatexExpression(expr, false));
   });
 
   // 3. Newline preservation: convert \n to <br/> for plain text / simple fields,
-  //    but never inside `.anki-native-card` template HTML where newlines are template indentation.
+  //    but never inside `.anki-native-card` template HTML or stashed KaTeX markup.
   if (html.includes('\n') && !html.includes('anki-native-card')) {
     html = html.replace(/(<br\s*\/?>)\s*\r?\n/gi, '$1');
     html = html.replace(/\r\n|\r|\n/g, '<br/>');
+  }
+
+  if (mathBlocks.length > 0) {
+    html = html.replace(/\uE000ANKI_MATH_(\d+)\uE001/g, (_, idxStr: string) => {
+      return mathBlocks[Number(idxStr)] ?? '';
+    });
   }
 
   return preservedStyleBlocks.length > 0 ? `${preservedStyleBlocks.join('')}${html}` : html;
@@ -676,10 +692,14 @@ export function formatCardPreviewHtml(
   const rendered = renderMathAndRichHtml(rawHtml, options.maskClozeAsQuestion ?? false);
   if (!rendered) return '';
 
+  // Mask rendered KaTeX blocks BEFORE stripping inline CSS styles or checking for `<svg>` media:
+  // KaTeX depends on inline positioning styles (`.pstrut`, `.vlist`) and stretchy `<svg>` shapes.
+  const { masked: mathMaskedRendered, blocks: previewMathBlocks } = maskAnkiMathSpans(rendered);
+
   // Strip `<style>` blocks and oversized inline font-size / width / background styles
   // on non-Image-Occlusion elements so 100px/48px/28px deck templates never burst out of
   // compact LibraryView cards or table rows.
-  let sanitized = rendered.replace(EMBEDDED_STYLE_TAG_RE, '');
+  let sanitized = mathMaskedRendered.replace(EMBEDDED_STYLE_TAG_RE, '');
   if (!sanitized.includes('anki-io-wrap')) {
     sanitized = sanitized
       .replace(/<\/?center\b[^>]*>/gi, '')
@@ -699,12 +719,13 @@ export function formatCardPreviewHtml(
 
   // Keep rich media, Image Occlusion wrappers, and tables intact in card boxes
   if (!options.singleLine && /<(?:img|table|svg|canvas|video|audio)\b|anki-io-wrap/i.test(sanitized)) {
+    const finalRich = restoreMaskedAnkiMathSpans(sanitized, previewMathBlocks);
     if (previewHtmlCache.size >= PREVIEW_HTML_CACHE_MAX) {
       const firstKey = previewHtmlCache.keys().next().value;
       if (firstKey !== undefined) previewHtmlCache.delete(firstKey);
     }
-    previewHtmlCache.set(cacheKey, sanitized);
-    return sanitized;
+    previewHtmlCache.set(cacheKey, finalRich);
+    return finalRich;
   }
 
   let normalized = sanitized
@@ -726,12 +747,13 @@ export function formatCardPreviewHtml(
     normalized = normalized.replace(/<br\s*\/?>/gi, ' ').replace(/\s{2,}/g, ' ').trim();
   }
 
+  const finalNormalized = restoreMaskedAnkiMathSpans(normalized, previewMathBlocks);
   if (previewHtmlCache.size >= PREVIEW_HTML_CACHE_MAX) {
     const firstKey = previewHtmlCache.keys().next().value;
     if (firstKey !== undefined) previewHtmlCache.delete(firstKey);
   }
-  previewHtmlCache.set(cacheKey, normalized);
-  return normalized;
+  previewHtmlCache.set(cacheKey, finalNormalized);
+  return finalNormalized;
 }
 
 const ICON_DIMENSION_LIMIT_PX = 36;
@@ -764,13 +786,14 @@ function isSmallInlineIconTag(attrs: string): boolean {
   return false;
 }
 
-/** Returns true only when card preview markup includes substantive visual media rather than small UI icons. */
+/** Returns true only when card preview markup includes substantive visual media rather than small UI icons or KaTeX SVG paths. */
 export function hasSubstantiveMediaPreview(html: string | undefined | null): boolean {
   if (!html) return false;
-  if (SUBSTANTIVE_NON_IMG_MEDIA_RE.test(html)) return true;
+  const { masked } = maskAnkiMathSpans(html);
+  if (SUBSTANTIVE_NON_IMG_MEDIA_RE.test(masked)) return true;
   IMG_OR_SVG_TAG_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = IMG_OR_SVG_TAG_RE.exec(html)) !== null) {
+  while ((match = IMG_OR_SVG_TAG_RE.exec(masked)) !== null) {
     if (!isSmallInlineIconTag(match[2] || '')) {
       return true;
     }

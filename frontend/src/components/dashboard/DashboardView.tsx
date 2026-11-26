@@ -372,29 +372,23 @@ export const DashboardView: React.FC = () => {
         className="dashboard-header flex flex-wrap items-center justify-between gap-4 select-none cursor-default"
       >
         <div className="min-w-[180px] flex-1 flex items-center gap-2">
-          <div className="shrink-0 max-w-full">
+          <div className="shrink-0 max-w-full md:min-w-[228px]">
             <h1 className="text-[22px] sm:text-[24px] font-bold tracking-tight max-w-full text-balance leading-tight">
               {dashboard.greeting}
               {displayName}
             </h1>
-            {isSyncPending ? (
-              <div className="flex items-center gap-2 mt-1.5">
-                <span className="w-2 h-2 rounded-full bg-[var(--status-warning)] motion-safe:animate-ping shrink-0" />
-                <span className="text-[12px] font-medium text-[var(--status-warning)] tracking-tight">
-                  {syncing ? t('syncingAnkiWebAria') : t('loadingLocalCollection')}
-                </span>
-              </div>
-            ) : syncJustFinished ? (
-              <div className="flex items-center gap-1.5 mt-1.5 animate-sync-reveal">
-                <svg className="w-3.5 h-3.5 text-[var(--status-success)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polyline points="20 6 9 17 4 12" className="animate-draw-check" />
-                </svg>
-                <span className="text-[12px] font-semibold text-[var(--status-success)] tracking-tight">
-                  {t('syncCompleted')}
-                </span>
-              </div>
-            ) : (
-              <div className="dashboard-date-row flex items-center gap-2 flex-wrap mt-1.5">
+            <div className="mt-1.5 grid items-center min-h-[24px]">
+              {/* Keep dashboard-date-row in flow (invisible during sync states) so the greeting
+                  block keeps identical width & height across syncing → syncJustFinished → idle
+                  and the adjacent GreetingVignette cat illustration never jumps. */}
+              <div
+                aria-hidden={isSyncPending || syncJustFinished || undefined}
+                className={`col-start-1 row-start-1 dashboard-date-row flex items-center gap-2 flex-wrap ${
+                  isSyncPending || syncJustFinished
+                    ? 'invisible pointer-events-none select-none'
+                    : ''
+                }`}
+              >
                 <p className={`text-[13px] ${subText} font-medium`}>
                   {formattedDateDisplay}
                 </p>
@@ -512,6 +506,7 @@ export const DashboardView: React.FC = () => {
                           <button
                             type="button"
                             data-tone={goalTone}
+                            tabIndex={isSyncPending || syncJustFinished ? -1 : undefined}
                             onMouseDown={(e) => e.stopPropagation()}
                             onClick={() =>
                               appActions.openStudyGoalsModal(primaryStudyGoal.id, 'overview')
@@ -551,6 +546,7 @@ export const DashboardView: React.FC = () => {
                   })() : (
                     <button
                       type="button"
+                      tabIndex={isSyncPending || syncJustFinished ? -1 : undefined}
                       onMouseDown={(e) => e.stopPropagation()}
                       onClick={() => appActions.openStudyGoalsModal(null, 'create')}
                       aria-label={t('studyGoalAddTriggerAria')}
@@ -561,7 +557,25 @@ export const DashboardView: React.FC = () => {
                   )
                 )}
               </div>
-            )}
+
+              {isSyncPending ? (
+                <div className="col-start-1 row-start-1 flex items-center gap-2 min-w-0">
+                  <span className="w-2 h-2 rounded-full bg-[var(--status-warning)] motion-safe:animate-ping shrink-0" />
+                  <span className="text-[12px] font-medium text-[var(--status-warning)] tracking-tight truncate">
+                    {syncing ? t('syncingAnkiWebAria') : t('loadingLocalCollection')}
+                  </span>
+                </div>
+              ) : syncJustFinished ? (
+                <div className="col-start-1 row-start-1 flex items-center gap-1.5 animate-sync-reveal min-w-0">
+                  <svg className="w-3.5 h-3.5 text-[var(--status-success)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12" className="animate-draw-check" />
+                  </svg>
+                  <span className="text-[12px] font-semibold text-[var(--status-success)] tracking-tight truncate">
+                    {t('syncCompleted')}
+                  </span>
+                </div>
+              ) : null}
+            </div>
           </div>
           <GreetingVignette accentColor={accentColor} isDark={isDark} />
         </div>

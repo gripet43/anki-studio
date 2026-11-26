@@ -402,6 +402,115 @@ class SearchService:
             "allTags": all_tags[:150],
         }
 
+    def resolve_filtered_cids(self, data: Dict[str, Any] = None) -> List[int]:
+        """
+        Resolves the full ordered list of matching card IDs using the exact same
+        search, facet, difficulty, flag, note-grouping, and sort rules as `search_cards`,
+        without serializing individual card payloads.
+        """
+        data = data or {}
+        col = self.col
+        if col is None:
+            return []
+        lang = data.get("language") or self._get_lang()
+        raw_q = str(data.get("query", "") or "").strip()
+        status = str(data.get("status", "all") or "all").strip()
+        tag = data.get("tag")
+        deck_id = data.get("deckId")
+        flag_filter_raw = str(data.get("flag", "all") or "all").strip()
+        difficulty_filter = str(data.get("difficulty", "all") or "all").strip()
+        sort_by = str(data.get("sortBy") or "newest").strip() or "newest"
+        group_by_note = bool(data.get("groupByNote", True))
+
+        anki_query = self._build_anki_search_query(
+            col,
+            raw_q=raw_q,
+            status=status,
+            tag=tag,
+            deck_id=deck_id,
+            flag=flag_filter_raw,
+        )
+        try:
+            cids = list(col.find_cards(anki_query))
+        except Exception:
+            return []
+        if not cids:
+            return []
+
+        needs_meta_filter_or_sort = (
+            difficulty_filter in ("high", "medium", "low")
+            or flag_filter_raw != "all"
+            or sort_by not in ("default", "newest")
+        )
+        need_front_summary = sort_by == "front_asc"
+        need_metrics = (
+            difficulty_filter in ("high", "medium", "low")
+            or sort_by in ("lapses_desc", "ivl_asc", "ivl_desc", "stability_asc")
+        )
+
+        meta_index: Optional[Dict[str, Dict[int, Any]]] = None
+        if group_by_note or needs_meta_filter_or_sort:
+            meta_index = self._load_card_index_meta(
+                col,
+                cids,
+                lang=lang,
+                include_front_summary=need_front_summary,
+                include_tags=False,
+                include_metrics=need_metrics,
+            )
+
+        if group_by_note and meta_index is not None:
+            candidate_groups = self._group_cids_by_note(cids, meta_index)
+            candidate_entries: List[Tuple[int, List[int]]] = [
+                (self._pick_representative_cid(grp, meta_index), grp)
+                for _, grp in candidate_groups
+            ]
+        else:
+            candidate_entries = [(int(cid), [int(cid)]) for cid in cids]
+
+        if meta_index is not None and (
+            difficulty_filter in ("high", "medium", "low") or flag_filter_raw != "all"
+        ):
+            diff_map = meta_index["diff"]
+            flags_map = meta_index["flags"]
+            filtered_entries: List[Tuple[int, List[int]]] = []
+            target_flag = (
+                int(flag_filter_raw)
+                if flag_filter_raw in ("0", "1", "2", "3", "4", "5", "6", "7")
+                else None
+            )
+            for rep_cid, grp in candidate_entries:
+                if group_by_note and len(grp) > 1:
+                    entry_diff, entry_flag, _ = self._note_group_facets(grp, meta_index)
+                else:
+                    entry_diff = diff_map.get(rep_cid, "medium")
+                    entry_flag = flags_map.get(rep_cid, 0) & 7
+                if difficulty_filter in ("high", "medium", "low") and entry_diff != difficulty_filter:
+                    continue
+                if flag_filter_raw == "flagged" and entry_flag <= 0:
+                    continue
+                if target_flag is not None and entry_flag != target_flag:
+                    continue
+                filtered_entries.append((rep_cid, grp))
+            candidate_entries = filtered_entries
+
+        if sort_by == "newest":
+            candidate_entries.sort(key=lambda entry: -int(entry[0]))
+        elif sort_by != "default" and meta_index is not None:
+            candidate_entries = self._sort_candidate_entries_from_meta(
+                candidate_entries, meta_index, sort_by, group_by_note=group_by_note
+            )
+
+        ordered_cids: List[int] = []
+        seen = set()
+        for _, grp in candidate_entries:
+            for raw_cid in grp:
+                cid = int(raw_cid)
+                if cid not in seen:
+                    seen.add(cid)
+                    ordered_cids.append(cid)
+        return ordered_cids
+
     @staticmethod
     def _get_collection_total(col, group_by_note: bool = True) -> int:
         try:

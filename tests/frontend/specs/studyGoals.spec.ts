@@ -11,12 +11,16 @@ import { StudyGoalsModal } from '../../../frontend/src/components/dashboard/Stud
 import { EMPTY_DASHBOARD } from '../../../frontend/src/data/mockData';
 import { getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
 import {
+  buildStudyGoalTimelineSegments,
   computeLiveGoalPreview,
   computeOfflineStudyGoalsSnapshot,
+  ensureSoleActiveGoalPinned,
   getGoalCapsuleTone,
   hasGoalPacingWarning,
+  isStudyGoalPinRequired,
   partitionStudyGoals,
   resolveDeckUnseenCount,
+  resolveDefaultWizardBufferDays,
   selectPrimaryStudyGoal,
 } from '../../../frontend/src/utils/studyGoals';
 
@@ -310,7 +314,7 @@ test('DashboardView and StudyGoalsModal render countdown triggers, capsule warni
     ok(modalHtml.includes('考研初试'), 'StudyGoalsModal renders goal title and pacing breakdown');
     ok(modalHtml.includes('Core'), 'StudyGoalsModal lists linked deck pacing rows');
 
-    // 5. Create wizard renders semantic 3-step stepper + <output> live feedback
+    // 5. Create wizard renders calm slim 3-step progress bar, conversational Step 1 & <output> countdown
     setAppState({
       studyGoalsModalOpen: true,
       studyGoalsModalMode: 'create',
@@ -322,13 +326,48 @@ test('DashboardView and StudyGoalsModal render countdown triggers, capsule warni
       },
     });
     const wizardHtml = renderToStaticMarkup(React.createElement(StudyGoalsModal));
-    ok(wizardHtml.includes('study-goals-stepper'), 'Create wizard renders 3-step stepper');
+    ok(wizardHtml.includes('study-goals-stepper'), 'Create wizard renders slim 3-step progress bar');
     ok(wizardHtml.includes('aria-current="step"'), 'Active wizard step declares aria-current="step"');
+    ok(wizardHtml.includes('study-goal-big-input'), 'Step 1 renders calm underline title input');
+    ok(wizardHtml.includes('study-goal-date-card'), 'Step 1 renders soft date card');
+    ok(wizardHtml.includes('ui-datepicker-trigger'), 'Step 1 uses crash-safe StudioDatePicker trigger');
+    ok(wizardHtml.includes('data-min="2026-11-23"'), 'New goal date picker dims past dates via min bound');
+    ok(!wizardHtml.includes('type="date"'), 'StudyGoalsModal must not render native <input type="date">');
+    ok(wizardHtml.includes('study-goal-quick-chip'), 'Step 1 renders natural-language date quick chips');
     ok(wizardHtml.includes('<output'), 'Wizard renders native <output> live calculation element');
     ok(wizardHtml.includes('aria-invalid="false"'), 'Untouched required fields initialize aria-invalid="false"');
+    ok(!wizardHtml.includes('role="alert"'), 'Validation feedback avoids assertive role="alert" interruptions');
+    ok(wizardHtml.includes('invisible'), 'Footer reserves non-shifting space for unsaved-changes confirmation');
+    ok(!wizardHtml.includes('name="pinned"'), 'Pin toggle is deferred to Step 3 rather than cluttering Step 1');
   } finally {
     setAppState(prevState);
   }
+});
+
+test('resolveDefaultWizardBufferDays and buildStudyGoalTimelineSegments produce calm proportional timelines', () => {
+  equal(resolveDefaultWizardBufferDays(30), 7);
+  equal(resolveDefaultWizardBufferDays(90), 7);
+  equal(resolveDefaultWizardBufferDays(14), 3);
+  equal(resolveDefaultWizardBufferDays(7), 1);
+  equal(resolveDefaultWizardBufferDays(1), 0);
+
+  // Exact 30-day timeline: 1 today + 22 study + 7 review
+  const seg30 = buildStudyGoalTimelineSegments(30, 7);
+  equal(seg30.length, 30);
+  equal(seg30[0], 'today');
+  equal(seg30.filter((k) => k === 'review').length, 7);
+  equal(seg30.filter((k) => k === 'today' || k === 'study').length, 23);
+
+  // Long 120-day exam caps smoothly at 45 bars proportionally
+  const seg120 = buildStudyGoalTimelineSegments(120, 24);
+  equal(seg120.length, 45);
+  equal(seg120[0], 'today');
+  equal(seg120.filter((k) => k === 'review').length, 9);
+
+  // Zero buffer => all study, 0 days => empty
+  const segNoBuf = buildStudyGoalTimelineSegments(10, 0);
+  equal(segNoBuf.filter((k) => k === 'review').length, 0);
+  equal(buildStudyGoalTimelineSegments(0, 3).length, 0);
 });
 
 test('computeLiveGoalPreview uses exact activeCards/unseenNewCards and recalculates live as buffer & decks change', () => {
@@ -371,4 +410,157 @@ test('computeLiveGoalPreview uses exact activeCards/unseenNewCards and recalcula
   equal(p2!.pacing.unseenNew, 75);
   equal(p2!.pacing.effectiveStudyDays, 5);
   equal(p2!.pacing.suggestedNewPerDayTotal, 15);
+});
+
+test('sole active goal locks homepage pin ON and auto-promotes after archive/delete', () => {
+  const snapshot = computeOfflineStudyGoalsSnapshot(
+    [
+      {
+        id: 'active_1',
+        title: '考研',
+        targetDate: '2026-12-23',
+        deckIds: [],
+        bufferDays: 7,
+        pinned: false,
+        archived: false,
+        createdAt: '2026-11-23',
+      },
+      {
+        id: 'archived_1',
+        title: '旧目标',
+        targetDate: '2026-12-20',
+        deckIds: [],
+        bufferDays: 7,
+        pinned: false,
+        archived: true,
+        createdAt: '2026-11-01',
+      },
+      {
+        id: 'expired_1',
+        title: '已过考试',
+        targetDate: '2026-11-20',
+        deckIds: [],
+        bufferDays: 7,
+        pinned: false,
+        archived: false,
+        createdAt: '2026-11-01',
+      },
+    ],
+    [],
+    '2026-11-23'
+  ).goals;
+
+  const onlyArchivedAndExpired = snapshot.filter((g) => g.id !== 'active_1');
+  const twoActive = [
+    snapshot[0],
+    { ...snapshot[0], id: 'active_2', title: '法考', pinned: true },
+  ];
+
+  // Creating first active goal (empty, or only archived/expired exist) MUST lock pin ON
+  equal(isStudyGoalPinRequired([], null, 30), true, 'creating first goal locks pin ON');
+  equal(
+    isStudyGoalPinRequired(onlyArchivedAndExpired, null, 30),
+    true,
+    'archived/expired goals do not unlock pin for the first active upcoming goal'
+  );
+  // Editing the sole active goal MUST lock pin ON
+  equal(
+    isStudyGoalPinRequired(snapshot, 'active_1', 30),
+    true,
+    'editing the sole active upcoming goal locks pin ON'
+  );
+  // Creating a 2nd active goal or editing when 2+ active goals exist allows toggling freely
+  equal(
+    isStudyGoalPinRequired(snapshot, null, 30),
+    false,
+    'creating a second active goal allows toggling pin freely'
+  );
+  equal(
+    isStudyGoalPinRequired(twoActive, 'active_1', 30),
+    false,
+    'editing one of two active goals allows toggling pin freely'
+  );
+  // Editing sole unarchived expired goal still locks pin ON; with another active goal it does not
+  const onlyExpired = snapshot.filter((g) => g.id === 'expired_1');
+  equal(isStudyGoalPinRequired(onlyExpired, 'expired_1', -3), true);
+  equal(isStudyGoalPinRequired(snapshot, 'expired_1', -3), false);
+
+  // ensureSoleActiveGoalPinned promotes a sole unpinned active goal without touching multi-goal lists
+  const promoted = ensureSoleActiveGoalPinned(
+    [
+      {
+        id: 'sole',
+        title: '考研',
+        targetDate: '2026-12-23',
+        deckIds: [],
+        bufferDays: 7,
+        pinned: false,
+        archived: false,
+        createdAt: '2026-11-23',
+      },
+      {
+        id: 'arch',
+        title: '归档',
+        targetDate: '2026-12-25',
+        deckIds: [],
+        bufferDays: 7,
+        pinned: false,
+        archived: true,
+        createdAt: '2026-11-01',
+      },
+    ],
+    '2026-11-23'
+  );
+  equal(promoted[0].pinned, true, 'sole active upcoming goal is promoted to pinned=true');
+  equal(promoted[1].pinned, false, 'archived goal stays pinned=false');
+
+  const multi = ensureSoleActiveGoalPinned(
+    [
+      {
+        id: 'g1',
+        title: '考研',
+        targetDate: '2026-12-23',
+        deckIds: [],
+        bufferDays: 7,
+        pinned: true,
+        archived: false,
+        createdAt: '2026-11-23',
+      },
+      {
+        id: 'g2',
+        title: '法考',
+        targetDate: '2026-12-28',
+        deckIds: [],
+        bufferDays: 7,
+        pinned: false,
+        archived: false,
+        createdAt: '2026-11-23',
+      },
+    ],
+    '2026-11-23'
+  );
+  equal(multi[0].pinned, true);
+  equal(multi[1].pinned, false);
+
+  // Overview treats a legacy sole active goal with pinned=false as effectively pinned (no bogus "Pin" button)
+  const prevState = getAppState();
+  try {
+    setAppState({
+      studyGoalsModalOpen: true,
+      studyGoalsModalMode: 'overview',
+      studyGoalsInitialGoalId: 'active_1',
+      resolvedLang: 'zh-CN',
+      decks: SAMPLE_DECKS,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        studyGoals: { logicalDate: '2026-11-23', goals: [snapshot[0]] },
+      },
+    });
+    const overviewHtml = renderToStaticMarkup(React.createElement(StudyGoalsModal));
+    ok(overviewHtml.includes('已置顶首页'), 'Sole active goal renders pinned badge in overview');
+    ok(!overviewHtml.includes('>置顶首页<'), 'Sole active goal must not show redundant Pin button');
+  } finally {
+    setAppState(prevState);
+  }
 });

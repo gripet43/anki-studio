@@ -378,3 +378,71 @@ test('weekly rhythm bars, avg line, and analytics pills share unified dashboard 
     });
   }
 });
+
+test('dashboard greeting subtitle keeps date-row stacked in flow during sync so GreetingVignette never shifts', () => {
+  const prev = getAppState();
+  try {
+    const baseDashboard = {
+      ...prev.dashboard,
+      greeting: '晚上好',
+      userName: '张耀',
+      dateDisplay: '11 月 26 日 星期四',
+      vacation: { ...prev.dashboard.vacation, isActive: false },
+    };
+
+    setAppState({
+      isLoading: false,
+      isInitialSyncing: false,
+      syncing: true,
+      syncJustFinished: false,
+      showIllustrations: true,
+      resolvedLang: 'zh-CN',
+      dashboard: baseDashboard,
+    });
+    const syncingHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      syncingHtml.includes('col-start-1 row-start-1 dashboard-date-row') &&
+        syncingHtml.includes('invisible pointer-events-none select-none') &&
+        syncingHtml.includes('aria-hidden="true"') &&
+        (syncingHtml.includes('tabIndex="-1"') || syncingHtml.includes('tabindex="-1"')),
+      'Syncing state must keep dashboard-date-row stacked invisibly in the same grid track with tabIndex=-1'
+    );
+    ok(
+      syncingHtml.includes('正在与 AnkiWeb 云端同步') && syncingHtml.includes('greeting-watermark-stage'),
+      'Syncing state displays sync status alongside stable greeting watermark'
+    );
+
+    setAppState({
+      syncing: false,
+      syncJustFinished: true,
+    });
+    const doneHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      doneHtml.includes('col-start-1 row-start-1 dashboard-date-row') &&
+        doneHtml.includes('invisible pointer-events-none select-none') &&
+        doneHtml.includes('同步完成'),
+      'syncJustFinished state must keep dashboard-date-row reserved while showing syncCompleted'
+    );
+
+    setAppState({
+      syncing: false,
+      syncJustFinished: false,
+    });
+    const idleHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      idleHtml.includes('col-start-1 row-start-1 dashboard-date-row') &&
+        !idleHtml.includes('invisible pointer-events-none select-none'),
+      'Idle state reveals dashboard-date-row in the exact same grid cell'
+    );
+  } finally {
+    setAppState({
+      isLoading: prev.isLoading,
+      isInitialSyncing: prev.isInitialSyncing,
+      syncing: prev.syncing,
+      syncJustFinished: prev.syncJustFinished,
+      showIllustrations: prev.showIllustrations,
+      resolvedLang: prev.resolvedLang,
+      dashboard: prev.dashboard,
+    });
+  }
+});

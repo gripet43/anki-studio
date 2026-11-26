@@ -292,6 +292,17 @@ class DeckService:
         return default
 
     @classmethod
+    def _resolve_show_illustrations(cls, cfg: Dict[str, Any]) -> bool:
+        """Resolves illustration toggle: explicit bool wins; otherwise OFF for default 'indigo' and ON for other accents."""
+        if not isinstance(cfg, dict):
+            return False
+        accent = str(cfg.get("accent_color") or "indigo").strip().lower()
+        default_val = accent != "indigo"
+        if "show_illustrations" not in cfg or cfg.get("show_illustrations") is None:
+            return default_val
+        return cls._coerce_bool(cfg.get("show_illustrations"), default_val)
+
+    @classmethod
     def _resolve_show_dashboard_tips(cls, cfg: Dict[str, Any]) -> bool:
         """Resolves permanent dashboard learning tips toggle, honoring legacy `dashboard_tips_dismissed`."""
         if not isinstance(cfg, dict):
@@ -678,7 +689,7 @@ class DeckService:
                     "compatMode": self._resolve_compat_mode(cfg),
                     "sandboxNoteTypeIds": [str(x) for x in (cfg.get("sandbox_notetype_ids") or [])],
                     "showShortcutHints": bool(cfg.get("show_shortcut_hints", False)),
-                    "showIllustrations": self._coerce_bool(cfg.get("show_illustrations"), True),
+                    "showIllustrations": self._resolve_show_illustrations(cfg),
                     "continuousCardCreation": bool(cfg.get("continuous_card_creation", False)),
                     "showDashboardTips": self._resolve_show_dashboard_tips(cfg),
                     "tipsHiddenOn": str(cfg.get("dashboard_tips_hidden_on") or "").strip(),
@@ -2812,7 +2823,7 @@ class DeckService:
                 "compatMode": cls._resolve_compat_mode(cfg),
                 "sandboxNoteTypeIds": [str(x) for x in (cfg.get("sandbox_notetype_ids") or [])],
                 "showShortcutHints": bool(cfg.get("show_shortcut_hints", False)),
-                "showIllustrations": cls._coerce_bool(cfg.get("show_illustrations"), True),
+                "showIllustrations": cls._resolve_show_illustrations(cfg),
                 "showDashboardTips": cls._resolve_show_dashboard_tips(cfg),
                 "tipsHiddenOn": str(cfg.get("dashboard_tips_hidden_on") or "").strip(),
                 "autoPlayFrontAudio": cls._normalize_review_audio_prefs(cfg)[0],

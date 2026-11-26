@@ -3,6 +3,7 @@ import {
   ANKI_FLAG_PALETTE,
   callAnki,
   CardFlagColor,
+  CustomStudyBreakdown,
   CustomStudyParams,
   isAnkiNativeEnv,
 } from '../../bridge/pycmd';
@@ -12,6 +13,7 @@ import { Tooltip } from '../common/Tooltip';
 import { ChevronDownIcon, CloseIcon } from '../common/Icons';
 import { translate } from '../../i18n/translations';
 import { appActions, useAppStore, useAppStoreSelector } from '../../stores/useAppStore';
+import { expandSelectedLibraryCardIds } from '../../utils/libraryCustomStudy';
 import { resolveThemeMode } from '../../utils/themeTokens';
 
 export const CustomStudyModal: React.FC = () => {
@@ -28,9 +30,11 @@ const CustomStudyModalContent: React.FC<{
     customStudyModalOpen,
     customStudyInitialPreset,
     customStudyInitialDeckId,
+    customStudyLibraryContext,
     decks,
     libraryAllTags,
     libraryCards,
+    selectedCardIds,
     theme,
     systemDark,
     resolvedLang,
@@ -44,58 +48,94 @@ const CustomStudyModalContent: React.FC<{
   const resolvedTheme = resolveThemeMode(theme, systemDark);
   const isDark = resolvedTheme === 'dark';
 
-  const [preset, setPreset] = useState<CustomStudyParams['preset']>(
-    customStudyInitialPreset || 'mistakes'
-  );
+  const hasLibraryContext = Boolean(customStudyLibraryContext);
+  const initialPresetValue: CustomStudyParams['preset'] =
+    hasLibraryContext && customStudyInitialPreset === 'library'
+      ? 'library'
+      : customStudyInitialPreset === 'library'
+      ? 'mistakes'
+      : customStudyInitialPreset || 'mistakes';
+
+  const [preset, setPreset] = useState<CustomStudyParams['preset']>(initialPresetValue);
   const [deckId, setDeckId] = useState<string>(customStudyInitialDeckId || 'all');
   const [days, setDays] = useState<number>(
-    customStudyInitialPreset === 'ahead' ? 3 : 7
+    initialPresetValue === 'ahead' ? 3 : 7
   );
   const [flag, setFlag] = useState<string>(
-    customStudyInitialPreset === 'flagged' ? 'flagged' : 'all'
+    initialPresetValue === 'flagged' ? 'flagged' : 'all'
   );
   const [tag, setTag] = useState<string>('all');
   const [sortOrder, setSortOrder] = useState<CustomStudyParams['sortOrder']>(
-    customStudyInitialPreset === 'flagged'
+    initialPresetValue === 'library'
+      ? 'keep_order'
+      : initialPresetValue === 'flagged'
       ? 'ivl_asc'
-      : customStudyInitialPreset === 'ahead' || customStudyInitialPreset === 'extra_new'
+      : initialPresetValue === 'ahead' || initialPresetValue === 'extra_new'
       ? 'due_asc'
       : 'lapses_desc'
   );
-  const [limit, setLimit] = useState<number>(30);
-  const [isPreviewOnly, setIsPreviewOnly] = useState<boolean>(
-    customStudyInitialPreset !== 'extra_new'
+  const [limit, setLimit] = useState<number | 'all'>(
+    initialPresetValue === 'library' ? 'all' : 30
   );
-  const [matchedCount, setMatchedCount] = useState<number | null>(null);
+  const [isPreviewOnly, setIsPreviewOnly] = useState<boolean>(
+    initialPresetValue !== 'extra_new' && initialPresetValue !== 'library'
+  );
+  const [matchedCount, setMatchedCount] = useState<number | null>(
+    initialPresetValue === 'library' && customStudyLibraryContext?.estimatedCount !== undefined
+      ? customStudyLibraryContext.estimatedCount
+      : null
+  );
+  const [breakdown, setBreakdown] = useState<CustomStudyBreakdown | null>(null);
   const [previewLoading, setPreviewLoading] = useState<boolean>(false);
 
   useEffect(() => {
     if (customStudyModalOpen) {
-      const nextPreset = customStudyInitialPreset || 'mistakes';
+      const nextPreset: CustomStudyParams['preset'] =
+        customStudyLibraryContext && customStudyInitialPreset === 'library'
+          ? 'library'
+          : customStudyInitialPreset === 'library'
+          ? 'mistakes'
+          : customStudyInitialPreset || 'mistakes';
       setPreset(nextPreset);
       setDeckId(customStudyInitialDeckId || 'all');
       setTag('all');
-      if (nextPreset === 'mistakes') {
+      setBreakdown(null);
+      if (nextPreset === 'library') {
+        setFlag('all');
+        setSortOrder('keep_order');
+        setLimit('all');
+        setIsPreviewOnly(false);
+        setMatchedCount(customStudyLibraryContext?.estimatedCount ?? null);
+      } else if (nextPreset === 'mistakes') {
         setDays(7);
         setSortOrder('lapses_desc');
         setFlag('all');
+        setLimit(30);
         setIsPreviewOnly(true);
       } else if (nextPreset === 'flagged') {
         setFlag('flagged');
         setSortOrder('ivl_asc');
+        setLimit(30);
         setIsPreviewOnly(true);
       } else if (nextPreset === 'ahead') {
         setDays(3);
         setSortOrder('due_asc');
         setFlag('all');
+        setLimit(30);
         setIsPreviewOnly(true);
       } else if (nextPreset === 'extra_new') {
         setSortOrder('due_asc');
         setFlag('all');
+        setLimit(30);
         setIsPreviewOnly(false);
       }
     }
-  }, [customStudyModalOpen, customStudyInitialPreset, customStudyInitialDeckId]);
+  }, [
+    customStudyModalOpen,
+    customStudyInitialPreset,
+    customStudyInitialDeckId,
+    customStudyLibraryContext,
+  ]);
 
   // Escape key dismissal (WCAG 2.1.1 Keyboard Accessible)
   useEffect(() => {
@@ -129,25 +169,67 @@ const CustomStudyModalContent: React.FC<{
       if (isAnkiNativeEnv()) {
         setPreviewLoading(true);
         try {
-          const res = await callAnki<{ totalMatched?: number; count?: number }>(
-            'preview_custom_study',
-            {
-              preset,
-              deckId,
-              days: effectiveDays || 7,
-              flag,
-              tag,
-            }
-          );
+          const payload =
+            preset === 'library' && customStudyLibraryContext
+              ? {
+                  preset: 'library',
+                  limit: 'all',
+                  ...(customStudyLibraryContext.mode === 'selection'
+                    ? { cardIds: customStudyLibraryContext.cardIds || [] }
+                    : { libraryFilter: customStudyLibraryContext.libraryFilter || {} }),
+                }
+              : {
+                  preset,
+                  deckId,
+                  days: effectiveDays || 7,
+                  flag,
+                  tag,
+                };
+          const res = await callAnki<{
+            totalMatched?: number;
+            count?: number;
+            breakdown?: CustomStudyBreakdown;
+          }>('preview_custom_study', payload);
           if (!cancelled && res && typeof res.totalMatched === 'number') {
             setMatchedCount(res.totalMatched);
+            setBreakdown(res.breakdown ?? null);
           }
         } catch {
-          if (!cancelled) setMatchedCount(null);
+          if (!cancelled) {
+            setMatchedCount(null);
+            setBreakdown(null);
+          }
         } finally {
           if (!cancelled) setPreviewLoading(false);
         }
       } else {
+        if (preset === 'library' && customStudyLibraryContext) {
+          let source = libraryCards;
+          if (
+            customStudyLibraryContext.mode === 'selection' &&
+            Array.isArray(customStudyLibraryContext.cardIds)
+          ) {
+            const wanted = new Set(customStudyLibraryContext.cardIds);
+            source = libraryCards.filter(
+              (c) =>
+                wanted.has(c.id) ||
+                Boolean(c.siblingCardIds?.some((sid) => wanted.has(sid)))
+            );
+          }
+          const skippedSuspended = source.filter((c) => c.suspended).length;
+          const active = source.filter((c) => !c.suspended);
+          const localBreakdown: CustomStudyBreakdown = {
+            new: active.filter((c) => c.status === 'new').length,
+            learning: 0,
+            dueReview: active.filter((c) => c.status === 'due').length,
+            aheadReview: active.filter((c) => c.status !== 'new' && c.status !== 'due').length,
+            skippedSuspended,
+          };
+          setMatchedCount(active.length);
+          setBreakdown(localBreakdown);
+          return;
+        }
+        setBreakdown(null);
         let list = libraryCards.filter((c) => !c.suspended);
         if (deckId !== 'all') list = list.filter((c) => c.deckId === deckId);
         if (flag === 'flagged') list = list.filter((c) => (c.flags || 0) > 0);
@@ -179,6 +261,8 @@ const CustomStudyModalContent: React.FC<{
     effectiveDays,
     flag,
     tag,
+    customStudyLibraryContext,
+    libraryCards,
   ]);
 
   const modalBg = isDark
@@ -249,23 +333,32 @@ const CustomStudyModalContent: React.FC<{
 
   const handleSelectPreset = (next: CustomStudyParams['preset']) => {
     setPreset(next);
-    if (next === 'mistakes') {
+    if (next === 'library') {
+      setFlag('all');
+      setSortOrder('keep_order');
+      setLimit('all');
+      setIsPreviewOnly(false);
+    } else if (next === 'mistakes') {
       setDays(7);
       setFlag('all');
       setSortOrder('lapses_desc');
+      if (limit === 'all') setLimit(30);
       setIsPreviewOnly(true);
     } else if (next === 'flagged') {
       if (flag === 'all' && tag === 'all') setFlag('flagged');
       setSortOrder('ivl_asc');
+      if (limit === 'all') setLimit(30);
       setIsPreviewOnly(true);
     } else if (next === 'ahead') {
       setDays(3);
       setFlag('all');
       setSortOrder('due_asc');
+      if (limit === 'all') setLimit(30);
       setIsPreviewOnly(true);
     } else if (next === 'extra_new') {
       setFlag('all');
       setSortOrder('due_asc');
+      if (limit === 'all') setLimit(30);
       // Extra new cards are typically studied to advance today's new queue,
       // while still allowing the user to toggle cram preview if desired.
       setIsPreviewOnly(false);
@@ -273,21 +366,36 @@ const CustomStudyModalContent: React.FC<{
   };
 
   const handleStart = () => {
+    if (preset === 'library' && customStudyLibraryContext) {
+      appActions.startCustomStudySession({
+        preset: 'library',
+        deckId: customStudyLibraryContext.libraryFilter?.deckId || 'all',
+        sortOrder: sortOrder || 'keep_order',
+        limit,
+        isPreviewOnly,
+        ...(customStudyLibraryContext.mode === 'selection'
+          ? { cardIds: customStudyLibraryContext.cardIds || [] }
+          : { libraryFilter: customStudyLibraryContext.libraryFilter || {} }),
+      });
+      return;
+    }
+    const numericLimit = limit === 'all' ? 500 : limit;
     appActions.startCustomStudySession({
       preset,
       deckId,
       days,
       flag,
       tag,
-      sortOrder,
-      limit,
+      sortOrder: sortOrder === 'keep_order' ? 'due_asc' : sortOrder,
+      limit: numericLimit,
       isPreviewOnly,
     });
   };
 
   const hasSecondaryFilters = flag !== 'all' || tag !== 'all';
+  const numericLimitCap = limit === 'all' ? 500 : limit;
   const effectiveDrawCount =
-    matchedCount !== null ? Math.min(limit, matchedCount) : limit;
+    matchedCount !== null ? Math.min(numericLimitCap, matchedCount) : numericLimitCap;
 
   const renderFlagSelector = () => (
     <div className="space-y-2">
@@ -419,34 +527,36 @@ const CustomStudyModalContent: React.FC<{
             </h2>
           </div>
 
-          {/* Global Target Deck Scope + Close Button */}
+          {/* Global Target Deck Scope (hidden when Library context defines explicit scope) + Close Button */}
           <div className="flex items-center gap-2 shrink-0">
-            <div className="flex items-center gap-1.5">
-              <label
-                htmlFor="custom-study-deck-select"
-                className={`text-[11px] font-medium hidden sm:inline ${subText}`}
-              >
-                {t('customStudyTargetDeckLabel')}
-              </label>
-              <StudioSelect
-                id="custom-study-deck-select"
-                size="sm"
-                align="end"
-                value={deckId}
-                options={[
-                  { value: 'all', label: t('allDecksOption') },
-                  ...decks.map((d) => ({
-                    value: d.id,
-                    label: d.fullName || d.name,
-                  })),
-                ]}
-                onChange={setDeckId}
-                ariaLabel={t('customStudyTargetDeckLabel')}
-                searchable="auto"
-                className="w-[164px] max-w-[180px] !rounded-lg font-medium"
-                menuClassName="min-w-[200px]"
-              />
-            </div>
+            {preset !== 'library' && (
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="custom-study-deck-select"
+                  className={`text-[11px] font-medium hidden sm:inline ${subText}`}
+                >
+                  {t('customStudyTargetDeckLabel')}
+                </label>
+                <StudioSelect
+                  id="custom-study-deck-select"
+                  size="sm"
+                  align="end"
+                  value={deckId}
+                  options={[
+                    { value: 'all', label: t('allDecksOption') },
+                    ...decks.map((d) => ({
+                      value: d.id,
+                      label: d.fullName || d.name,
+                    })),
+                  ]}
+                  onChange={setDeckId}
+                  ariaLabel={t('customStudyTargetDeckLabel')}
+                  searchable="auto"
+                  className="w-[164px] max-w-[180px] !rounded-lg font-medium"
+                  menuClassName="min-w-[200px]"
+                />
+              </div>
+            )}
 
             <Tooltip variant="compact" content={t('close')} shortcut="Esc" side="bottom">
               <button
@@ -463,12 +573,67 @@ const CustomStudyModalContent: React.FC<{
 
         {/* Scrollable Body — 3-Tier Information Hierarchy */}
         <div className="p-5 space-y-4 overflow-y-auto flex-1">
-          {/* Tier 1: 4 Mode Cards (Level-2 Tonal Selection — Never competes with solid Primary CTA) */}
+          {/* Tier 1: Contextual Library Scope Card (when opened from Library) + 4 Standard Mode Cards */}
           <div
             role="radiogroup"
             aria-label={t('customStudyModalTitle')}
             className="grid grid-cols-2 gap-2.5"
           >
+            {customStudyLibraryContext && (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={preset === 'library'}
+                onClick={() => handleSelectPreset('library')}
+                className={`col-span-2 relative p-3.5 rounded-xl border text-start transition-[background-color,border-color,box-shadow] cursor-pointer flex items-start gap-3 ${
+                  preset === 'library'
+                    ? 'bg-[var(--brand-soft)]/65 border-[var(--brand)] ring-1 ring-[var(--brand)]/35 shadow-2xs'
+                    : `${cardSurface} hover:border-[var(--brand-border)]`
+                }`}
+              >
+                <div
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
+                    preset === 'library'
+                      ? 'bg-[var(--brand-soft-strong)] text-[var(--brand-text)]'
+                      : 'bg-black/[0.04] dark:bg-white/[0.06] text-[#6E6E73] dark:text-[#A4A6B4]'
+                  }`}
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="3" />
+                    <path d="m8 12 2.5 2.5L16 9" />
+                  </svg>
+                </div>
+                <div className="min-w-0 flex-1 pe-4">
+                  <div
+                    className={`text-[13px] font-semibold leading-tight ${
+                      preset === 'library' ? 'text-[var(--brand-text)]' : ''
+                    }`}
+                  >
+                    {customStudyLibraryContext.mode === 'selection'
+                      ? t('customStudyPresetLibrarySelectedTitle')
+                      : t('customStudyPresetLibraryFilterTitle')}
+                  </div>
+                  <div className={`text-[11px] ${subText} mt-1 leading-snug tabular-nums`}>
+                    {customStudyLibraryContext.mode === 'selection'
+                      ? t('customStudyPresetLibrarySelectedDesc', {
+                          notes:
+                            customStudyLibraryContext.selectedNoteCount ||
+                            customStudyLibraryContext.cardIds?.length ||
+                            0,
+                          cards: customStudyLibraryContext.cardIds?.length || 0,
+                        })
+                      : t('customStudyPresetLibraryFilterDesc')}
+                  </div>
+                </div>
+                {preset === 'library' && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-3 end-3 w-2 h-2 rounded-full bg-[var(--brand)]"
+                  />
+                )}
+              </button>
+            )}
+
             {presets.map((item) => {
               const active = preset === item.id;
               return (
@@ -516,6 +681,82 @@ const CustomStudyModalContent: React.FC<{
             })}
           </div>
 
+          {/* Contextual Relay Strip — Bridge from Dashboard/Decks Custom Study Hub to Visual Card Picking in Library */}
+          {!customStudyLibraryContext && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedCardIds.length > 0) {
+                  const expandedIds = expandSelectedLibraryCardIds(selectedCardIds, libraryCards);
+                  appActions.openCustomStudyModal(
+                    'library',
+                    deckId !== 'all' ? deckId : undefined,
+                    {
+                      mode: 'selection',
+                      cardIds: expandedIds,
+                      selectedNoteCount: selectedCardIds.length,
+                      estimatedCount: expandedIds.length,
+                    }
+                  );
+                } else {
+                  appActions.openLibraryForCustomStudy(deckId);
+                }
+              }}
+              className={`group w-full px-3.5 py-2.5 rounded-xl border border-dashed text-start flex items-center justify-between gap-3 cursor-pointer transition-[background-color,border-color] focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2 ${
+                isDark
+                  ? 'bg-white/[0.02] border-white/[0.14] hover:border-[var(--brand-border)] hover:bg-[var(--brand-soft)]/25'
+                  : 'bg-[#FAFAFC] border-[#DCDCE4] hover:border-[var(--brand-border)] hover:bg-[var(--brand-soft)]/35'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-[var(--brand-soft)] text-[var(--brand-text)] flex items-center justify-center shrink-0">
+                  <svg
+                    className="w-3.5 h-3.5 shrink-0"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.1"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="3" y="4" width="18" height="16" rx="3" />
+                    <path d="m8 12 2.5 2.5L16 9" />
+                  </svg>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-semibold leading-tight">
+                    {t('customStudyPickFromLibraryTitle')}
+                  </div>
+                  <div className={`text-[11px] ${subText} mt-0.5 leading-snug`}>
+                    {t('customStudyPickFromLibraryDesc')}
+                  </div>
+                </div>
+              </div>
+
+              <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--brand-text)] whitespace-nowrap shrink-0 tabular-nums">
+                <span>
+                  {selectedCardIds.length > 0
+                    ? t('customStudyUseSelectedFromLibraryAction', { n: selectedCardIds.length })
+                    : t('customStudyPickFromLibraryAction')}
+                </span>
+                <svg
+                  className="w-3.5 h-3.5 shrink-0 rtl:rotate-180 transition-transform motion-safe:group-hover:translate-x-0.5 rtl:motion-safe:group-hover:-translate-x-0.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                  <polyline points="12 5 19 12 12 19" />
+                </svg>
+              </span>
+            </button>
+          )}
+
           {/* Tier 2: Mode-Specific Core Parameters + Session Limit & Order */}
           <div className={`rounded-xl border p-4 space-y-4 ${cardSurface}`}>
             {/* Contextual Primary Control per Mode */}
@@ -562,6 +803,55 @@ const CustomStudyModalContent: React.FC<{
 
             {preset === 'extra_new' && renderTagSelector()}
 
+            {preset === 'library' && customStudyLibraryContext && (
+              <div className="space-y-2.5">
+                {customStudyLibraryContext.filterSummaryChips &&
+                  customStudyLibraryContext.filterSummaryChips.length > 0 && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {customStudyLibraryContext.filterSummaryChips.map((chip, idx) => (
+                        <span
+                          key={`${chip}-${idx}`}
+                          className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-black/[0.045] dark:bg-white/[0.07] text-current"
+                        >
+                          {chip}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                {breakdown && (
+                  <div className="flex items-center gap-1.5 flex-wrap text-[11px] tabular-nums">
+                    {breakdown.new > 0 && (
+                      <span className="px-2 py-0.5 rounded-md font-medium bg-[var(--brand-soft)] text-[var(--brand-text)]">
+                        {t('customStudyBreakdownNew', { n: breakdown.new })}
+                      </span>
+                    )}
+                    {breakdown.learning > 0 && (
+                      <span className="px-2 py-0.5 rounded-md font-medium bg-[var(--status-warning-soft)] text-[var(--status-warning)]">
+                        {t('customStudyBreakdownLearning', { n: breakdown.learning })}
+                      </span>
+                    )}
+                    {breakdown.dueReview > 0 && (
+                      <span className="px-2 py-0.5 rounded-md font-medium bg-[var(--status-success-soft)] text-[var(--status-success)]">
+                        {t('customStudyBreakdownDue', { n: breakdown.dueReview })}
+                      </span>
+                    )}
+                    {breakdown.aheadReview > 0 && (
+                      <span className="px-2 py-0.5 rounded-md font-medium bg-black/[0.05] dark:bg-white/[0.08] text-[#6E6E73] dark:text-[#A4A6B4]">
+                        {t('customStudyBreakdownAhead', { n: breakdown.aheadReview })}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {breakdown && breakdown.skippedSuspended > 0 && (
+                  <p className="text-[11px] text-[var(--status-warning)] tabular-nums leading-snug">
+                    {t('customStudySkippedSuspendedHint', { n: breakdown.skippedSuspended })}
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Unified Session Limit (Segmented Track) & Sort Order Row */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-black/5 dark:border-white/6">
               {/* Session Card Limit — Segmented Track */}
@@ -569,21 +859,30 @@ const CustomStudyModalContent: React.FC<{
                 <label className={`block text-[11.5px] font-medium ${subText} mb-1.5`}>
                   {t('customStudySessionLimitLabel')}
                 </label>
-                <div className="grid grid-cols-4 gap-1 p-0.5 h-8 rounded-xl bg-black/[0.045] dark:bg-white/[0.06] border border-black/[0.04] dark:border-white/[0.05]">
-                  {[15, 30, 50, 100].map((cnt) => {
+                <div
+                  className={`grid ${
+                    preset === 'library' ? 'grid-cols-5' : 'grid-cols-4'
+                  } gap-1 p-0.5 h-8 rounded-xl bg-black/[0.045] dark:bg-white/[0.06] border border-black/[0.04] dark:border-white/[0.05]`}
+                >
+                  {(preset === 'library'
+                    ? ([15, 30, 50, 100, 'all'] as Array<number | 'all'>)
+                    : ([15, 30, 50, 100] as Array<number | 'all'>)
+                  ).map((cnt) => {
                     const active = limit === cnt;
                     return (
                       <button
-                        key={cnt}
+                        key={String(cnt)}
                         type="button"
                         onClick={() => setLimit(cnt)}
-                        className={`rounded-lg text-[12px] font-mono transition-[background-color,color,box-shadow] cursor-pointer ${
+                        className={`rounded-lg text-[11.5px] ${
+                          cnt === 'all' ? 'font-medium' : 'font-mono tabular-nums'
+                        } transition-[background-color,color,box-shadow] cursor-pointer ${
                           active
                             ? 'bg-white dark:bg-[#2A2C38] text-[var(--brand-text)] font-semibold shadow-2xs'
                             : `${subText} hover:text-current`
                         }`}
                       >
-                        {cnt}
+                        {cnt === 'all' ? t('customStudyLimitAllOption') : cnt}
                       </button>
                     );
                   })}
@@ -608,9 +907,14 @@ const CustomStudyModalContent: React.FC<{
                     sortOrder !== 'due_asc' &&
                     sortOrder !== 'random'
                       ? 'due_asc'
-                      : sortOrder ?? 'due_asc'
+                      : preset !== 'library' && sortOrder === 'keep_order'
+                      ? 'due_asc'
+                      : sortOrder ?? (preset === 'library' ? 'keep_order' : 'due_asc')
                   }
                   options={[
+                    ...(preset === 'library'
+                      ? [{ value: 'keep_order', label: t('sortKeepOrder') }]
+                      : []),
                     ...(preset !== 'extra_new'
                       ? [
                           { value: 'lapses_desc', label: t('sortLapsesDesc') },
@@ -630,8 +934,8 @@ const CustomStudyModalContent: React.FC<{
             </div>
           </div>
 
-          {/* Tier 3A: Progressive Disclosure (<details>/<summary>) for Optional Flag/Tag Narrowing when not in 'flagged' preset */}
-          {preset !== 'flagged' && (
+          {/* Tier 3A: Progressive Disclosure (<details>/<summary>) for Optional Flag/Tag Narrowing when not in 'flagged' or 'library' preset */}
+          {preset !== 'flagged' && preset !== 'library' && (
             <details
               open={hasSecondaryFilters || undefined}
               className={`studio-details rounded-xl border px-4 py-2.5 text-[12px] group ${cardSurface}`}

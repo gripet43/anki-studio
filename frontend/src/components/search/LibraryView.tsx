@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ANKI_FLAG_PALETTE,
   CardFlagColor,
@@ -26,6 +26,7 @@ import {
 import { StudioSelect } from '../common/StudioSelect';
 import { Tooltip } from '../common/Tooltip';
 import { getClosestFromTarget } from '../../utils/domTarget';
+import { buildLibraryCustomStudyContext } from '../../utils/libraryCustomStudy';
 import { resolveThemeMode } from '../../utils/themeTokens';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 
@@ -182,6 +183,7 @@ export const LibraryView: React.FC = () => {
     libraryLoadingMore,
     libraryViewMode,
     librarySelectionMode,
+    libraryCustomStudyPickMode,
     librarySearchQuery,
     libraryVisibleCount,
     filterStatus,
@@ -234,6 +236,13 @@ export const LibraryView: React.FC = () => {
   const [activeBatchModal, setActiveBatchModal] = useState<
     'none' | 'addTag' | 'removeTag' | 'findReplace' | 'moveDeck' | 'setFlag' | 'confirmDelete'
   >('none');
+  const [batchMoreOpen, setBatchMoreOpen] = useState(false);
+  const batchMorePopoverId = useId();
+  const batchToolbarRef = useRef<HTMLDivElement>(null);
+  const batchMoreAnchorRef = useRef<HTMLButtonElement>(null);
+  const batchMorePopoverRef = useRef<HTMLDivElement>(null);
+  const supportsNativeFocusGroup =
+    typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
   const [cardMenuId, setCardMenuId] = useState<string | null>(null);
   const [subcardPopoverId, setSubcardPopoverId] = useState<string | null>(null);
   const [cardMenuTagDraft, setCardMenuTagDraft] = useState('');
@@ -251,6 +260,64 @@ export const LibraryView: React.FC = () => {
       setBatchTargetDeckId(decks[0].id);
     }
   }, [decks, batchTargetDeckId]);
+
+  const closeBatchMorePopover = useCallback(() => {
+    const el = batchMorePopoverRef.current;
+    if (!el) return;
+    try {
+      if (el.matches?.(':popover-open')) {
+        el.hidePopover();
+      }
+    } catch {
+      // Ignore environments without Popover API
+    }
+    setBatchMoreOpen(false);
+  }, []);
+
+  const syncBatchMoreFallbackPosition = useCallback(() => {
+    const popoverEl = batchMorePopoverRef.current;
+    const anchorEl = batchMoreAnchorRef.current;
+    if (!popoverEl || !anchorEl || typeof window === 'undefined') return;
+    const supportsAnchor =
+      typeof CSS !== 'undefined' &&
+      typeof CSS.supports === 'function' &&
+      CSS.supports('position-area', 'block-start') &&
+      CSS.supports('anchor-name', '--lib-batch-anchor');
+    if (supportsAnchor) {
+      popoverEl.style.removeProperty('top');
+      popoverEl.style.removeProperty('left');
+      return;
+    }
+    const rect = anchorEl.getBoundingClientRect();
+    const popRect = popoverEl.getBoundingClientRect();
+    const popWidth = popRect.width || 184;
+    const popHeight = popRect.height || 180;
+    const margin = 8;
+    const isRtlDir =
+      typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
+    let left = isRtlDir ? rect.left : rect.right - popWidth;
+    left = Math.max(margin, Math.min(left, window.innerWidth - popWidth - margin));
+    const above = rect.top - popHeight - margin >= margin;
+    const top = above
+      ? rect.top - popHeight - margin
+      : Math.min(rect.bottom + margin, window.innerHeight - popHeight - margin);
+    popoverEl.style.left = `${Math.round(left)}px`;
+    popoverEl.style.top = `${Math.round(Math.max(margin, top))}px`;
+  }, []);
+
+  useEffect(() => {
+    const popEl = batchMorePopoverRef.current;
+    if (!popEl) return;
+    const onToggle = (ev: Event) => {
+      const nextOpen = (ev as ToggleEvent).newState === 'open';
+      setBatchMoreOpen(nextOpen);
+      if (nextOpen) {
+        syncBatchMoreFallbackPosition();
+      }
+    };
+    popEl.addEventListener('toggle', onToggle);
+    return () => popEl.removeEventListener('toggle', onToggle);
+  }, [selectedCardIds.length > 0, syncBatchMoreFallbackPosition]);
 
   // Close custom dropdowns when clicking outside
   useEffect(() => {
@@ -484,6 +551,59 @@ export const LibraryView: React.FC = () => {
   const allSelectedBuried =
     selectedObjects.length > 0 && selectedObjects.every((c) => c.buried || c.status === 'buried');
 
+  // Roving tabindex fallback for floating batch toolbar when native `focusgroup` is unsupported
+  useEffect(() => {
+    if (supportsNativeFocusGroup || selectedCardIds.length === 0) return;
+    const bar = batchToolbarRef.current;
+    if (!bar) return;
+    const getItems = () =>
+      Array.from(bar.querySelectorAll<HTMLElement>('[data-batch-toolbar-item="true"]')).filter(
+        (el) => !el.hasAttribute('disabled')
+      );
+    const items = getItems();
+    if (!items.length) return;
+    const hasZero = items.some((el) => el.tabIndex === 0);
+    if (!hasZero) {
+      items.forEach((el, idx) => {
+        el.tabIndex = idx === 0 ? 0 : -1;
+      });
+    }
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as HTMLElement | null;
+      const curItems = getItems();
+      if (target && curItems.includes(target)) {
+        curItems.forEach((el) => {
+          el.tabIndex = el === target ? 0 : -1;
+        });
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const curItems = getItems();
+      if (!curItems.length) return;
+      const idx = curItems.indexOf(document.activeElement as HTMLElement);
+      if (idx < 0) return;
+      const rtl = getComputedStyle(bar).direction === 'rtl';
+      let nextIdx: number | null = null;
+      if (e.key === 'ArrowRight') nextIdx = (idx + (rtl ? -1 : 1) + curItems.length) % curItems.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx + (rtl ? 1 : -1) + curItems.length) % curItems.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = curItems.length - 1;
+      if (nextIdx !== null) {
+        e.preventDefault();
+        curItems.forEach((el, i) => {
+          el.tabIndex = i === nextIdx ? 0 : -1;
+        });
+        curItems[nextIdx].focus();
+      }
+    };
+    bar.addEventListener('focusin', onFocusIn);
+    bar.addEventListener('keydown', onKeyDown);
+    return () => {
+      bar.removeEventListener('focusin', onFocusIn);
+      bar.removeEventListener('keydown', onKeyDown);
+    };
+  }, [supportsNativeFocusGroup, selectedCardIds.length, allSelectedBuried, allSelectedSuspended]);
+
   const selectedCardTags = useMemo(() => {
     const s = new Set<string>();
     for (const c of selectedObjects) {
@@ -625,6 +745,43 @@ export const LibraryView: React.FC = () => {
     </div>
   ) : null;
 
+  const handleOpenCustomStudyFromLibrary = () => {
+    const flagLabel =
+      filterFlag === 'flagged'
+        ? t('anyFlaggedOption')
+        : activeFlagSpec
+        ? t(`flagShort_${filterFlag}` as any)
+        : undefined;
+    const ctx = buildLibraryCustomStudyContext({
+      selectedCardIds,
+      libraryCards,
+      query: librarySearchQuery,
+      status: filterStatus,
+      difficulty: filterDifficulty,
+      flag: filterFlag,
+      tag: filterTag,
+      deckId: filterDeckId,
+      sortBy: librarySortBy,
+      filteredCount: totalMatchedCount,
+      labels: {
+        deckName: activeDeckObj?.name,
+        statusLabel: filterStatus !== 'all' ? statusLabels[filterStatus] : undefined,
+        difficultyLabel:
+          filterDifficulty !== 'all' ? difficultyLabels[filterDifficulty] : undefined,
+        flagLabel,
+      },
+    });
+    if (ctx) {
+      appActions.openCustomStudyModal(
+        'library',
+        filterDeckId !== 'all' ? filterDeckId : undefined,
+        ctx
+      );
+    } else {
+      appActions.openCustomStudyModal('mistakes');
+    }
+  };
+
   return (
     <div className="flex-1 h-screen overflow-y-auto px-8 py-6 flex flex-col justify-between relative select-none">
       <div className="space-y-5 pb-24">
@@ -674,6 +831,7 @@ export const LibraryView: React.FC = () => {
 
             <button
               type="button"
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={() => appActions.setLibrarySelectionMode(!librarySelectionMode)}
               aria-pressed={librarySelectionMode}
               className={`min-h-9 py-1.5 px-3.5 rounded-xl border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
@@ -751,6 +909,48 @@ export const LibraryView: React.FC = () => {
             </div>
           </div>
         </header>
+
+        {libraryCustomStudyPickMode && (
+          <div
+            role="status"
+            className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 text-[12px] ${
+              isDark
+                ? 'bg-[var(--brand-soft)]/45 border-[var(--brand-border)] text-[#EAEAF2]'
+                : 'bg-[var(--brand-soft)]/60 border-[var(--brand-border)] text-[#1D1D1F]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <svg
+                className="w-4 h-4 text-[var(--brand-text)] shrink-0"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <circle cx="12" cy="12" r="4" />
+              </svg>
+              <span className="leading-snug tabular-nums">
+                {selectedCardIds.length > 0
+                  ? t('libraryCustomStudyPickBannerSelected', { n: selectedCardIds.length })
+                  : t('libraryCustomStudyPickBannerEmpty')}
+              </span>
+            </div>
+            <Tooltip variant="compact" content={t('close')}>
+              <button
+                type="button"
+                aria-label={t('close')}
+                onClick={() => appActions.dismissLibraryCustomStudyPickMode()}
+                className="w-6 h-6 rounded-lg flex items-center justify-center text-[#8E8E93] hover:text-current hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
+              >
+                <CloseIcon className="w-3.5 h-3.5" />
+              </button>
+            </Tooltip>
+          </div>
+        )}
 
         {/* Faceted Filter Pills Bar — Status, Difficulty, 7-Color Flag, Tag, Deck */}
         <div className="flex items-center justify-between flex-wrap gap-2">
@@ -1358,9 +1558,31 @@ export const LibraryView: React.FC = () => {
               + 弱化小字标签「排序」/ 强化当前值 的排印差异，让层级关系一眼可读。 */}
           <div className="flex items-center gap-2.5 ms-auto">
             {hasNarrowingFilter && (
-              <span className={`text-[12px] ${subText}`}>
+              <span className={`text-[12px] tabular-nums ${subText}`}>
                 {t('matchedCountText', { n: totalMatchedCount.toLocaleString() })}
               </span>
+            )}
+            {hasNarrowingFilter && totalMatchedCount > 0 && selectedCardIds.length === 0 && (
+              <button
+                type="button"
+                onClick={handleOpenCustomStudyFromLibrary}
+                className="h-7 px-2.5 rounded-full border border-[var(--brand-border)] bg-[var(--brand-soft)]/65 text-[var(--brand-text)] hover:bg-[var(--brand-soft)] text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+              >
+                <svg
+                  className="w-3 h-3 shrink-0"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="10" />
+                  <circle cx="12" cy="12" r="4" />
+                </svg>
+                <span>{t('customStudyEntryBtn')}</span>
+              </button>
             )}
 
             {/* 竖线只在「匹配计数」存在时出现：此时它分隔的是两段文字；
@@ -2357,10 +2579,10 @@ export const LibraryView: React.FC = () => {
 
       {/* Floating Batch Operations Bar */}
       {selectedCardIds.length > 0 && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2.5">
+        <div className="library-batch-dock">
           {activeBatchModal === 'setFlag' && (
             <div
-              className={`px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2 ${
+              className={`pointer-events-auto max-w-full flex-wrap px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2 ${
                 isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
               }`}
             >
@@ -2406,7 +2628,7 @@ export const LibraryView: React.FC = () => {
 
           {activeBatchModal === 'addTag' && (
             <div
-              className={`px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2.5 ${
+              className={`pointer-events-auto max-w-full flex-wrap px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2.5 ${
                 isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
               }`}
             >
@@ -2446,7 +2668,7 @@ export const LibraryView: React.FC = () => {
 
           {activeBatchModal === 'removeTag' && (
             <div
-              className={`px-4 py-3 rounded-2xl border shadow-xl flex flex-col gap-2 min-w-[340px] ${
+              className={`pointer-events-auto max-w-full px-4 py-3 rounded-2xl border shadow-xl flex flex-col gap-2 min-w-[340px] ${
                 isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
               }`}
             >
@@ -2503,7 +2725,7 @@ export const LibraryView: React.FC = () => {
 
           {activeBatchModal === 'findReplace' && (
             <div
-              className={`px-4 py-3.5 rounded-2xl border shadow-xl flex flex-col gap-2.5 min-w-[440px] ${
+              className={`pointer-events-auto max-w-full px-4 py-3.5 rounded-2xl border shadow-xl flex flex-col gap-2.5 min-w-[440px] ${
                 isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
               }`}
             >
@@ -2594,7 +2816,7 @@ export const LibraryView: React.FC = () => {
 
           {activeBatchModal === 'moveDeck' && (
             <div
-              className={`px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2.5 ${
+              className={`pointer-events-auto max-w-full flex-wrap px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2.5 ${
                 isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
               }`}
             >
@@ -2640,7 +2862,7 @@ export const LibraryView: React.FC = () => {
 
           {activeBatchModal === 'confirmDelete' && (
             <div
-              className={`px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-3 ${
+              className={`pointer-events-auto max-w-full flex-wrap px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-3 ${
                 isDark ? 'bg-[#1E1F28] border-[var(--status-danger)]/40 text-white' : 'bg-white border-[var(--status-danger)]/40 text-[#1D1D1F]'
               }`}
             >
@@ -2648,14 +2870,16 @@ export const LibraryView: React.FC = () => {
                 {t('confirmBatchDeletePrompt', { n: selectedCardIds.length })}
               </span>
               <button
+                type="button"
                 onClick={handleConfirmBatchDelete}
-                className="h-8 px-3.5 rounded-xl bg-[var(--status-danger)] text-white text-[12px] font-semibold cursor-pointer"
+                className="h-8 px-3.5 rounded-xl bg-[var(--status-danger)] text-white text-[12px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
               >
                 {t('confirm')}
               </button>
               <button
+                type="button"
                 onClick={() => setActiveBatchModal('none')}
-                className="text-xs text-[#8E8E93] cursor-pointer px-1"
+                className="text-xs text-[#8E8E93] cursor-pointer px-1 whitespace-nowrap shrink-0"
               >
                 {t('cancel')}
               </button>
@@ -2663,131 +2887,245 @@ export const LibraryView: React.FC = () => {
           )}
 
           <div
-            className={`h-12 px-4 rounded-2xl border shadow-[0_12px_36px_rgba(0,0,0,0.12)] flex items-center gap-4 ${
+            ref={batchToolbarRef}
+            role="toolbar"
+            aria-label={t('selectedCountBadge', { n: selectedCardIds.length })}
+            {...({ focusgroup: 'toolbar wrap' } as Record<string, unknown>)}
+            className={`library-batch-toolbar rounded-2xl border shadow-[0_12px_36px_rgba(0,0,0,0.12)] ${
               isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
             }`}
           >
-            <span className="px-3 py-1 rounded-lg bg-[var(--brand-soft)] text-[var(--brand-text)] text-[12px] font-semibold">
+            <span className="px-2.5 py-1 rounded-lg bg-[var(--brand-soft)] text-[var(--brand-text)] text-[12px] font-semibold tabular-nums whitespace-nowrap shrink-0">
               {t('selectedCountBadge', { n: selectedCardIds.length })}
             </span>
 
-            {allSelectedBuried ? (
-              <button
-                onClick={() => appActions.executeBatchAction('unbury')}
-                className="text-[13px] font-medium hover:text-[var(--brand-text)] cursor-pointer transition-colors"
+            <button
+              type="button"
+              data-batch-toolbar-item="true"
+              onClick={() => {
+                closeBatchMorePopover();
+                handleOpenCustomStudyFromLibrary();
+              }}
+              className="h-8 px-3 rounded-xl bg-[var(--brand)] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-95 transition-opacity whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
+            >
+              <svg
+                className="w-3 h-3 fill-current shrink-0"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
               >
-                {t('batchUnbury')}
-              </button>
-            ) : (
-              <>
+                <polygon points="6 4 20 12 6 20 6 4" />
+              </svg>
+              <span>{t('customStudyEntryBtn')}</span>
+            </button>
+
+            <span role="separator" aria-orientation="vertical" className="library-batch-sep" />
+
+            <div role="group" aria-label={t('navLibrary')} className="library-batch-group">
+              {allSelectedBuried ? (
                 <button
-                  onClick={() =>
-                    appActions.executeBatchAction(allSelectedSuspended ? 'unsuspend' : 'suspend')
-                  }
-                  className="text-[13px] font-medium hover:text-[var(--brand-text)] cursor-pointer transition-colors"
+                  type="button"
+                  data-batch-toolbar-item="true"
+                  onClick={() => {
+                    closeBatchMorePopover();
+                    appActions.executeBatchAction('unbury');
+                  }}
+                  className="library-batch-action font-medium transition-colors"
+                >
+                  {t('batchUnbury')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-batch-toolbar-item="true"
+                  onClick={() => {
+                    closeBatchMorePopover();
+                    appActions.executeBatchAction(allSelectedSuspended ? 'unsuspend' : 'suspend');
+                  }}
+                  className="library-batch-action font-medium transition-colors"
                 >
                   {allSelectedSuspended ? t('batchUnsuspend') : t('batchSuspend')}
                 </button>
-                {!allSelectedSuspended && (
-                  <button
-                    onClick={() => appActions.executeBatchAction('bury')}
-                    className="text-[13px] font-medium hover:text-[var(--brand-text)] cursor-pointer transition-colors"
-                  >
-                    {t('batchBury')}
-                  </button>
-                )}
-              </>
+              )}
+
+              <button
+                type="button"
+                data-batch-toolbar-item="true"
+                aria-expanded={activeBatchModal === 'setFlag'}
+                onClick={() => {
+                  closeBatchMorePopover();
+                  setActiveBatchModal((prev) => (prev === 'setFlag' ? 'none' : 'setFlag'));
+                }}
+                className={`library-batch-action font-medium transition-colors ${
+                  activeBatchModal === 'setFlag'
+                    ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                    : ''
+                }`}
+              >
+                {t('flagFilterLabel')}
+              </button>
+
+              <button
+                type="button"
+                data-batch-toolbar-item="true"
+                aria-expanded={activeBatchModal === 'addTag'}
+                onClick={() => {
+                  closeBatchMorePopover();
+                  setActiveBatchModal((prev) => (prev === 'addTag' ? 'none' : 'addTag'));
+                }}
+                className={`library-batch-action font-medium transition-colors ${
+                  activeBatchModal === 'addTag'
+                    ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                    : ''
+                }`}
+              >
+                {t('batchAddTag')}
+              </button>
+
+              <button
+                type="button"
+                data-batch-toolbar-item="true"
+                aria-expanded={activeBatchModal === 'moveDeck'}
+                onClick={() => {
+                  closeBatchMorePopover();
+                  setActiveBatchModal((prev) => (prev === 'moveDeck' ? 'none' : 'moveDeck'));
+                }}
+                className={`library-batch-action font-medium transition-colors ${
+                  activeBatchModal === 'moveDeck'
+                    ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                    : ''
+                }`}
+              >
+                {t('batchMoveDeck')}
+              </button>
+
+              <Tooltip
+                variant="compact"
+                content={t('moreCardActions')}
+                disabled={batchMoreOpen}
+              >
+                <button
+                  ref={batchMoreAnchorRef}
+                  type="button"
+                  data-batch-toolbar-item="true"
+                  popoverTarget={batchMorePopoverId}
+                  aria-label={t('moreCardActions')}
+                  aria-expanded={batchMoreOpen}
+                  style={{ ['anchorName' as string]: '--library-batch-more-anchor' }}
+                  className={`library-batch-action px-2 font-medium transition-colors ${
+                    batchMoreOpen ||
+                    activeBatchModal === 'removeTag' ||
+                    activeBatchModal === 'findReplace'
+                      ? 'bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                      : ''
+                  }`}
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <circle cx="5" cy="12" r="1.7" />
+                    <circle cx="12" cy="12" r="1.7" />
+                    <circle cx="19" cy="12" r="1.7" />
+                  </svg>
+                </button>
+              </Tooltip>
+
+              <button
+                type="button"
+                data-batch-toolbar-item="true"
+                aria-expanded={activeBatchModal === 'confirmDelete'}
+                onClick={() => {
+                  closeBatchMorePopover();
+                  setActiveBatchModal((prev) =>
+                    prev === 'confirmDelete' ? 'none' : 'confirmDelete'
+                  );
+                }}
+                className={`library-batch-action library-batch-action--danger font-medium text-[var(--status-danger)] transition-colors ${
+                  activeBatchModal === 'confirmDelete'
+                    ? 'bg-[var(--status-danger-soft)] font-semibold'
+                    : ''
+                }`}
+              >
+                {t('batchDelete')}
+              </button>
+            </div>
+
+            <span role="separator" aria-orientation="vertical" className="library-batch-sep" />
+
+            <button
+              type="button"
+              data-batch-toolbar-item="true"
+              onClick={() => {
+                closeBatchMorePopover();
+                setActiveBatchModal('none');
+                appActions.clearCardSelection();
+              }}
+              className="library-batch-action text-[12px] text-[#8E8E93] transition-colors"
+            >
+              {t('cancel')}
+            </button>
+          </div>
+
+          <div
+            ref={batchMorePopoverRef}
+            id={batchMorePopoverId}
+            popover="auto"
+            className={`library-batch-more-popover min-w-[176px] p-1.5 rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.2)] backdrop-blur-xl space-y-0.5 ${popoverSurface}`}
+          >
+            {!allSelectedBuried && !allSelectedSuspended && (
+              <button
+                type="button"
+                onClick={() => {
+                  closeBatchMorePopover();
+                  appActions.executeBatchAction('bury');
+                }}
+                className={`w-full px-3 py-2 rounded-xl text-[12.5px] font-medium text-start whitespace-nowrap cursor-pointer transition-colors ${
+                  isDark ? 'hover:bg-white/6' : 'hover:bg-[#F4F4F6]'
+                }`}
+              >
+                {t('batchBury')}
+              </button>
             )}
-
             <button
-              onClick={() =>
-                setActiveBatchModal((prev) => (prev === 'setFlag' ? 'none' : 'setFlag'))
-              }
-              className={`text-[13px] font-medium cursor-pointer transition-colors ${
-                activeBatchModal === 'setFlag'
-                  ? 'text-[var(--brand-text)] font-bold'
-                  : 'hover:text-[var(--brand-text)]'
-              }`}
-            >
-              {t('flagFilterLabel')}
-            </button>
-
-            <button
-              onClick={() =>
-                setActiveBatchModal((prev) => (prev === 'addTag' ? 'none' : 'addTag'))
-              }
-              className={`text-[13px] font-medium cursor-pointer transition-colors ${
-                activeBatchModal === 'addTag' ? 'text-[var(--brand-text)] font-bold' : 'hover:text-[var(--brand-text)]'
-              }`}
-            >
-              {t('batchAddTag')}
-            </button>
-
-            <button
-              onClick={() =>
-                setActiveBatchModal((prev) => (prev === 'removeTag' ? 'none' : 'removeTag'))
-              }
-              className={`text-[13px] font-medium cursor-pointer transition-colors ${
+              type="button"
+              onClick={() => {
+                closeBatchMorePopover();
+                setActiveBatchModal((prev) => (prev === 'removeTag' ? 'none' : 'removeTag'));
+              }}
+              className={`w-full px-3 py-2 rounded-xl text-[12.5px] font-medium text-start whitespace-nowrap cursor-pointer transition-colors ${
                 activeBatchModal === 'removeTag'
-                  ? 'text-[var(--brand-text)] font-bold'
-                  : 'hover:text-[var(--brand-text)]'
+                  ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                  : isDark
+                  ? 'hover:bg-white/6'
+                  : 'hover:bg-[#F4F4F6]'
               }`}
             >
               {t('batchRemoveTag')}
             </button>
-
             <button
-              onClick={() =>
-                setActiveBatchModal((prev) => (prev === 'findReplace' ? 'none' : 'findReplace'))
-              }
-              className={`text-[13px] font-medium cursor-pointer transition-colors ${
+              type="button"
+              onClick={() => {
+                closeBatchMorePopover();
+                setActiveBatchModal((prev) => (prev === 'findReplace' ? 'none' : 'findReplace'));
+              }}
+              className={`w-full px-3 py-2 rounded-xl text-[12.5px] font-medium text-start whitespace-nowrap cursor-pointer transition-colors ${
                 activeBatchModal === 'findReplace'
-                  ? 'text-[var(--brand-text)] font-bold'
-                  : 'hover:text-[var(--brand-text)]'
+                  ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                  : isDark
+                  ? 'hover:bg-white/6'
+                  : 'hover:bg-[#F4F4F6]'
               }`}
             >
               {t('batchFindReplace')}
             </button>
-
             <button
-              onClick={() => appActions.executeBatchAction('resetProgress')}
-              className="text-[13px] font-medium hover:text-[var(--brand-text)] cursor-pointer transition-colors"
-            >
-              {t('batchResetProgress')}
-            </button>
-
-            <button
-              onClick={() =>
-                setActiveBatchModal((prev) => (prev === 'moveDeck' ? 'none' : 'moveDeck'))
-              }
-              className={`text-[13px] font-medium cursor-pointer transition-colors ${
-                activeBatchModal === 'moveDeck' ? 'text-[var(--brand-text)] font-bold' : 'hover:text-[var(--brand-text)]'
+              type="button"
+              onClick={() => {
+                closeBatchMorePopover();
+                appActions.executeBatchAction('resetProgress');
+              }}
+              className={`w-full px-3 py-2 rounded-xl text-[12.5px] font-medium text-start whitespace-nowrap cursor-pointer transition-colors ${
+                isDark ? 'hover:bg-white/6' : 'hover:bg-[#F4F4F6]'
               }`}
             >
-              {t('batchMoveDeck')}
-            </button>
-
-            <button
-              onClick={() =>
-                setActiveBatchModal((prev) =>
-                  prev === 'confirmDelete' ? 'none' : 'confirmDelete'
-                )
-              }
-              className="text-[13px] font-medium text-[var(--status-danger)] hover:opacity-80 cursor-pointer transition-colors"
-            >
-              {t('batchDelete')}
-            </button>
-
-            <div className={`w-[1px] h-4 ${isDark ? 'bg-[#323442]' : 'bg-[#E5E5EA]'}`} />
-
-            <button
-              onClick={() => {
-                setActiveBatchModal('none');
-                appActions.clearCardSelection();
-              }}
-              className="text-[12px] text-[#8E8E93] hover:text-[var(--brand-text)] cursor-pointer"
-            >
-              {t('cancel')}
+              {t('batchResetProgress')}
             </button>
           </div>
         </div>

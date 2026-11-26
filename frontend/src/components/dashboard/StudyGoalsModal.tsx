@@ -1,32 +1,68 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { StudyGoalDraft, StudyGoalItem } from '../../bridge/pycmd';
 import { usePresence } from '../../hooks/usePresence';
 import { translate, type TranslationKey } from '../../i18n/translations';
 import { appActions, useAppStore } from '../../stores/useAppStore';
 import {
   addDaysToIsoDate,
+  buildStudyGoalTimelineSegments,
   computeLiveGoalPreview,
   dedupeSelectedDeckIds,
   DEFAULT_STUDY_GOAL_BUFFER_DAYS,
   diffIsoDays,
+  ensureSoleActiveGoalPinned,
   formatGoalDateShort,
   getGoalCapsuleTone,
   hasGoalPacingWarning,
+  isStudyGoalPinRequired,
   MAX_STUDY_GOAL_TITLE_LEN,
   MAX_STUDY_GOALS,
   parseIsoDateUtcMs,
   partitionStudyGoals,
   resolveDeckUnseenCount,
+  resolveDefaultWizardBufferDays,
   resolveLocalLogicalDate,
-  STUDY_GOAL_BUFFER_PRESETS,
-  STUDY_GOAL_QUICK_DAY_OFFSETS,
   toStudyGoalDrafts,
 } from '../../utils/studyGoals';
 import { CheckIcon, CloseIcon } from '../common/Icons';
+import { StudioDatePicker } from '../common/StudioDatePicker';
 import { Tooltip } from '../common/Tooltip';
 
 type ModalViewMode = 'overview' | 'form';
 type WizardStep = 1 | 2 | 3;
+type DiscardTarget = 'close' | 'overview' | null;
+
+interface FormInitialSnapshot {
+  title: string;
+  targetDate: string;
+  deckIdsKey: string;
+  bufferDays: number;
+  pinned: boolean;
+}
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+const WIZARD_DECK_SEARCH_THRESHOLD = 8;
+
+const WIZARD_QUICK_DATE_CHIPS: ReadonlyArray<{ offset: number; labelKey: TranslationKey }> = [
+  { offset: 14, labelKey: 'studyGoalQuick2Weeks' },
+  { offset: 30, labelKey: 'studyGoalQuick1Month' },
+  { offset: 60, labelKey: 'studyGoalQuick2Months' },
+  { offset: 90, labelKey: 'studyGoalQuick3Months' },
+];
+
+function serializeDeckIdsKey(ids: string[]): string {
+  return [...ids].sort().join(',');
+}
 
 let supportsGoalsDisplayTransitionCache: boolean | undefined;
 
@@ -74,6 +110,7 @@ export const StudyGoalsModal: React.FC = () => {
     decks,
     dayBoundary,
     resolvedLang,
+    showShortcutHints,
   } = useAppStore();
 
   const t = (key: TranslationKey, params?: Record<string, string | number>) =>
@@ -89,17 +126,21 @@ export const StudyGoalsModal: React.FC = () => {
   const presence = usePresence(studyGoalsModalOpen, 220);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
-  const dateInputRef = useRef<HTMLInputElement | null>(null);
+  const dateInputRef = useRef<HTMLButtonElement | null>(null);
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const stepViewportRef = useRef<HTMLDivElement | null>(null);
+  const keepEditingBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const titleId = useId();
   const nameInputId = useId();
   const nameErrorId = useId();
   const dateInputId = useId();
+  const dateLabelId = useId();
   const dateErrorId = useId();
+  const deckSearchId = useId();
   const bufferInputId = useId();
-  const bufferHintId = useId();
   const pinSwitchId = useId();
+  const discardMsgId = useId();
 
   const snapshot = dashboard.studyGoals;
   const goals = snapshot?.goals || [];
@@ -121,13 +162,18 @@ export const StudyGoalsModal: React.FC = () => {
       : 'overview'
   );
   const [wizardStep, setWizardStep] = useState<WizardStep>(1);
+  const [stepDirection, setStepDirection] = useState<1 | -1>(1);
   const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
   const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
   const [draftGoalTitle, setDraftGoalTitle] = useState<string>('');
   const [draftDate, setDraftDate] = useState<string>(() => addDaysToIsoDate(logicalDate, 30));
   const [draftDeckIds, setDraftDeckIds] = useState<string[]>([]);
+  const [deckQuery, setDeckQuery] = useState<string>('');
   const [draftBufferDays, setDraftBufferDays] = useState<number>(DEFAULT_STUDY_GOAL_BUFFER_DAYS);
+  const [bufferTouched, setBufferTouched] = useState<boolean>(false);
   const [draftPinned, setDraftPinned] = useState<boolean>(true);
+  const [discardConfirmTarget, setDiscardConfirmTarget] = useState<DiscardTarget>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
 
   // Deferred validation flags (shown only after blur or Next/Submit attempt)
   const [titleInteracted, setTitleInteracted] = useState<boolean>(false);
@@ -139,30 +185,80 @@ export const StudyGoalsModal: React.FC = () => {
   const [confirmDeleteGoalId, setConfirmDeleteGoalId] = useState<string | null>(null);
 
   const savingRef = useRef<boolean>(false);
+  const isFormDirtyRef = useRef<boolean>(false);
   const wasOpenRef = useRef<boolean>(false);
   const prevStepRef = useRef<WizardStep>(1);
   const prevViewModeRef = useRef<ModalViewMode>(viewMode);
+  const pendingHeightFromRef = useRef<number | null>(null);
+  const announceTimerRef = useRef<number | null>(null);
+  const initialFormSnapshotRef = useRef<FormInitialSnapshot>({
+    title: '',
+    targetDate: addDaysToIsoDate(logicalDate, 30),
+    deckIdsKey: '',
+    bufferDays: DEFAULT_STUDY_GOAL_BUFFER_DAYS,
+    pinned: true,
+  });
 
   savingRef.current = saving;
+
+  const clearPoliteAnnounce = useCallback(() => {
+    if (announceTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(announceTimerRef.current);
+      announceTimerRef.current = null;
+    }
+    setLiveAnnouncement('');
+  }, []);
+
+  const schedulePoliteAnnounce = useCallback((message: string, delayMs = 420) => {
+    if (typeof window === 'undefined') return;
+    if (announceTimerRef.current !== null) {
+      window.clearTimeout(announceTimerRef.current);
+    }
+    setLiveAnnouncement('');
+    if (!message.trim()) {
+      announceTimerRef.current = null;
+      return;
+    }
+    announceTimerRef.current = window.setTimeout(() => {
+      setLiveAnnouncement(message);
+      announceTimerRef.current = null;
+    }, delayMs);
+  }, []);
+
+  useEffect(() => clearPoliteAnnounce, [clearPoliteAnnounce]);
 
   const populateFormForCreate = useCallback(
     (defaultDateBase: string) => {
       const hasPinnedActive = goals.some((g) => !g.archived && g.daysLeft >= 0 && g.pinned);
+      const nextDate = addDaysToIsoDate(defaultDateBase, 30);
+      const nextPinned = isStudyGoalPinRequired(goals, null, 30) || !hasPinnedActive;
+      initialFormSnapshotRef.current = {
+        title: '',
+        targetDate: nextDate,
+        deckIdsKey: '',
+        bufferDays: DEFAULT_STUDY_GOAL_BUFFER_DAYS,
+        pinned: nextPinned,
+      };
       setEditingGoalId(null);
       setDraftGoalTitle('');
-      setDraftDate(addDaysToIsoDate(defaultDateBase, 30));
+      setDraftDate(nextDate);
       setDraftDeckIds([]);
+      setDeckQuery('');
       setDraftBufferDays(DEFAULT_STUDY_GOAL_BUFFER_DAYS);
-      setDraftPinned(!hasPinnedActive);
+      setBufferTouched(false);
+      setDraftPinned(nextPinned);
       setTitleInteracted(false);
       setDateInteracted(false);
+      setDiscardConfirmTarget(null);
+      clearPoliteAnnounce();
+      setStepDirection(1);
       setWizardStep(1);
       prevStepRef.current = 1;
       setConfirmDeleteGoalId(null);
       setConfirmPresetDeckId(null);
       setViewMode('form');
     },
-    [goals]
+    [goals, clearPoliteAnnounce]
   );
 
   const populateFormForEdit = useCallback(
@@ -171,21 +267,40 @@ export const StudyGoalsModal: React.FC = () => {
       const nextDate =
         reuse && goal.daysLeft < 0 ? addDaysToIsoDate(logicalDate, 30) : goal.targetDate;
       const targetStep: WizardStep = opts?.initialStep || 1;
+      const nextDeckIds = dedupeSelectedDeckIds(goal.deckIds || [], decks);
+      const nextDaysLeft =
+        parseIsoDateUtcMs(nextDate) !== null ? diffIsoDays(nextDate, logicalDate) : goal.daysLeft;
+      const nextPinned =
+        reuse || isStudyGoalPinRequired(goals, goal.id, nextDaysLeft)
+          ? true
+          : Boolean(goal.pinned);
+      initialFormSnapshotRef.current = {
+        title: goal.title,
+        targetDate: nextDate,
+        deckIdsKey: serializeDeckIdsKey(nextDeckIds),
+        bufferDays: goal.bufferDays,
+        pinned: nextPinned,
+      };
       setEditingGoalId(goal.id);
       setDraftGoalTitle(goal.title);
       setDraftDate(nextDate);
-      setDraftDeckIds(dedupeSelectedDeckIds(goal.deckIds || [], decks));
+      setDraftDeckIds(nextDeckIds);
+      setDeckQuery('');
       setDraftBufferDays(goal.bufferDays);
-      setDraftPinned(reuse ? true : Boolean(goal.pinned));
+      setBufferTouched(true);
+      setDraftPinned(nextPinned);
       setTitleInteracted(false);
       setDateInteracted(false);
+      setDiscardConfirmTarget(null);
+      clearPoliteAnnounce();
+      setStepDirection(1);
       setWizardStep(targetStep);
       prevStepRef.current = targetStep;
       setConfirmDeleteGoalId(null);
       setConfirmPresetDeckId(null);
       setViewMode('form');
     },
-    [decks, logicalDate]
+    [decks, goals, logicalDate, clearPoliteAnnounce]
   );
 
   const closeDialogTopLayer = useCallback((dialog: HTMLDialogElement | null) => {
@@ -318,14 +433,52 @@ export const StudyGoalsModal: React.FC = () => {
     populateFormForCreate,
   ]);
 
-  // Native <dialog> cancel / close listeners (respects saving state)
+  // Smoothly animate step viewport height changes when switching steps (respects reduced motion)
+  useIsomorphicLayoutEffect(() => {
+    const prevHeight = pendingHeightFromRef.current;
+    pendingHeightFromRef.current = null;
+    if (prevHeight === null || viewMode !== 'form') return;
+    const viewport = stepViewportRef.current;
+    if (!viewport || typeof viewport.animate !== 'function') return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    if (reduced) return;
+    const nextHeight = viewport.offsetHeight;
+    if (Math.abs(nextHeight - prevHeight) < 2) return;
+    viewport.animate(
+      [
+        { blockSize: `${prevHeight}px`, overflow: 'hidden' },
+        { blockSize: `${nextHeight}px`, overflow: 'hidden' },
+      ],
+      { duration: 260, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
+    );
+  }, [wizardStep, viewMode]);
+
+  // Focus the safe "Keep editing" control when unsaved-changes confirmation appears
+  useEffect(() => {
+    if (discardConfirmTarget !== null) {
+      keepEditingBtnRef.current?.focus({ preventScroll: true });
+    }
+  }, [discardConfirmTarget]);
+
+  // Native <dialog> cancel / close listeners (respects saving state and dirty-form guard)
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!presence.mounted || !dialog) return;
 
     const handleNativeCancel = (e: Event) => {
+      if (dialog.querySelector('[data-studio-datepicker-open="true"]')) {
+        e.preventDefault();
+        return;
+      }
       if (savingRef.current) {
         e.preventDefault();
+        return;
+      }
+      if (isFormDirtyRef.current) {
+        e.preventDefault();
+        setDiscardConfirmTarget('close');
         return;
       }
       if (!supportsTopLayerExit() && !('closing' in dialog.dataset)) {
@@ -336,6 +489,8 @@ export const StudyGoalsModal: React.FC = () => {
 
     const handleNativeClose = () => {
       dialog.returnValue = '';
+      setDiscardConfirmTarget(null);
+      clearPoliteAnnounce();
       appActions.closeStudyGoalsModal();
     };
 
@@ -345,12 +500,60 @@ export const StudyGoalsModal: React.FC = () => {
       dialog.removeEventListener('cancel', handleNativeCancel);
       dialog.removeEventListener('close', handleNativeClose);
     };
-  }, [presence.mounted, closeDialogTopLayer]);
+  }, [presence.mounted, closeDialogTopLayer, clearPoliteAnnounce]);
 
   const deckFullNameById = useMemo(
     () => new Map(decks.map((d) => [d.id, d.fullName || d.name])),
     [decks]
   );
+
+  const dateValid = parseIsoDateUtcMs(draftDate) !== null;
+  const draftDaysLeft = dateValid ? diffIsoDays(draftDate, logicalDate) : null;
+  const pinRequired = isStudyGoalPinRequired(goals, editingGoalId, draftDaysLeft);
+  const effectiveDraftPinned = pinRequired ? true : draftPinned;
+
+  const effectiveSliderMax = useMemo(() => {
+    if (draftDaysLeft === null || draftDaysLeft <= 1) return 0;
+    const baseMax = draftDaysLeft >= 60 ? 30 : 14;
+    const preserved = Math.max(baseMax, Math.min(60, Math.round(Number(draftBufferDays) || 0)));
+    return Math.min(preserved, draftDaysLeft - 1);
+  }, [draftDaysLeft, draftBufferDays]);
+
+  const effectiveBufferForPreview =
+    effectiveSliderMax > 0
+      ? Math.max(0, Math.min(effectiveSliderMax, Math.round(Number(draftBufferDays) || 0)))
+      : Math.max(0, Math.min(60, Math.round(Number(draftBufferDays) || 0)));
+
+  const isFormDirty = useMemo(() => {
+    if (viewMode !== 'form') return false;
+    const init = initialFormSnapshotRef.current;
+    if (draftGoalTitle.trim() !== init.title.trim()) return true;
+    if (draftDate !== init.targetDate) return true;
+    if (serializeDeckIdsKey(draftDeckIds) !== init.deckIdsKey) return true;
+    if (bufferTouched && effectiveBufferForPreview !== init.bufferDays) return true;
+    if (effectiveDraftPinned !== init.pinned) return true;
+    return false;
+  }, [
+    viewMode,
+    draftGoalTitle,
+    draftDate,
+    draftDeckIds,
+    bufferTouched,
+    effectiveBufferForPreview,
+    effectiveDraftPinned,
+  ]);
+
+  isFormDirtyRef.current = isFormDirty;
+
+  const showDeckSearch = decks.length >= WIZARD_DECK_SEARCH_THRESHOLD;
+  const normalizedDeckQuery = showDeckSearch ? deckQuery.trim().toLowerCase() : '';
+  const visibleDecks = useMemo(() => {
+    if (!normalizedDeckQuery) return decks;
+    return decks.filter((d) => {
+      const hay = `${d.fullName || ''} ${d.name || ''}`.toLowerCase();
+      return hay.includes(normalizedDeckQuery);
+    });
+  }, [decks, normalizedDeckQuery]);
 
   // Instant, exact real-time calculation for the goal being created/edited
   const livePreviewGoal = useMemo(
@@ -361,8 +564,8 @@ export const StudyGoalsModal: React.FC = () => {
           title: draftGoalTitle,
           targetDate: draftDate,
           deckIds: draftDeckIds,
-          bufferDays: draftBufferDays,
-          pinned: draftPinned,
+          bufferDays: effectiveBufferForPreview,
+          pinned: effectiveDraftPinned,
         },
         decks,
         logicalDate,
@@ -373,8 +576,8 @@ export const StudyGoalsModal: React.FC = () => {
       draftGoalTitle,
       draftDate,
       draftDeckIds,
-      draftBufferDays,
-      draftPinned,
+      effectiveBufferForPreview,
+      effectiveDraftPinned,
       decks,
       logicalDate,
       dashboard.vacation,
@@ -388,22 +591,71 @@ export const StudyGoalsModal: React.FC = () => {
 
   const canCreateMore = goals.length < MAX_STUDY_GOALS;
   const titleValid = draftGoalTitle.trim().length > 0;
-  const dateValid = parseIsoDateUtcMs(draftDate) !== null;
   const step1Valid = titleValid && dateValid;
 
   const showTitleError = titleInteracted && !titleValid;
   const showDateError = dateInteracted && !dateValid;
 
-  const draftDaysLeft = dateValid ? diffIsoDays(draftDate, logicalDate) : null;
-
   const handleRequestClose = () => {
     if (saving) return;
+    if (isFormDirty) {
+      setDiscardConfirmTarget('close');
+      return;
+    }
     closeDialogTopLayer(dialogRef.current);
+  };
+
+  const handleRequestBackToOverview = () => {
+    if (saving) return;
+    if (isFormDirty) {
+      setDiscardConfirmTarget('overview');
+      return;
+    }
+    setDiscardConfirmTarget(null);
+    setViewMode('overview');
+  };
+
+  const handleConfirmDiscard = () => {
+    if (saving) return;
+    const target = discardConfirmTarget;
+    setDiscardConfirmTarget(null);
+    clearPoliteAnnounce();
+    if (target === 'overview' && goals.length > 0) {
+      setViewMode('overview');
+      return;
+    }
+    closeDialogTopLayer(dialogRef.current);
+  };
+
+  const handleDraftDateChange = (nextDate: string, markInteracted = false) => {
+    setDraftDate(nextDate);
+    setDiscardConfirmTarget(null);
+    if (markInteracted) {
+      setDateInteracted(true);
+    }
+    if (parseIsoDateUtcMs(nextDate) !== null) {
+      clearPoliteAnnounce();
+      if (!editingGoalId && !bufferTouched) {
+        const nextDays = diffIsoDays(nextDate, logicalDate);
+        if (nextDays > 0) {
+          setDraftBufferDays(resolveDefaultWizardBufferDays(nextDays));
+        }
+      }
+    }
+  };
+
+  const transitionToStep = (targetStep: WizardStep) => {
+    if (targetStep === wizardStep) return;
+    pendingHeightFromRef.current = stepViewportRef.current?.offsetHeight ?? null;
+    setDiscardConfirmTarget(null);
+    setStepDirection(targetStep >= wizardStep ? 1 : -1);
+    setWizardStep(targetStep);
   };
 
   const validateStep1AndFocus = (): boolean => {
     setTitleInteracted(true);
     setDateInteracted(true);
+    clearPoliteAnnounce();
     if (!titleValid) {
       nameInputRef.current?.focus();
       return false;
@@ -416,15 +668,43 @@ export const StudyGoalsModal: React.FC = () => {
   };
 
   const handleGoToStep = (targetStep: WizardStep) => {
-    if (saving) return;
+    if (saving || targetStep === wizardStep) return;
     if (targetStep > 1 && !validateStep1AndFocus()) {
-      setWizardStep(1);
+      transitionToStep(1);
       return;
     }
-    setWizardStep(targetStep);
+    transitionToStep(targetStep);
+  };
+
+  const announceDeckSelectionSummary = (nextIds: string[]) => {
+    const nextPreview = computeLiveGoalPreview(
+      {
+        id: editingGoalId || 'draft_preview',
+        title: draftGoalTitle,
+        targetDate: draftDate,
+        deckIds: nextIds,
+        bufferDays: effectiveBufferForPreview,
+        pinned: effectiveDraftPinned,
+      },
+      decks,
+      logicalDate,
+      dashboard.vacation
+    );
+    if (nextPreview && nextPreview.pacing.hasBoundDecks) {
+      schedulePoliteAnnounce(
+        t('studyGoalCtxDecksSummary', {
+          decks: nextPreview.pacing.deckCount,
+          unseen: nextPreview.pacing.unseenNew.toLocaleString(),
+        }),
+        320
+      );
+    } else {
+      schedulePoliteAnnounce(t('studyGoalCtxNoDecks'), 320);
+    }
   };
 
   const handleToggleDeckInForm = (deckId: string) => {
+    setDiscardConfirmTarget(null);
     const isCurrentlySelected = draftDeckIds.includes(deckId);
     let nextIds: string[];
     if (isCurrentlySelected) {
@@ -440,12 +720,19 @@ export const StudyGoalsModal: React.FC = () => {
       nextIds = [...filtered, deckId];
     }
     setDraftDeckIds(nextIds);
+    announceDeckSelectionSummary(nextIds);
+  };
+
+  const handleClearDecksInForm = () => {
+    setDiscardConfirmTarget(null);
+    setDraftDeckIds([]);
+    announceDeckSelectionSummary([]);
   };
 
   const commitGoalDraft = async (overrideDeckIds?: string[]) => {
     if (saving) return;
     if (!validateStep1AndFocus()) {
-      setWizardStep(1);
+      transitionToStep(1);
       return;
     }
 
@@ -453,12 +740,13 @@ export const StudyGoalsModal: React.FC = () => {
     const cleanDeckIds = dedupeSelectedDeckIds(overrideDeckIds ?? draftDeckIds, decks);
     const clampedBuffer = Math.max(
       0,
-      Math.min(60, Math.round(Number(draftBufferDays) || 0))
+      Math.min(60, Math.round(Number(effectiveBufferForPreview) || 0))
     );
 
     setSaving(true);
     try {
       const existingDrafts = toStudyGoalDrafts(goals);
+      const finalPinned = pinRequired ? true : draftPinned;
       let nextDrafts: StudyGoalDraft[];
       let targetFocusId = editingGoalId || '';
 
@@ -471,11 +759,11 @@ export const StudyGoalsModal: React.FC = () => {
               targetDate: draftDate,
               deckIds: cleanDeckIds,
               bufferDays: clampedBuffer,
-              pinned: draftPinned,
+              pinned: finalPinned,
               archived: false,
             };
           }
-          return draftPinned ? { ...g, pinned: false } : g;
+          return finalPinned ? { ...g, pinned: false } : g;
         });
       } else {
         targetFocusId = createGoalId(existingDrafts.length);
@@ -485,18 +773,21 @@ export const StudyGoalsModal: React.FC = () => {
           targetDate: draftDate,
           deckIds: cleanDeckIds,
           bufferDays: clampedBuffer,
-          pinned: draftPinned,
+          pinned: finalPinned,
           archived: false,
           createdAt: logicalDate,
         };
-        const adjusted = draftPinned
+        const adjusted = finalPinned
           ? existingDrafts.map((g) => ({ ...g, pinned: false }))
           : existingDrafts;
         nextDrafts = [newDraft, ...adjusted].slice(0, MAX_STUDY_GOALS);
       }
 
-      const ok = await appActions.saveStudyGoals(nextDrafts, t('studyGoalsSavedToast'));
+      const normalizedDrafts = ensureSoleActiveGoalPinned(nextDrafts, logicalDate);
+      const ok = await appActions.saveStudyGoals(normalizedDrafts, t('studyGoalsSavedToast'));
       if (ok) {
+        setDiscardConfirmTarget(null);
+        clearPoliteAnnounce();
         setSelectedGoalId(targetFocusId);
         setViewMode('overview');
       }
@@ -509,12 +800,12 @@ export const StudyGoalsModal: React.FC = () => {
     e.preventDefault();
     if (wizardStep === 1) {
       if (validateStep1AndFocus()) {
-        setWizardStep(2);
+        transitionToStep(2);
       }
       return;
     }
     if (wizardStep === 2) {
-      setWizardStep(3);
+      transitionToStep(3);
       return;
     }
     await commitGoalDraft();
@@ -538,8 +829,11 @@ export const StudyGoalsModal: React.FC = () => {
     if (saving) return;
     setSaving(true);
     try {
-      const nextDrafts = toStudyGoalDrafts(goals).map((g) =>
-        g.id === goalId ? { ...g, archived: true, pinned: false } : g
+      const nextDrafts = ensureSoleActiveGoalPinned(
+        toStudyGoalDrafts(goals).map((g) =>
+          g.id === goalId ? { ...g, archived: true, pinned: false } : g
+        ),
+        logicalDate
       );
       await appActions.saveStudyGoals(nextDrafts, t('studyGoalsArchivedToast'));
     } finally {
@@ -551,7 +845,10 @@ export const StudyGoalsModal: React.FC = () => {
     if (saving) return;
     setSaving(true);
     try {
-      const nextDrafts = toStudyGoalDrafts(goals).filter((g) => g.id !== goalId);
+      const nextDrafts = ensureSoleActiveGoalPinned(
+        toStudyGoalDrafts(goals).filter((g) => g.id !== goalId),
+        logicalDate
+      );
       const ok = await appActions.saveStudyGoals(nextDrafts, t('studyGoalsDeletedToast'));
       if (ok) {
         setConfirmDeleteGoalId(null);
@@ -648,34 +945,141 @@ export const StudyGoalsModal: React.FC = () => {
   };
 
   const wizardSteps: Array<{ step: WizardStep; label: string; completed: boolean }> = [
-    { step: 1, label: t('studyGoalStep1Label'), completed: step1Valid && wizardStep > 1 },
-    {
-      step: 2,
-      label: t('studyGoalStep2Label'),
-      completed: step1Valid && (wizardStep > 2 || Boolean(editingGoalId)),
-    },
-    { step: 3, label: t('studyGoalStep3Label'), completed: false },
+    { step: 1, label: t('studyGoalStep1Short'), completed: step1Valid && wizardStep > 1 },
+    { step: 2, label: t('studyGoalStep2Short'), completed: step1Valid && wizardStep > 2 },
+    { step: 3, label: t('studyGoalStep3Short'), completed: false },
   ];
+
+  const draftCountdownShort =
+    draftDaysLeft === null
+      ? ''
+      : draftDaysLeft === 0
+      ? t('studyGoalTodayShort')
+      : draftDaysLeft < 0
+      ? t('studyGoalPassedShort')
+      : t('studyGoalDaysLeftShort', { n: draftDaysLeft });
+
+  const renderWizardContextPills = (includeDecks: boolean) => {
+    const boundDeckCount = livePreviewGoal?.pacing.deckCount || 0;
+    const boundUnseenCount = livePreviewGoal?.pacing.unseenNew || 0;
+    return (
+      <div className="study-goal-ctx-row mb-4">
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => handleGoToStep(1)}
+          className="study-goal-ctx-pill"
+        >
+          <strong className="font-semibold text-[var(--text-primary)] truncate max-w-[150px]">
+            {draftGoalTitle.trim()}
+          </strong>
+          <span aria-hidden="true" className="opacity-45">
+            ·
+          </span>
+          <span className="tabular-nums shrink-0">
+            {formatGoalDateShort(draftDate, resolvedLang, logicalDate)}
+          </span>
+          {draftCountdownShort && (
+            <>
+              <span aria-hidden="true" className="opacity-45">
+                ·
+              </span>
+              <span className="tabular-nums shrink-0">{draftCountdownShort}</span>
+            </>
+          )}
+          <span className="sr-only"> ({t('studyGoalCtxEditGoalAria')})</span>
+          <svg
+            className="study-goal-ctx-edit-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4 20h4L19 9l-4-4L4 16v4z" />
+          </svg>
+        </button>
+
+        {includeDecks && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => handleGoToStep(2)}
+            className="study-goal-ctx-pill"
+          >
+            <span className="tabular-nums">
+              {boundDeckCount > 0
+                ? t('studyGoalCtxDecksSummary', {
+                    decks: boundDeckCount,
+                    unseen: boundUnseenCount.toLocaleString(),
+                  })
+                : t('studyGoalCtxNoDecks')}
+            </span>
+            <span className="sr-only"> ({t('studyGoalCtxEditDecksAria')})</span>
+            <svg
+              className="study-goal-ctx-edit-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 20h4L19 9l-4-4L4 16v4z" />
+            </svg>
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const stepMotionClass =
+    stepDirection >= 0 ? 'study-goal-step-enter-fwd' : 'study-goal-step-enter-back';
+
+  const step3TimelineSegments =
+    livePreviewGoal &&
+    livePreviewGoal.pacing.hasBoundDecks &&
+    livePreviewGoal.daysLeft > 0 &&
+    livePreviewGoal.pacing.unseenNew > 0
+      ? buildStudyGoalTimelineSegments(
+          livePreviewGoal.daysLeft,
+          livePreviewGoal.pacing.effectiveBufferDays
+        )
+      : [];
+
+  const dialogClosedBy = isFormDirty ? 'none' : 'closerequest';
 
   return (
     <dialog
       ref={dialogRef}
-      {...({ closedby: 'closerequest' } as React.DialogHTMLAttributes<HTMLDialogElement>)}
+      {...({ closedby: dialogClosedBy } as React.DialogHTMLAttributes<HTMLDialogElement>)}
       aria-labelledby={titleId}
       className="study-goals-dialog"
     >
-      <div className="flex flex-col max-h-[min(86dvh,680px)]">
+      <div className="flex flex-col max-h-[min(86dvh,680px)] overflow-hidden rounded-[inherit]">
+        {/* Single centralized polite live region inside the active dialog */}
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {liveAnnouncement}
+        </div>
+
         {/* Top Modal Header */}
-        <header className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            {viewMode === 'form' && goals.length > 0 && (
+        {viewMode === 'form' ? (
+          <header className="px-6 pt-5 pb-2 flex items-start gap-3.5 shrink-0">
+            <h2 id={titleId} className="sr-only">
+              {editingGoalId ? t('studyGoalFormEditTitle') : t('studyGoalFormCreateTitle')}
+            </h2>
+
+            {goals.length > 0 && (
               <Tooltip variant="compact" content={t('backBtn')}>
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={() => setViewMode('overview')}
+                  onClick={handleRequestBackToOverview}
                   aria-label={t('backBtn')}
-                  className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer disabled:opacity-45 shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1"
+                  className="-ms-1.5 -mt-1 w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer disabled:opacity-45 shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1"
                 >
                   <svg
                     className="w-4 h-4 rtl:scale-x-[-1]"
@@ -692,25 +1096,66 @@ export const StudyGoalsModal: React.FC = () => {
                 </button>
               </Tooltip>
             )}
+
+            {/* Slim 3-Segment Progress Indicator (pure progress, non-color completion cue) */}
+            <nav aria-label={t('studyGoalWizardProgressAria')} className="flex-1 min-w-0 pt-1">
+              <ol className="study-goals-stepper">
+                {wizardSteps.map((item) => {
+                  const isCurrent = wizardStep === item.step;
+                  const showCompletedCheck = item.completed && !isCurrent;
+                  return (
+                    <li
+                      key={item.step}
+                      aria-current={isCurrent ? 'step' : undefined}
+                      data-completed={item.completed ? 'true' : 'false'}
+                      className="study-goals-step-item"
+                    >
+                      <span className="study-goals-step-bar" aria-hidden="true">
+                        <i />
+                      </span>
+                      <span className="study-goals-step-label">
+                        {showCompletedCheck && (
+                          <CheckIcon
+                            className="w-2.5 h-2.5 shrink-0 text-[var(--brand-text)]"
+                            strokeWidth={3}
+                          />
+                        )}
+                        <span className="truncate">{item.label}</span>
+                        {showCompletedCheck && (
+                          <span className="sr-only"> ({t('studyGoalStepCompletedSr')})</span>
+                        )}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+            </nav>
+
+            <Tooltip variant="compact" content={t('close')} shortcut="Esc">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleRequestClose}
+                aria-label={t('close')}
+                className="-me-1.5 -mt-1.5 w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer disabled:opacity-45 shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1"
+              >
+                <CloseIcon className="w-4 h-4" />
+              </button>
+            </Tooltip>
+          </header>
+        ) : (
+          <header className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
             <div className="min-w-0">
               <h2 id={titleId} className="text-[15px] font-bold tracking-tight truncate">
-                {viewMode === 'form'
-                  ? editingGoalId
-                    ? t('studyGoalFormEditTitle')
-                    : t('studyGoalFormCreateTitle')
-                  : t('studyGoalsModalTitle')}
+                {t('studyGoalsModalTitle')}
               </h2>
-              {viewMode === 'overview' && (
-                <p className="text-[11.5px] text-[var(--text-muted)] truncate mt-0.5">
-                  {t('studyGoalsModalSub')}
-                </p>
-              )}
+              <p className="text-[11.5px] text-[var(--text-muted)] truncate mt-0.5">
+                {t('studyGoalsModalSub')}
+              </p>
             </div>
-          </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {viewMode === 'overview' &&
-              (canCreateMore ? (
+            <div className="flex items-center gap-2 shrink-0">
+              {canCreateMore ? (
                 <button
                   type="button"
                   disabled={saving}
@@ -747,114 +1192,94 @@ export const StudyGoalsModal: React.FC = () => {
                     </button>
                   </span>
                 </Tooltip>
-              ))}
+              )}
 
-            <Tooltip variant="compact" content={t('close')} shortcut="Esc">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleRequestClose}
-                aria-label={t('close')}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1"
-              >
-                <CloseIcon className="w-4 h-4" />
-              </button>
-            </Tooltip>
-          </div>
-        </header>
+              <Tooltip variant="compact" content={t('close')} shortcut="Esc">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleRequestClose}
+                  aria-label={t('close')}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1"
+                >
+                  <CloseIcon className="w-4 h-4" />
+                </button>
+              </Tooltip>
+            </div>
+          </header>
+        )}
 
-        {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto modal-contain-scroll p-5 space-y-4">
-          {viewMode === 'form' ? (
-            <form
-              id="study-goal-form"
-              noValidate
-              aria-labelledby={titleId}
-              onSubmit={handleFormSubmit}
-              className="space-y-4"
+        {/* Body */}
+        {viewMode === 'form' ? (
+          <form
+            id="study-goal-form"
+            noValidate
+            aria-labelledby={titleId}
+            onSubmit={handleFormSubmit}
+            className="flex flex-col flex-1 min-h-0"
+          >
+            <div
+              ref={stepViewportRef}
+              className="flex-1 overflow-y-auto modal-contain-scroll px-6 pt-3 pb-3"
             >
-              {/* Multi-Step Progress Tracker (<nav><ol> + aria-current="step") */}
-              <nav aria-label={t('studyGoalWizardProgressAria')}>
-                <ol className="study-goals-stepper">
-                  {wizardSteps.map((item) => {
-                    const isCurrent = wizardStep === item.step;
-                    return (
-                      <li key={item.step}>
-                        <button
-                          type="button"
-                          aria-current={isCurrent ? 'step' : undefined}
-                          data-completed={item.completed ? 'true' : 'false'}
-                          onClick={() => handleGoToStep(item.step)}
-                          className="study-goals-step-btn"
-                        >
-                          <span className="study-goals-step-num tabular-nums" aria-hidden="true">
-                            {item.completed && !isCurrent ? (
-                              <CheckIcon className="w-2.5 h-2.5" strokeWidth={3} />
-                            ) : (
-                              item.step
-                            )}
-                          </span>
-                          <span className="truncate">{item.label}</span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ol>
-              </nav>
-
-              {/* STEP 1: Goal Name, Target Date & Pin Switch */}
+              {/* STEP 1: Conversational Goal Name + Soft Date Card */}
               {wizardStep === 1 && (
-                <div className="space-y-4">
-                  <h3
-                    ref={stepHeadingRef}
-                    tabIndex={-1}
-                    className="sr-only focus:outline-none"
-                  >
-                    {t('studyGoalStep1Label')}
+                <div key="wizard-step-1" className={stepMotionClass}>
+                  <h3 ref={stepHeadingRef} tabIndex={-1} className="study-goal-step-q">
+                    {t('studyGoalStep1Question')}
                   </h3>
 
-                  {/* Goal Title */}
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor={nameInputId}
-                      className="block text-[12.5px] font-semibold text-[var(--text-primary)]"
-                    >
-                      {t('studyGoalFieldTitleLabel')}{' '}
-                      <span aria-hidden="true" className="text-[var(--status-danger-text)]">
-                        *
-                      </span>
-                    </label>
-                    <input
-                      ref={nameInputRef}
-                      id={nameInputId}
-                      name="goal_title"
-                      type="text"
-                      maxLength={MAX_STUDY_GOAL_TITLE_LEN}
-                      enterKeyHint="next"
-                      required
-                      aria-invalid={showTitleError ? 'true' : 'false'}
-                      aria-describedby={showTitleError ? nameErrorId : undefined}
-                      value={draftGoalTitle}
-                      onChange={(e) => setDraftGoalTitle(e.target.value)}
-                      onBlur={() => setTitleInteracted(true)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                          e.preventDefault();
-                          if (validateStep1AndFocus()) {
-                            setWizardStep(2);
-                          }
+                  <label htmlFor={nameInputId} className="sr-only">
+                    {t('studyGoalFieldTitleLabel')}
+                  </label>
+                  <input
+                    ref={nameInputRef}
+                    id={nameInputId}
+                    name="goal_title"
+                    type="text"
+                    maxLength={MAX_STUDY_GOAL_TITLE_LEN}
+                    autoComplete="off"
+                    enterKeyHint="next"
+                    required
+                    aria-invalid={showTitleError ? 'true' : 'false'}
+                    aria-describedby={showTitleError ? nameErrorId : undefined}
+                    value={draftGoalTitle}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraftGoalTitle(val);
+                      setDiscardConfirmTarget(null);
+                      if (val.trim().length > 0) {
+                        clearPoliteAnnounce();
+                      }
+                    }}
+                    onBlur={() => {
+                      setTitleInteracted(true);
+                      if (draftGoalTitle.trim().length === 0) {
+                        schedulePoliteAnnounce(t('studyGoalErrorTitleRequired'), 450);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        // Always block implicit form submission before IME guard
+                        e.preventDefault();
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                          return;
                         }
-                      }}
-                      placeholder={t('studyGoalFieldTitlePlaceholder')}
-                      className={`settings-text-input study-goal-field-input !w-full ${
-                        showTitleError ? 'user-invalid-fallback' : ''
-                      }`}
-                    />
+                        if (validateStep1AndFocus()) {
+                          transitionToStep(2);
+                        }
+                      }
+                    }}
+                    placeholder={t('studyGoalFieldTitlePlaceholder')}
+                    className={`study-goal-big-input study-goal-field-input selectable-text mt-2 ${
+                      showTitleError ? 'user-invalid-fallback' : ''
+                    }`}
+                  />
+                  <div className="min-h-[20px] mt-1.5">
                     {showTitleError && (
                       <p
                         id={nameErrorId}
-                        role="alert"
-                        className="text-[11.5px] font-medium text-[var(--status-danger-text)] flex items-center gap-1"
+                        className="text-[12px] font-medium text-[var(--status-danger-text)] flex items-center gap-1"
                       >
                         <span aria-hidden="true">!</span>
                         <span>{t('studyGoalErrorTitleRequired')}</span>
@@ -862,169 +1287,181 @@ export const StudyGoalsModal: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Target Date & Live Days-Left Output */}
-                  <div className="space-y-2">
-                    <label
-                      htmlFor={dateInputId}
-                      className="block text-[12.5px] font-semibold text-[var(--text-primary)]"
-                    >
-                      {t('studyGoalFieldDateLabel')}{' '}
-                      <span aria-hidden="true" className="text-[var(--status-danger-text)]">
-                        *
-                      </span>
-                    </label>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        ref={dateInputRef}
-                        id={dateInputId}
-                        name="target_date"
-                        type="date"
-                        required
-                        aria-invalid={showDateError ? 'true' : 'false'}
-                        aria-describedby={showDateError ? dateErrorId : undefined}
-                        value={draftDate}
-                        onChange={(e) => setDraftDate(e.target.value)}
-                        onBlur={() => setDateInteracted(true)}
-                        className={`settings-text-input study-goal-field-input !w-[168px] tabular-nums ${
-                          showDateError ? 'user-invalid-fallback' : ''
-                        }`}
-                      />
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {STUDY_GOAL_QUICK_DAY_OFFSETS.map((offset) => {
-                          const presetIso = addDaysToIsoDate(logicalDate, offset);
-                          const active = draftDate === presetIso;
-                          return (
-                            <button
-                              key={offset}
-                              type="button"
-                              onClick={() => {
-                                setDraftDate(presetIso);
-                                setDateInteracted(true);
-                              }}
-                              className={`h-7 px-2.5 rounded-lg border text-[11.5px] font-medium tabular-nums cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1 ${
-                                active
-                                  ? 'bg-[var(--brand-soft)] border-[var(--brand-border)] text-[var(--brand-text)] font-semibold'
-                                  : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
-                              }`}
-                            >
-                              {t('studyGoalQuickOffsetDays', { n: offset })}
-                            </button>
-                          );
-                        })}
+                  {/* Soft Date Card with Hero Countdown Output */}
+                  <div className="study-goal-date-card mt-5">
+                    <div className="flex items-end justify-between gap-4 flex-wrap">
+                      <div>
+                        <label
+                          id={dateLabelId}
+                          htmlFor={dateInputId}
+                          className="block text-[12.5px] font-medium text-[var(--text-secondary)] mb-2"
+                        >
+                          {t('studyGoalStep1DateQuestion')}
+                        </label>
+                        <StudioDatePicker
+                          triggerRef={dateInputRef}
+                          id={dateInputId}
+                          name="target_date"
+                          min={editingGoalId ? undefined : logicalDate}
+                          todayIso={logicalDate}
+                          value={draftDate}
+                          ariaLabelledBy={dateLabelId}
+                          ariaDescribedBy={showDateError ? dateErrorId : undefined}
+                          ariaInvalid={showDateError}
+                          onChange={(nextIso) => handleDraftDateChange(nextIso, true)}
+                          onBlur={() => {
+                            setDateInteracted(true);
+                            if (parseIsoDateUtcMs(draftDate) === null) {
+                              schedulePoliteAnnounce(t('studyGoalErrorDateRequired'), 450);
+                            }
+                          }}
+                          className={`study-goal-date-input study-goal-field-input min-w-[186px] ${
+                            showDateError ? 'user-invalid-fallback' : ''
+                          }`}
+                        />
                       </div>
+
+                      <output
+                        htmlFor={dateInputId}
+                        aria-live="polite"
+                        className="study-goal-live-output text-end ms-auto"
+                      >
+                        {draftDaysLeft !== null && draftDaysLeft > 0 ? (
+                          <>
+                            <span className="block text-[12px] text-[var(--text-secondary)] mb-1">
+                              {t('studyGoalStep1CountPrefix')}
+                            </span>
+                            <span className="inline-flex items-baseline gap-1">
+                              <span className="study-goal-count-num tabular-nums">
+                                {draftDaysLeft}
+                              </span>
+                              <span className="text-[13px] font-medium text-[var(--text-secondary)]">
+                                {t('daysUnit')}
+                              </span>
+                            </span>
+                          </>
+                        ) : draftDaysLeft === 0 ? (
+                          <span className="text-[18px] font-bold tracking-tight text-[var(--brand-text)]">
+                            {t('studyGoalLiveDaysToday')}
+                          </span>
+                        ) : draftDaysLeft !== null ? (
+                          <span className="text-[14px] font-semibold text-[var(--text-muted)]">
+                            {t('studyGoalLiveDaysPassed')}
+                          </span>
+                        ) : (
+                          <span className="study-goal-count-num text-[var(--text-muted)]">–</span>
+                        )}
+                      </output>
                     </div>
+
+                    <div className="flex flex-wrap items-center gap-2 mt-4">
+                      {WIZARD_QUICK_DATE_CHIPS.map(({ offset, labelKey }) => {
+                        const presetIso = addDaysToIsoDate(logicalDate, offset);
+                        const active = draftDate === presetIso;
+                        return (
+                          <button
+                            key={offset}
+                            type="button"
+                            aria-pressed={active ? 'true' : 'false'}
+                            onClick={() => handleDraftDateChange(presetIso, true)}
+                            className="study-goal-quick-chip"
+                          >
+                            {t(labelKey)}
+                          </button>
+                        );
+                      })}
+                    </div>
+
                     {showDateError && (
                       <p
                         id={dateErrorId}
-                        role="alert"
-                        className="text-[11.5px] font-medium text-[var(--status-danger-text)] flex items-center gap-1"
+                        className="text-[12px] font-medium text-[var(--status-danger-text)] flex items-center gap-1 mt-2.5"
                       >
                         <span aria-hidden="true">!</span>
                         <span>{t('studyGoalErrorDateRequired')}</span>
                       </p>
                     )}
-
-                    {/* Instant Days-Left Feedback (<output>) */}
-                    {draftDaysLeft !== null && (
-                      <output
-                        htmlFor={dateInputId}
-                        aria-live="polite"
-                        className="study-goal-live-output text-[12px] font-medium tabular-nums text-[var(--brand-text)]"
-                      >
-                        {draftDaysLeft > 0
-                          ? t('studyGoalLiveDaysAhead', { n: draftDaysLeft })
-                          : draftDaysLeft === 0
-                          ? t('studyGoalLiveDaysToday')
-                          : t('studyGoalLiveDaysPassed')}
-                      </output>
-                    )}
-                  </div>
-
-                  {/* Pin on Dashboard Native Switch */}
-                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3.5 py-2.5 flex items-center justify-between gap-3">
-                    <label
-                      htmlFor={pinSwitchId}
-                      className="text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer select-none min-w-0 flex-1"
-                    >
-                      {t('studyGoalFieldPinLabel')}
-                    </label>
-                    <input
-                      id={pinSwitchId}
-                      name="pinned"
-                      type="checkbox"
-                      checked={draftPinned}
-                      onChange={(e) => setDraftPinned(e.target.checked)}
-                      {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
-                      {...(supportsNativeSwitch
-                        ? {}
-                        : { role: 'switch', 'aria-checked': draftPinned })}
-                      data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
-                      className="anki-switch shrink-0"
-                    />
                   </div>
                 </div>
               )}
 
-              {/* STEP 2: Link Decks with Real-Time Exact Unseen Card Counter */}
+              {/* STEP 2: Calm Deck Selection with Optional <search> Filter & Indeterminate Parents */}
               {wizardStep === 2 && (
-                <div className="space-y-3.5">
-                  <div className="flex items-baseline justify-between gap-2 flex-wrap">
-                    <h3
-                      ref={stepHeadingRef}
-                      tabIndex={-1}
-                      className="text-[13.5px] font-semibold text-[var(--text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:rounded"
-                    >
-                      {t('studyGoalFieldDecksLabel')}
-                    </h3>
-                    <span className="text-[11px] text-[var(--text-muted)]">
-                      {t('studyGoalFieldDecksHint')}
-                    </span>
-                  </div>
+                <div key="wizard-step-2" className={stepMotionClass}>
+                  {renderWizardContextPills(false)}
 
-                  {/* Live Real-Time Deck & Card Count Summary (<output>) */}
-                  <output
-                    aria-live="polite"
-                    className="study-goal-live-output rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 px-3.5 py-2.5 space-y-1"
-                  >
-                    {livePreviewGoal && livePreviewGoal.pacing.hasBoundDecks ? (
-                      <>
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className="text-[12px] font-semibold text-[var(--text-primary)] tabular-nums">
-                            {t('studyGoalLiveDeckSummary', {
-                              decks: livePreviewGoal.pacing.deckCount,
-                              unseen: livePreviewGoal.pacing.unseenNew.toLocaleString(),
-                              total: livePreviewGoal.pacing.activeTotal.toLocaleString(),
-                            })}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded-md bg-[var(--brand-soft)] text-[var(--brand-text)] text-[10px] font-semibold shrink-0">
-                            {t('studyGoalLiveCalcBadge')}
-                          </span>
-                        </div>
-                        {livePreviewGoal.daysLeft > 0 && livePreviewGoal.pacing.unseenNew > 0 && (
-                          <div className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">
-                            {t('studyGoalLiveDailyEstimate', {
-                              n: livePreviewGoal.pacing.suggestedNewPerDayTotal,
-                            })}
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      <div className="text-[12px] text-[var(--text-secondary)]">
-                        {t('studyGoalLiveDeckEmptyHint')}
-                      </div>
-                    )}
-                  </output>
+                  <h3 ref={stepHeadingRef} tabIndex={-1} className="study-goal-step-q">
+                    {t('studyGoalStep2Question')}
+                  </h3>
+                  <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed mt-1">
+                    {t('studyGoalStep2Sub')}
+                  </p>
 
-                  {/* Multi-Deck Checklist wrapped in semantic <fieldset> + <legend> */}
-                  <fieldset className="border-0 p-0 m-0">
+                  {showDeckSearch && (
+                    <search className="study-goal-deck-search mt-3.5">
+                      <label htmlFor={deckSearchId} className="sr-only">
+                        {t('studyGoalDeckSearchPlaceholder')}
+                      </label>
+                      <svg
+                        className="study-goal-deck-search-icon"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <circle cx="11" cy="11" r="7" />
+                        <path d="m20 20-3.5-3.5" />
+                      </svg>
+                      <input
+                        id={deckSearchId}
+                        type="search"
+                        value={deckQuery}
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        onChange={(e) => setDeckQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                          } else if (e.key === 'Escape' && deckQuery.trim().length > 0) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDeckQuery('');
+                          }
+                        }}
+                        placeholder={t('studyGoalDeckSearchPlaceholder')}
+                        className="study-goal-deck-search-input selectable-text"
+                      />
+                      {deckQuery.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setDeckQuery('')}
+                          aria-label={t('studyGoalClearDecksBtn')}
+                          className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)]"
+                        >
+                          <CloseIcon className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </search>
+                  )}
+
+                  <fieldset className="border-0 p-0 m-0 mt-3.5">
                     <legend className="sr-only">{t('studyGoalFieldDecksLabel')}</legend>
                     {decks.length === 0 ? (
-                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 px-3.5 py-4 text-[12px] text-[var(--text-muted)]">
+                      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 px-4 py-5 text-[12.5px] text-[var(--text-muted)]">
                         {t('studyGoalDecksEmpty')}
                       </div>
+                    ) : visibleDecks.length === 0 ? (
+                      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-4 py-5 text-[12.5px] text-[var(--text-muted)] text-center">
+                        {t('studyGoalDeckSearchEmpty')}
+                      </div>
                     ) : (
-                      <div className="max-h-[240px] overflow-y-auto modal-contain-scroll rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/30 divide-y divide-[var(--border-subtle)]/70">
-                        {decks.map((deck) => {
+                      <div className="max-h-[264px] overflow-y-auto modal-contain-scroll -mx-2 px-2 space-y-1">
+                        {visibleDecks.map((deck) => {
                           const directChecked = draftDeckIds.includes(deck.id);
                           const myFull = deck.fullName || deck.name;
                           const coveredByAncestor =
@@ -1034,55 +1471,51 @@ export const StudyGoalsModal: React.FC = () => {
                               return Boolean(ancFull) && myFull.startsWith(`${ancFull}::`);
                             });
                           const checked = directChecked || coveredByAncestor;
+                          const isIndeterminate =
+                            !checked &&
+                            draftDeckIds.some((selectedId) => {
+                              const selFull = deckFullNameById.get(selectedId) || '';
+                              return Boolean(selFull) && selFull.startsWith(`${myFull}::`);
+                            });
                           const { activeCards, unseenNew } = resolveDeckUnseenCount(deck);
-                          const curRate = Math.max(0, Math.round(deck.options?.newPerDay ?? 20));
+                          const displayName = normalizedDeckQuery ? myFull : deck.name;
+                          const indentPx = normalizedDeckQuery
+                            ? 12
+                            : 12 + Math.min(4, deck.depth) * 16;
                           return (
                             <label
                               key={deck.id}
-                              style={{ paddingInlineStart: `${12 + Math.min(4, deck.depth) * 16}px` }}
-                              className={`pe-3 py-2.5 flex items-center justify-between gap-2.5 text-[12.5px] transition-colors ${
-                                coveredByAncestor
-                                  ? 'opacity-65 cursor-default'
-                                  : 'hover:bg-[var(--bg-subtle)] cursor-pointer'
-                              }`}
+                              data-selected={checked ? 'true' : 'false'}
+                              data-covered={coveredByAncestor ? 'true' : 'false'}
+                              style={{ paddingInlineStart: `${indentPx}px` }}
+                              className="study-goal-deck-row"
                             >
-                              <span className="flex items-center gap-2.5 min-w-0">
-                                <input
-                                  type="checkbox"
-                                  name="linked_decks"
-                                  value={deck.id}
-                                  checked={checked}
-                                  disabled={coveredByAncestor}
-                                  onChange={() => handleToggleDeckInForm(deck.id)}
-                                  className="w-4 h-4 rounded accent-[var(--brand)] shrink-0 cursor-pointer disabled:cursor-default"
-                                />
-                                <span className="truncate font-medium text-[var(--text-primary)]">
-                                  {deck.name}
+                              <input
+                                ref={(el) => {
+                                  if (el) {
+                                    el.indeterminate = isIndeterminate;
+                                  }
+                                }}
+                                type="checkbox"
+                                name="linked_decks"
+                                value={deck.id}
+                                checked={checked}
+                                disabled={coveredByAncestor}
+                                onChange={() => handleToggleDeckInForm(deck.id)}
+                                className="study-goal-deck-checkbox"
+                              />
+                              <span className="flex-1 min-w-0">
+                                <span className="block text-[13.5px] font-medium text-[var(--text-primary)] truncate">
+                                  {displayName}
                                 </span>
-                              </span>
-                              <span className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
-                                {coveredByAncestor ? (
-                                  <span>{t('studyGoalCoveredByParent')}</span>
-                                ) : (
-                                  <>
-                                    <span
-                                      className={
-                                        unseenNew > 0
-                                          ? 'font-semibold text-[var(--text-secondary)]'
-                                          : ''
-                                      }
-                                    >
-                                      {t('studyGoalDeckRowUnseen', {
-                                        unseen: unseenNew.toLocaleString(),
+                                <span className="block text-[12px] text-[var(--text-secondary)] tabular-nums mt-0.5">
+                                  {coveredByAncestor
+                                    ? t('studyGoalCoveredByParent')
+                                    : t('studyGoalDeckRowMeta', {
                                         total: activeCards.toLocaleString(),
+                                        unseen: unseenNew.toLocaleString(),
                                       })}
-                                    </span>
-                                    <span aria-hidden="true" className="opacity-45">
-                                      ·
-                                    </span>
-                                    <span>{t('studyGoalDeckCurrentRate', { n: curRate })}</span>
-                                  </>
-                                )}
+                                </span>
                               </span>
                             </label>
                           );
@@ -1090,181 +1523,257 @@ export const StudyGoalsModal: React.FC = () => {
                       </div>
                     )}
                   </fieldset>
+
+                  {/* Quiet 1-line live selection summary + Clear action */}
+                  <div className="mt-2.5 px-1 flex items-center justify-between gap-2">
+                    <output className="study-goal-live-output text-[12px] text-[var(--text-muted)] tabular-nums">
+                      {livePreviewGoal && livePreviewGoal.pacing.hasBoundDecks
+                        ? t('studyGoalCtxDecksSummary', {
+                            decks: livePreviewGoal.pacing.deckCount,
+                            unseen: livePreviewGoal.pacing.unseenNew.toLocaleString(),
+                          })
+                        : t('studyGoalFieldDecksHint')}
+                    </output>
+                    {draftDeckIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearDecksInForm}
+                        className="text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:rounded"
+                      >
+                        {t('studyGoalClearDecksBtn')}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
-              {/* STEP 3: Review Buffer & Live Real-Time Pacing Forecast */}
+              {/* STEP 3: Conclusion First + Visual Timeline + Single Buffer Slider + Pin Switch */}
               {wizardStep === 3 && (
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3
-                      ref={stepHeadingRef}
-                      tabIndex={-1}
-                      className="text-[13.5px] font-semibold text-[var(--text-primary)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:rounded"
-                    >
-                      {t('studyGoalPacingSummaryTitle')}
-                    </h3>
-                    <span className="px-2 py-0.5 rounded-md bg-[var(--brand-soft)] text-[var(--brand-text)] text-[10.5px] font-semibold">
-                      {t('studyGoalLiveCalcBadge')}
-                    </span>
-                  </div>
+                <div key="wizard-step-3" className={stepMotionClass}>
+                  {renderWizardContextPills(true)}
 
-                  {/* Pre-Exam Review Buffer Fieldset */}
-                  {livePreviewGoal && livePreviewGoal.pacing.hasBoundDecks && (
-                    <fieldset className="border-0 p-0 m-0 space-y-2">
-                      <legend className="text-[12.5px] font-semibold text-[var(--text-primary)] p-0">
-                        {t('studyGoalFieldBufferLabel')}
-                      </legend>
-                      <p id={bufferHintId} className="text-[11px] text-[var(--text-muted)]">
-                        {t('studyGoalFieldBufferHint')}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="settings-segmented-bar inline-flex items-center">
-                          {STUDY_GOAL_BUFFER_PRESETS.map((preset) => {
-                            const active = draftBufferDays === preset;
-                            return (
-                              <button
-                                key={preset}
-                                type="button"
-                                data-selected={active ? 'true' : 'false'}
-                                onClick={() => setDraftBufferDays(preset)}
-                                className="settings-segmented-option !px-2.5 !py-1 !text-[11.5px] tabular-nums"
-                              >
-                                {preset} {t('daysUnit')}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <label
-                          htmlFor={bufferInputId}
-                          className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]"
-                        >
-                          <span>{t('studyGoalBufferCustomLabel')}</span>
-                          <input
-                            id={bufferInputId}
-                            name="buffer_days"
-                            type="number"
-                            inputMode="numeric"
-                            enterKeyHint="done"
-                            min={0}
-                            max={60}
-                            aria-describedby={bufferHintId}
-                            value={draftBufferDays}
-                            onChange={(e) => {
-                              const raw = parseInt(e.target.value, 10);
-                              setDraftBufferDays(
-                                Number.isFinite(raw) ? Math.max(0, Math.min(60, raw)) : 0
-                              );
-                            }}
-                            className="settings-text-input !w-[68px] !h-7 !px-2 text-center tabular-nums"
-                          />
-                        </label>
-                      </div>
-                    </fieldset>
-                  )}
+                  {livePreviewGoal && livePreviewGoal.pacing.hasBoundDecks ? (
+                    <div className="space-y-5">
+                      {/* Keep heading outside <output> to avoid focus + live-region collision */}
+                      <h3 ref={stepHeadingRef} tabIndex={-1} className="study-goal-step-q">
+                        {livePreviewGoal.pacing.status === 'completed'
+                          ? t('studyGoalStep3HeadingCompleted')
+                          : livePreviewGoal.pacing.status === 'passed' ||
+                            livePreviewGoal.daysLeft <= 0
+                          ? t('studyGoalStep3HeadingPassed')
+                          : hasGoalPacingWarning(livePreviewGoal)
+                          ? t('studyGoalStep3HeadingBehind')
+                          : t('studyGoalStep3HeadingOnTrack')}
+                      </h3>
 
-                  {/* Live Real-Time Pacing Forecast (<output>) */}
-                  {livePreviewGoal && (
-                    <output
-                      htmlFor={`${dateInputId} ${bufferInputId}`}
-                      aria-live="polite"
-                      className="study-goal-live-output rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 p-4 space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="min-w-0">
-                          <div className="text-[14px] font-bold text-[var(--text-primary)] truncate">
-                            {draftGoalTitle.trim()}
-                          </div>
-                          <div className="text-[11.5px] text-[var(--text-secondary)] tabular-nums mt-0.5">
-                            {t('studyGoalHoverTargetDate')}:{' '}
-                            {formatGoalDateShort(draftDate, resolvedLang, logicalDate)}{' '}
-                            <span className="text-[var(--text-muted)]">({draftDate})</span>
-                          </div>
-                        </div>
-                        <span className="px-2.5 py-0.5 rounded-full border border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand-text)] text-[11px] font-semibold tabular-nums shrink-0">
-                          {formatCountdownBadgeText(livePreviewGoal)}
-                        </span>
-                      </div>
-
-                      {livePreviewGoal.pacing.hasBoundDecks ? (
-                        <>
-                          <div className="space-y-1.5 pt-2 border-t border-[var(--border-subtle)]/80">
-                            <div className="flex items-center justify-between gap-2 text-[11.5px] flex-wrap tabular-nums">
-                              <span className="text-[var(--text-secondary)]">
-                                {t('studyGoalPacingStudiedProgress', {
-                                  done: livePreviewGoal.pacing.studiedCount.toLocaleString(),
-                                  total: livePreviewGoal.pacing.activeTotal.toLocaleString(),
-                                  pct: livePreviewGoal.pacing.studiedPct,
-                                })}
-                              </span>
-                              <strong className="text-[var(--text-primary)]">
-                                {t('studyGoalPacingUnseenCount', {
-                                  n: livePreviewGoal.pacing.unseenNew.toLocaleString(),
-                                })}
-                              </strong>
-                            </div>
-                            <div className="w-full h-2 rounded-full bg-[var(--dashboard-track)] overflow-hidden">
-                              <div
-                                className="h-full rounded-full transition-[width] duration-200"
-                                style={{
-                                  width: `${Math.max(
-                                    livePreviewGoal.pacing.studiedPct,
-                                    livePreviewGoal.pacing.studiedCount > 0 ? 3 : 0
-                                  )}%`,
-                                  backgroundColor:
-                                    livePreviewGoal.pacing.status === 'completed'
-                                      ? 'var(--status-success)'
-                                      : 'var(--brand)',
-                                }}
-                              />
-                            </div>
-                          </div>
-
-                          {livePreviewGoal.daysLeft > 0 && (
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="px-2 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[11px] text-[var(--text-secondary)] tabular-nums">
-                                {t('studyGoalPacingWindowBadge', {
-                                  n: livePreviewGoal.pacing.newCardWindowDays,
-                                })}
-                              </span>
-                              {livePreviewGoal.pacing.inSprintBuffer ? (
-                                <span className="px-2 py-0.5 rounded-md border border-[var(--status-warning)]/30 bg-[var(--status-warning-soft)] text-[11px] font-medium text-[var(--status-warning-text)]">
-                                  {t('studyGoalPacingSprintBadge')}
+                      <output
+                        htmlFor={
+                          effectiveSliderMax > 0 ? `${dateInputId} ${bufferInputId}` : dateInputId
+                        }
+                        className="study-goal-live-output space-y-5"
+                      >
+                        {/* Hero Conclusion */}
+                        <div>
+                          {livePreviewGoal.daysLeft > 0 && livePreviewGoal.pacing.unseenNew > 0 ? (
+                            <>
+                              <div className="flex items-end gap-3.5">
+                                <span className="study-goal-pace-num tabular-nums">
+                                  {livePreviewGoal.pacing.suggestedNewPerDayTotal}
                                 </span>
-                              ) : (
-                                livePreviewGoal.pacing.effectiveBufferDays > 0 && (
-                                  <span className="px-2 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[11px] text-[var(--text-secondary)] tabular-nums">
-                                    {t('studyGoalPacingBufferBadge', {
-                                      n: livePreviewGoal.pacing.effectiveBufferDays,
+                                <div className="pb-1 min-w-0">
+                                  <div className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                                    {t('studyGoalStep3UnitPerDay')}
+                                  </div>
+                                  <div className="flex items-center gap-2 flex-wrap mt-1 text-[12px] text-[var(--text-secondary)] tabular-nums">
+                                    <span>
+                                      {t('studyGoalDeckCurrentRate', {
+                                        n: livePreviewGoal.pacing.currentNewPerDayTotal,
+                                      })}
+                                    </span>
+                                    {livePreviewGoal.pacing.currentNewPerDayTotal === 0 ? (
+                                      <span className="study-goal-pace-badge is-warn">
+                                        {t('studyGoalStep3BadgeZeroCap')}
+                                      </span>
+                                    ) : hasGoalPacingWarning(livePreviewGoal) ? (
+                                      <span className="study-goal-pace-badge is-warn">
+                                        {t('studyGoalStep3BadgeNeedMore', {
+                                          n: Math.max(
+                                            1,
+                                            livePreviewGoal.pacing.suggestedNewPerDayTotal -
+                                              livePreviewGoal.pacing.currentNewPerDayTotal
+                                          ),
+                                        })}
+                                      </span>
+                                    ) : (
+                                      <span className="study-goal-pace-badge is-good">
+                                        {t('studyGoalStep3BadgeOnTrack')}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {hasGoalPacingWarning(livePreviewGoal) &&
+                                livePreviewGoal.pacing.projectedShortfall > 0 && (
+                                  <p className="text-[12.5px] text-[var(--status-warning-text)] mt-2.5 leading-relaxed tabular-nums">
+                                    {t('studyGoalStep3BehindTip', {
+                                      cur: livePreviewGoal.pacing.currentNewPerDayTotal,
+                                      shortfall:
+                                        livePreviewGoal.pacing.projectedShortfall.toLocaleString(),
                                     })}
-                                  </span>
-                                )
-                              )}
+                                  </p>
+                                )}
+
                               {livePreviewGoal.pacing.vacationOverlapDays > 0 && (
-                                <span className="px-2 py-0.5 rounded-md border border-[var(--status-info)]/30 bg-[var(--status-info-soft)] text-[11px] font-medium text-[var(--status-info-text)] tabular-nums">
+                                <p className="text-[12px] text-[var(--status-info-text)] mt-1.5 tabular-nums">
                                   {t('studyGoalPacingVacationDeductedBadge', {
                                     n: livePreviewGoal.pacing.vacationOverlapDays,
                                   })}
-                                </span>
+                                </p>
                               )}
-                            </div>
+                            </>
+                          ) : livePreviewGoal.pacing.unseenNew === 0 ? (
+                            <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed tabular-nums">
+                              {t('studyGoalPacingStudiedProgress', {
+                                done: livePreviewGoal.pacing.studiedCount.toLocaleString(),
+                                total: livePreviewGoal.pacing.activeTotal.toLocaleString(),
+                                pct: livePreviewGoal.pacing.studiedPct,
+                              })}{' '}
+                              · {t('studyGoalPacingCompletedBanner')}
+                            </p>
+                          ) : (
+                            <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+                              {livePreviewGoal.daysLeft === 0
+                                ? t('studyGoalLiveDaysToday')
+                                : t('studyGoalPacingPassedBanner')}
+                            </p>
                           )}
+                        </div>
 
-                          {renderVerdictBanner(livePreviewGoal)}
+                        {/* Visual Study vs Review Timeline */}
+                        {step3TimelineSegments.length > 0 && (
+                          <div>
+                            <div
+                              className="study-goal-timeline"
+                              data-dense={step3TimelineSegments.length > 35 ? 'true' : 'false'}
+                              aria-hidden="true"
+                            >
+                              {step3TimelineSegments.map((kind, idx) => (
+                                <span
+                                  key={idx}
+                                  className={`study-goal-timeline-bar is-${kind}`}
+                                />
+                              ))}
+                            </div>
+                            <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)] tabular-nums mt-1.5">
+                              <span>{t('studyGoalTodayShort')}</span>
+                              <span>
+                                {formatGoalDateShort(draftDate, resolvedLang, logicalDate)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-4 flex-wrap text-[12px] text-[var(--text-secondary)] tabular-nums mt-2">
+                              <span className="inline-flex items-center gap-1.5">
+                                <i
+                                  aria-hidden="true"
+                                  className="inline-block w-2.5 h-2.5 rounded-[3px] bg-[var(--brand)]"
+                                />
+                                <span>
+                                  {t('studyGoalStep3TimelineLearn', {
+                                    n: livePreviewGoal.pacing.newCardWindowDays,
+                                  })}
+                                </span>
+                              </span>
+                              <span className="inline-flex items-center gap-1.5">
+                                <i
+                                  aria-hidden="true"
+                                  className="study-goal-timeline-legend-review inline-block w-2.5 h-2.5 rounded-[3px]"
+                                />
+                                <span>
+                                  {livePreviewGoal.pacing.inSprintBuffer
+                                    ? t('studyGoalPacingSprintBadge')
+                                    : t('studyGoalStep3TimelineReview', {
+                                        n: livePreviewGoal.pacing.effectiveBufferDays,
+                                      })}
+                                </span>
+                              </span>
+                            </div>
+                          </div>
+                        )}
+                      </output>
 
-                          {/* Live Per-Deck Breakdown Preview */}
-                          <div className="space-y-1.5">
+                      {/* Single Native Buffer Range Slider (combined aria-valuetext prevents live-region spam) */}
+                      {effectiveSliderMax > 0 && livePreviewGoal.pacing.unseenNew > 0 && (
+                        <div className="pt-4 border-t border-[var(--border-subtle)]">
+                          <div className="flex items-center justify-between gap-2">
+                            <label
+                              htmlFor={bufferInputId}
+                              className="text-[13px] font-medium text-[var(--text-primary)]"
+                            >
+                              {t('studyGoalStep3BufferSliderLabel')}
+                            </label>
+                            <output
+                              htmlFor={bufferInputId}
+                              className="text-[13px] font-semibold tabular-nums text-[var(--brand-text)]"
+                            >
+                              {effectiveBufferForPreview} {t('daysUnit')}
+                            </output>
+                          </div>
+                          <input
+                            id={bufferInputId}
+                            name="buffer_days"
+                            type="range"
+                            min={0}
+                            max={effectiveSliderMax}
+                            step={1}
+                            value={effectiveBufferForPreview}
+                            aria-valuetext={t('studyGoalSliderValueText', {
+                              days: effectiveBufferForPreview,
+                              daily: livePreviewGoal.pacing.suggestedNewPerDayTotal,
+                            })}
+                            onChange={(e) => {
+                              const nextVal = parseInt(e.target.value, 10);
+                              setBufferTouched(true);
+                              setDiscardConfirmTarget(null);
+                              setDraftBufferDays(
+                                Number.isFinite(nextVal)
+                                  ? Math.max(0, Math.min(effectiveSliderMax, nextVal))
+                                  : 0
+                              );
+                            }}
+                            style={
+                              {
+                                '--attr-min': 0,
+                                '--attr-max': effectiveSliderMax,
+                                '--control-value': effectiveBufferForPreview,
+                              } as React.CSSProperties
+                            }
+                            className="study-goal-range-slider mt-1.5"
+                          />
+                        </div>
+                      )}
+
+                      {/* Collapsible Per-Deck Breakdown (hidden by default to keep Step 3 calm) */}
+                      {livePreviewGoal.pacing.decks.length > 0 && (
+                        <details className="study-goal-breakdown-details">
+                          <summary className="study-goal-breakdown-summary">
+                            <span>
+                              {t('studyGoalStep3BreakdownToggle', {
+                                n: livePreviewGoal.pacing.decks.length,
+                              })}
+                            </span>
+                          </summary>
+                          <div className="study-goal-breakdown-list">
                             {livePreviewGoal.pacing.decks.map((d) => (
                               <div
                                 key={d.deckId}
                                 className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2 flex items-center justify-between gap-2 text-[11.5px]"
                               >
                                 <div className="min-w-0 flex items-center gap-1.5">
-                                  <span className="font-semibold text-[var(--text-primary)] truncate">
+                                  <span className="font-medium text-[var(--text-primary)] truncate">
                                     {d.fullName}
                                   </span>
                                   {d.isPresetShared && (
-                                    <span className="px-1.5 py-0.25 rounded bg-[var(--bg-subtle)] text-[10px] text-[var(--text-muted)] shrink-0">
+                                    <span className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[10px] text-[var(--text-muted)] shrink-0">
                                       {t('studyGoalSharedPresetTag')}
                                     </span>
                                   )}
@@ -1278,7 +1787,9 @@ export const StudyGoalsModal: React.FC = () => {
                                   <span aria-hidden="true" className="opacity-45">
                                     ·
                                   </span>
-                                  <span>{t('studyGoalDeckCurrentRate', { n: d.currentNewPerDay })}</span>
+                                  <span>
+                                    {t('studyGoalDeckCurrentRate', { n: d.currentNewPerDay })}
+                                  </span>
                                   {livePreviewGoal.daysLeft > 0 && d.unseenNew > 0 && (
                                     <>
                                       <span aria-hidden="true" className="opacity-45">
@@ -1301,90 +1812,156 @@ export const StudyGoalsModal: React.FC = () => {
                               </div>
                             ))}
                           </div>
-                        </>
-                      ) : (
-                        <div className="pt-2 border-t border-[var(--border-subtle)]/80 flex items-center justify-between gap-3 flex-wrap">
-                          <span className="text-[12px] text-[var(--text-secondary)]">
-                            {t('studyGoalPacingUnboundPrompt')}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setWizardStep(2)}
-                            className="btn-secondary !h-7 !px-2.5 !rounded-lg !text-[11px] shrink-0"
-                          >
-                            {t('studyGoalPacingBindDecksBtn')}
-                          </button>
-                        </div>
+                        </details>
                       )}
-                    </output>
+                    </div>
+                  ) : (
+                    <div>
+                      <h3 ref={stepHeadingRef} tabIndex={-1} className="study-goal-step-q">
+                        {t('studyGoalStep3ReadyTitle')}
+                      </h3>
+                      <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed mt-1.5">
+                        {t('studyGoalStep3UnboundSub')}
+                      </p>
+                    </div>
                   )}
+
+                  {/* Dashboard Pin Toggle */}
+                  <label
+                    htmlFor={pinSwitchId}
+                    data-locked={pinRequired ? 'true' : undefined}
+                    className="study-goal-pin-card mt-5"
+                  >
+                    <span className="min-w-0 flex-1 text-[13px] font-medium text-[var(--text-primary)]">
+                      {t('studyGoalStep3PinTitle')}
+                    </span>
+                    <input
+                      id={pinSwitchId}
+                      name="pinned"
+                      type="checkbox"
+                      checked={effectiveDraftPinned}
+                      disabled={pinRequired}
+                      onChange={(e) => {
+                        if (pinRequired) return;
+                        setDraftPinned(e.target.checked);
+                        setDiscardConfirmTarget(null);
+                      }}
+                      {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                      {...(supportsNativeSwitch
+                        ? {}
+                        : { role: 'switch', 'aria-checked': effectiveDraftPinned })}
+                      data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                      className="anki-switch shrink-0"
+                    />
+                  </label>
                 </div>
               )}
+            </div>
 
-              {/* Step-Aware Form Footer */}
-              <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
-                <div>
+            {/* Pinned Step-Aware Footer with Reserved Non-Shifting Discard Guard */}
+            <footer className="px-6 pt-1.5 pb-5 shrink-0">
+              <p
+                id={discardMsgId}
+                aria-hidden={discardConfirmTarget === null ? 'true' : undefined}
+                className={`text-[12px] font-medium text-[var(--status-warning-text)] mb-2 min-h-[18px] transition-opacity ${
+                  discardConfirmTarget !== null ? 'visible opacity-100' : 'invisible opacity-0'
+                }`}
+              >
+                {t('studyGoalUnsavedPrompt')}
+              </p>
+
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
                   {wizardStep > 1 ? (
                     <button
                       type="button"
                       disabled={saving}
-                      onClick={() => setWizardStep((prev) => (prev === 3 ? 2 : 1))}
-                      className="btn-secondary !h-8 !px-3.5 !rounded-lg !text-[12px]"
+                      onClick={() => transitionToStep(wizardStep === 3 ? 2 : 1)}
+                      className="btn-ghost !h-9 !px-3 -ms-2 !text-[12.5px] inline-flex items-center gap-1"
                     >
-                      {t('studyGoalPrevStepBtn')}
+                      <svg
+                        className="w-3.5 h-3.5 rtl:scale-x-[-1]"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="m15 18-6-6 6-6" />
+                      </svg>
+                      <span>{t('studyGoalPrevStepBtn')}</span>
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => {
-                        if (goals.length > 0) {
-                          setViewMode('overview');
-                        } else {
-                          handleRequestClose();
-                        }
-                      }}
-                      className="btn-secondary !h-8 !px-3.5 !rounded-lg !text-[12px]"
-                    >
-                      {t('studyGoalCancelBtn')}
-                    </button>
-                  )}
+                  ) : showShortcutHints ? (
+                    <span className="text-[11.5px] text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                      <kbd className="study-goal-kbd">Enter</kbd>
+                      <span>{t('studyGoalHintContinue')}</span>
+                    </span>
+                  ) : null}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {wizardStep === 2 && draftDeckIds.length === 0 && (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void commitGoalDraft([])}
-                      className="btn-secondary !h-8 !px-3.5 !rounded-lg !text-[12px]"
-                    >
-                      {t('studyGoalSkipDecksSaveBtn')}
-                    </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {discardConfirmTarget !== null && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={handleConfirmDiscard}
+                        className="btn-danger-tinted !h-9 !px-3 !rounded-xl !text-[12px]"
+                      >
+                        {t('studyGoalDiscardChangesBtn')}
+                      </button>
+                      <button
+                        ref={keepEditingBtnRef}
+                        type="button"
+                        disabled={saving}
+                        aria-describedby={discardMsgId}
+                        onClick={() => setDiscardConfirmTarget(null)}
+                        className="btn-secondary !h-9 !px-3 !rounded-xl !text-[12px]"
+                      >
+                        {t('studyGoalKeepEditingBtn')}
+                      </button>
+                    </>
                   )}
 
-                  {wizardStep < 3 ? (
-                    <button
-                      type="submit"
-                      disabled={saving}
-                      className="btn-primary !h-8 !px-4 !rounded-lg !text-[12px]"
-                    >
-                      {t('studyGoalNextStepBtn')}
-                    </button>
-                  ) : (
-                    <button
-                      type="submit"
-                      disabled={saving}
-                      className="btn-primary !h-8 !px-4 !rounded-lg !text-[12px]"
-                    >
-                      {t('studyGoalSaveBtn')}
-                    </button>
-                  )}
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="btn-primary !h-9 !px-4 !rounded-xl !text-[12.5px] inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    <span>
+                      {wizardStep === 1
+                        ? t('studyGoalNextToDecks')
+                        : wizardStep === 2
+                        ? draftDeckIds.length === 0
+                          ? t('studyGoalSkipToCountdown')
+                          : t('studyGoalNextToPace')
+                        : editingGoalId
+                        ? t('studyGoalSaveBtn')
+                        : t('studyGoalStartCountdownBtn')}
+                    </span>
+                    {wizardStep < 3 && (
+                      <svg
+                        className="w-3.5 h-3.5 rtl:scale-x-[-1]"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M5 12h14M13 6l6 6-6 6" />
+                      </svg>
+                    )}
+                  </button>
                 </div>
               </div>
-            </form>
-          ) : (
-            <>
+            </footer>
+          </form>
+        ) : (
+          <div className="flex-1 overflow-y-auto modal-contain-scroll p-5 space-y-4">
               {/* Multi-Goal Switcher Pills */}
               {overviewGoals.length >= 2 && (
                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -1458,7 +2035,8 @@ export const StudyGoalsModal: React.FC = () => {
 
                     <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                       {!selectedGoal.isPassed &&
-                        (selectedGoal.pinned ? (
+                        (selectedGoal.pinned ||
+                        isStudyGoalPinRequired(goals, selectedGoal.id, selectedGoal.daysLeft) ? (
                           <span className="h-7 px-2.5 rounded-lg bg-[var(--brand-soft)] border border-[var(--brand-border)] text-[var(--brand-text)] text-[11px] font-semibold inline-flex items-center gap-1">
                             <CheckIcon className="w-3 h-3 shrink-0" />
                             <span>{t('studyGoalPinnedBadge')}</span>
@@ -1833,9 +2411,8 @@ export const StudyGoalsModal: React.FC = () => {
                   </div>
                 </details>
               )}
-            </>
+            </div>
           )}
-        </div>
       </div>
     </dialog>
   );
