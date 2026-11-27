@@ -19,7 +19,7 @@
 
 除遵守上述手册外，以下 7 条红线在任何改动中均不得违背：
 
-1. **色彩与主题**：优先使用 `frontend/src/index.css` 与 `frontend/src/utils/themeTokens.ts` 的语义 CSS 变量；小字状态色使用 `--status-*-text`（WCAG AA ≥ 4.5:1）；官方默认强调色 `indigo` 保持纯中性画布、严禁添加插画；牌组配色由 `deckPalette.ts` 单色源派生。
+1. **色彩与主题**：优先使用 `frontend/src/index.css` 与 `frontend/src/utils/themeTokens.ts` 的语义 CSS 变量；小字状态色使用 `--status-*-text`（WCAG AA ≥ 4.5:1）；官方默认强调色 `indigo` 保持纯中性画布，全主题默认开启伴读小猫插画（可在设置中随时关闭）；牌组配色由 `deckPalette.ts` 单色源派生。
 2. **禁止原生 `title=`**：所有悬浮提示必须使用 `<Tooltip>`（`compact` / `chart`）或 `<HoverCard>`，禁止在 JSX 中编写原生 `title=` 属性（仅 `<iframe>` 例外）。
 3. **事件目标安全**：`frontend/src/utils/domTarget.ts` 之外严禁直接调用 `.closest(`，统一使用 `getClosestFromTarget` / `isTypingTarget`。
 4. **弹窗与层级**：独立子弹窗优先使用原生 `<dialog>`（`showModal()`，不重复写 `role="dialog"` / `aria-modal`）；弹窗均需 `.modal-contain-scroll`；嵌套弹窗需避免按一次 `Esc` 同时关闭父弹窗；严格遵守 `docs/DESIGN_SYSTEM.md` 的 Z-Index 层级（`--z-tooltip: 9500`，`z-[9999]` 仅限全局 Toast）。

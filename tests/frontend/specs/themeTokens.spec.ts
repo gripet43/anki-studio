@@ -207,13 +207,11 @@ test('buildThemeCssVars is pure and deterministic', () => {
 
 section('theme tokens · unified illustration atmosphere & defaults');
 
-test('all 8 accents share the unified illustration pack while indigo defaults switch off and others default on', () => {
-  equal(defaultShowIllustrationsForAccent('indigo'), false, 'default indigo starts with illustrations off');
+test('all 8 accents share the unified illustration pack and default illustrations on (including indigo)', () => {
+  equal(defaultShowIllustrationsForAccent('indigo'), true, 'default indigo starts with illustrations on');
   for (const id of ACCENT_IDS) {
     equal(getAccentAtmosphere(id).pack, 'unified', `${id}: must bind unified illustration pack`);
-    if (id !== 'indigo') {
-      equal(defaultShowIllustrationsForAccent(id), true, `${id}: must default illustrations on`);
-    }
+    equal(defaultShowIllustrationsForAccent(id), true, `${id}: must default illustrations on`);
     const meta = ACCENT_ATMOSPHERE[id];
     ok(meta.nameZh.length > 0 && meta.nameEn.length > 0, `${id}: localized atmosphere name required`);
     ok(meta.descZh.length > 0 && meta.descEn.length > 0, `${id}: localized atmosphere desc required`);

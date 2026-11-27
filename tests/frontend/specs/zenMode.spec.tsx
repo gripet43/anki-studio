@@ -704,6 +704,16 @@ section('zenMode SSR rendering invariants', () => {
       // Completion screen: zero numeric stats + circadian soft exit prompt + carved seal + exit Zen button
       setAppState({ isSessionComplete: true, reviewQueue: [] });
       const completeHtml = renderToStaticMarkup(React.createElement(ZenReviewView));
+      const zenCompleteRootMatch = completeHtml.match(/^<div[^>]*class="([^"]+)"/);
+      ok(Boolean(zenCompleteRootMatch), 'expected Zen complete root container');
+      ok(
+        !zenCompleteRootMatch![1].includes('ui-view-enter'),
+        'Zen complete fullscreen backdrop must stay opaque without ui-view-enter (prevents raw root background flash)'
+      );
+      ok(
+        completeHtml.includes('zen-complete-stage ui-view-enter'),
+        'Zen complete inner stage should animate cleanly atop the unbroken Washi backdrop'
+      );
       const expectedPeriod = resolveZenTimePeriod(new Date().getHours());
       const expectedCompleteSub = translate('zh-CN', resolveZenCompleteSubKey(expectedPeriod));
       ok(completeHtml.includes(translate('zh-CN', 'zenAllDoneTitle')));

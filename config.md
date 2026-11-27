@@ -26,6 +26,8 @@
   `Anki Studio` 菜单，以及原生工具栏上的彩色胶囊按钮。
 - `show_shortcut_hints`：`true` / `false`
   是否在界面上显示快捷键提示。默认关闭。
+- `show_illustrations`：`true` / `false`（默认 `true`）
+  是否在首页问候、复习边角、完成页、空状态与支持弹窗中展示伴读小猫插画（全套 8 种配色默认开启，可在「设置 → 外观」中随时关闭）。
 - `continuous_card_creation`：`true` / `false`（默认 `false`）
   新建卡片时是否默认开启「连续制卡」：添加成功后保留制卡窗口并清空正文，
   保留当前牌组、卡型与标签，方便连续录入。
@@ -52,7 +54,7 @@
 - `zen_ambience`：`"silent"` | `"rain"` | `"wind"` | `"warmth"`（默认 `"silent"`）
   禅模式可选离线环境声景（静默 / 檐雨 / 松风 / 暖寂），退出禅模式时淡出、再次进入时自动恢复。
 - `support_prompt`：`{"status": "idle", "prompt_count": 0, "last_prompted_at": 0, "last_version": ""}`
-  AnkiWeb 支持引导弹窗的全局状态（跨所有 Anki 用户档案共享，含 `status` / `prompt_count` / `last_prompted_at` / `last_version`）；记录用户确认已赞、不再提醒、冷却重提（最多 3 次）或问题反馈迁移版本触发条件。
+  AnkiWeb 支持引导弹窗的全局状态（跨所有 Anki 用户档案共享，含 `status` / `prompt_count` / `last_prompted_at` / `last_version` 及可选活跃计数 `active_days` / `last_active_date` / `core_action_count`）；记录用户确认已赞、不再提醒、冷却重提（最多 3 次）或问题反馈迁移版本触发条件。
 
 ## 匿名使用统计（可选）
 

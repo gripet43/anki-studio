@@ -10,6 +10,7 @@
   "sidebar_collapsed": false,
   "compat_mode": false,
   "show_shortcut_hints": false,
+  "show_illustrations": true,
   "continuous_card_creation": false,
   "auto_play_front_audio": false,
   "auto_play_back_audio": true,

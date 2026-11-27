@@ -49,6 +49,8 @@ PRIVATE_CONFIG_KEYS = {
     "custom_nickname",
     "custom_avatar",
     "safety_ticket",
+    "collapsed_deck_ids",
+    "deck_order_ids",
     "last_sync_checked_map",
     "sandbox_notetype_ids",
     "study_goals",
@@ -179,6 +181,13 @@ def create_ankiaddon_package() -> Path:
                     raw = json.loads(source.read_text(encoding="utf-8"))
                     for key in PRIVATE_CONFIG_KEYS:
                         raw.pop(key, None)
+                    if "support_prompt" in raw:
+                        raw["support_prompt"] = {
+                            "status": "idle",
+                            "prompt_count": 0,
+                            "last_prompted_at": 0,
+                            "last_version": "",
+                        }
                     zf.writestr(filename, json.dumps(raw, ensure_ascii=False, indent=2))
                 else:
                     if not filepath.exists():

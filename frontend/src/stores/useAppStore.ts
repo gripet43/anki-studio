@@ -93,8 +93,12 @@ import {
 import {
   applySupportPromptOutcome,
   DEFAULT_SUPPORT_PROMPT_STATE,
+  isSupportPromptTerminal,
   normalizeSupportPromptState,
+  recordSupportPromptActivity,
+  SUPPORT_PROMPT_MIN_SESSION_ACCURACY,
   type SupportPromptOutcome,
+  type SupportPromptTriggerSource,
 } from '../utils/supportPrompt';
 import { EMPTY_ADVANCED_STATS, EMPTY_DASHBOARD } from '../data/mockData';
 import {
@@ -132,6 +136,14 @@ import {
 } from '../utils/zenAudio';
 import { runZenViewTransition } from '../utils/viewTransition';
 import type { ZenAmbienceScene } from '../utils/zenMode';
+import {
+  applyDeckOrder,
+  type DropPosition,
+  moveSiblingDeckByStep,
+  normalizeDeckOrderIds,
+  reorderSiblingDecks,
+  sortDecksDefault,
+} from '../utils/deckOrder';
 
 export type NavTab = 'dashboard' | 'library' | 'stats' | 'decks' | 'design-system';
 export type { AccentColor, ThemeMode };
@@ -228,6 +240,8 @@ export interface AppState {
   snoozedCards: Record<string, SnoozedCardEntry>;
   supportPromptModalOpen: boolean;
   supportPromptModalTestMode: boolean;
+  supportPromptModalSource: SupportPromptTriggerSource;
+  supportPromptTaskCompleted: boolean;
   studyGoalsModalOpen: boolean;
   studyGoalsModalMode: 'overview' | 'create' | 'edit';
   studyGoalsInitialGoalId: string | null;
@@ -308,6 +322,8 @@ export interface AppState {
   advancedStats: AdvancedStatsData;
   showAllDashboardDecks: boolean;
   collapsedDeckIds: string[];
+  /** 用户在牌组管理页自定义的牌组同级排序 ID 列表（按 Profile 隔离持久化）。 */
+  deckOrderIds: string[];
   /** 左侧主导航栏是否收起为紧凑图标栏（72px）。 */
   sidebarCollapsed: boolean;
   /** 全局原生沙盒兼容模式开关（开启后所有复习卡片统一走沙盒兼容渲染）。 */
@@ -444,6 +460,8 @@ const initialState: AppState = {
   snoozedCards: {},
   supportPromptModalOpen: false,
   supportPromptModalTestMode: false,
+  supportPromptModalSource: 'review',
+  supportPromptTaskCompleted: false,
   studyGoalsModalOpen: false,
   studyGoalsModalMode: 'overview',
   studyGoalsInitialGoalId: null,
@@ -473,7 +491,7 @@ const initialState: AppState = {
   customNickname: '',
   customAvatar: DEFAULT_CUSTOM_AVATAR,
   showShortcutHints: false,
-  showIllustrations: false,
+  showIllustrations: true,
   continuousCardCreation: false,
   showDashboardTips: true,
   tipsHiddenOn: '',
@@ -503,6 +521,7 @@ const initialState: AppState = {
   advancedStats: EMPTY_ADVANCED_STATS,
   showAllDashboardDecks: false,
   collapsedDeckIds: [],
+  deckOrderIds: [],
   sidebarCollapsed: false,
   compatMode: false,
   sandboxNoteTypeIds: [],
@@ -572,6 +591,46 @@ let cmdKDebounceTimer: any = null;
 let cmdKRequestSeq = 0;
 let zenAudioSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let snoozeWakeTimer: ReturnType<typeof setTimeout> | null = null;
+let supportPromptSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let lastSupportSearchTrackMs = 0;
+
+function trackSupportWorkspaceActivity(opts?: {
+  actionDelta?: number;
+  markTaskCompleted?: boolean;
+  throttleSearchMs?: number;
+}) {
+  if (isSupportPromptTerminal(state.supportPrompt)) return;
+  if (opts?.throttleSearchMs && opts.throttleSearchMs > 0) {
+    const now = Date.now();
+    if (lastSupportSearchTrackMs > 0 && now - lastSupportSearchTrackMs < opts.throttleSearchMs) {
+      if (opts.markTaskCompleted !== false && !state.supportPromptTaskCompleted) {
+        setAppState({ supportPromptTaskCompleted: true });
+      }
+      return;
+    }
+    lastSupportSearchTrackMs = now;
+  }
+
+  const nextPrompt = recordSupportPromptActivity(state.supportPrompt, {
+    actionDelta: opts?.actionDelta ?? 1,
+  });
+  const nextCompleted =
+    opts?.markTaskCompleted !== false ? true : state.supportPromptTaskCompleted;
+  setAppState({
+    supportPrompt: nextPrompt,
+    supportPromptTaskCompleted: nextCompleted,
+  });
+
+  if (isAnkiNativeEnv()) {
+    if (supportPromptSaveTimer) {
+      clearTimeout(supportPromptSaveTimer);
+    }
+    supportPromptSaveTimer = setTimeout(() => {
+      supportPromptSaveTimer = null;
+      callAnki('save_preferences', { supportPrompt: state.supportPrompt }).catch(() => {});
+    }, 1500);
+  }
+}
 
 function clearSnoozeWakeTimer() {
   if (snoozeWakeTimer) {
@@ -1118,6 +1177,12 @@ export const appActions = {
       const realDecks = dash?.decks || [];
       const realCards = searchRes ? searchRes.cards || [] : state.libraryCards;
       const prefs = dash?.preferences;
+      const nextDeckOrderIds = Array.isArray(prefs?.deckOrderIds)
+        ? normalizeDeckOrderIds(prefs.deckOrderIds)
+        : dashValid
+        ? []
+        : state.deckOrderIds;
+      const orderedDecks = applyDeckOrder(realDecks, nextDeckOrderIds);
       const effectiveLang = resolveLanguage(
         prefs?.language || state.languagePref,
         dash?.language
@@ -1160,10 +1225,10 @@ export const appActions = {
         isLoading: false,
         isInitialSyncing: false,
         syncJustFinished: silent ? state.syncJustFinished : false,
-        decks: realDecks,
-        activeDeckId: realDecks.some((d) => d.id === state.activeDeckId)
+        decks: orderedDecks,
+        activeDeckId: orderedDecks.some((d) => d.id === state.activeDeckId)
           ? state.activeDeckId
-          : realDecks[0]?.id || null,
+          : orderedDecks[0]?.id || null,
         advancedStats: hasPopulatedStats
           ? incomingStats!
           : dashValid
@@ -1179,6 +1244,7 @@ export const appActions = {
             ? normalizeCustomAvatarConfig(prefs.customAvatar)
             : state.customAvatar,
         collapsedDeckIds: prefs?.collapsedDeckIds ?? (dashValid ? [] : state.collapsedDeckIds),
+        deckOrderIds: nextDeckOrderIds,
         sidebarCollapsed:
           prefs?.sidebarCollapsed !== undefined
             ? Boolean(prefs.sidebarCollapsed)
@@ -1272,7 +1338,7 @@ export const appActions = {
               ...dash!,
               synced: genuineSyncTs > 0,
               syncedAt: genuineSyncTs,
-              decks: realDecks,
+              decks: orderedDecks,
               studyGoals: dash!.studyGoals || state.dashboard.studyGoals || EMPTY_DASHBOARD.studyGoals,
             }
           : EMPTY_DASHBOARD,
@@ -1519,6 +1585,7 @@ export const appActions = {
     customNickname?: string;
     customAvatar?: CustomAvatarConfig;
     collapsedDeckIds?: string[];
+    deckOrderIds?: string[];
     sidebarCollapsed?: boolean;
     compatMode?: boolean;
     showShortcutHints?: boolean;
@@ -1546,6 +1613,8 @@ export const appActions = {
         ? normalizeCustomAvatarConfig(patch.customAvatar)
         : undefined;
     const prevAvatar = state.customAvatar;
+    const normalizedDeckOrderIds =
+      patch.deckOrderIds !== undefined ? normalizeDeckOrderIds(patch.deckOrderIds) : undefined;
 
     setAppState({
       ...(normalizedTheme ? { theme: normalizedTheme } : {}),
@@ -1554,6 +1623,16 @@ export const appActions = {
       ...(patch.customNickname !== undefined ? { customNickname: patch.customNickname } : {}),
       ...(normalizedAvatar !== undefined ? { customAvatar: normalizedAvatar } : {}),
       ...(patch.collapsedDeckIds ? { collapsedDeckIds: patch.collapsedDeckIds } : {}),
+      ...(normalizedDeckOrderIds !== undefined
+        ? {
+            deckOrderIds: normalizedDeckOrderIds,
+            decks: applyDeckOrder(state.decks, normalizedDeckOrderIds),
+            dashboard: {
+              ...state.dashboard,
+              decks: applyDeckOrder(state.dashboard.decks, normalizedDeckOrderIds),
+            },
+          }
+        : {}),
       ...(patch.sidebarCollapsed !== undefined
         ? { sidebarCollapsed: Boolean(patch.sidebarCollapsed) }
         : {}),
@@ -1614,10 +1693,11 @@ export const appActions = {
     if (isAnkiNativeEnv()) {
       const reqGen = state.profileGeneration;
       try {
-        const bridgePatch =
-          normalizedAvatar !== undefined
-            ? { ...patch, customAvatar: normalizedAvatar }
-            : patch;
+        const bridgePatch = {
+          ...patch,
+          ...(normalizedAvatar !== undefined ? { customAvatar: normalizedAvatar } : {}),
+          ...(normalizedDeckOrderIds !== undefined ? { deckOrderIds: normalizedDeckOrderIds } : {}),
+        };
         const res = await callAnki<{ saved?: boolean; preferences?: UserPreferences }>(
           'save_preferences',
           bridgePatch
@@ -1797,6 +1877,21 @@ export const appActions = {
       ...(filterScopeChanged ? { selectedCardIds: [] } : {}),
     });
 
+    const isMeaningfulUserFilter =
+      Boolean(overrides) &&
+      filterScopeChanged &&
+      Boolean(
+        nextQuery.trim() ||
+          nextStatus !== 'all' ||
+          nextDifficulty !== 'all' ||
+          nextFlag !== 'all' ||
+          nextTag !== 'all' ||
+          nextDeckId !== 'all'
+      );
+    if (isMeaningfulUserFilter) {
+      trackSupportWorkspaceActivity({ throttleSearchMs: 3500, markTaskCompleted: true });
+    }
+
     if (!isAnkiNativeEnv()) return;
 
     setAppState({ librarySearching: true });
@@ -1962,6 +2057,9 @@ export const appActions = {
     }
 
     setAppState({ cmdKQuery: query, cmdKSelectedIndex: 0 });
+    if (query.trim().length > 0) {
+      trackSupportWorkspaceActivity({ throttleSearchMs: 3500, markTaskCompleted: true });
+    }
 
     if (!isAnkiNativeEnv()) {
       const stripQuotes = (raw: string) =>
@@ -2370,10 +2468,15 @@ export const appActions = {
     setAppState({ vacationModalOpen: false });
   },
 
-  openSupportPromptModal(testMode = false) {
+  openSupportPromptModal(
+    testMode = false,
+    source: SupportPromptTriggerSource = testMode ? 'manual' : 'review'
+  ) {
     setAppState({
       supportPromptModalOpen: true,
       supportPromptModalTestMode: Boolean(testMode),
+      supportPromptModalSource: source,
+      supportPromptTaskCompleted: false,
     });
   },
 
@@ -2381,6 +2484,8 @@ export const appActions = {
     setAppState({
       supportPromptModalOpen: false,
       supportPromptModalTestMode: false,
+      supportPromptModalSource: 'review',
+      supportPromptTaskCompleted: false,
     });
   },
 
@@ -2536,6 +2641,10 @@ export const appActions = {
   recordSupportPromptOutcome(outcome: SupportPromptOutcome) {
     if (state.supportPromptModalTestMode) {
       return;
+    }
+    if (supportPromptSaveTimer) {
+      clearTimeout(supportPromptSaveTimer);
+      supportPromptSaveTimer = null;
     }
     const next = applySupportPromptOutcome(
       state.supportPrompt,
@@ -2717,6 +2826,7 @@ export const appActions = {
         scheduleNextSnoozeWakeTimer();
         autoPlayCardSide(res.cards[0], 'front');
         trackAnalytics('feature_use', { feature: 'custom_study' });
+        trackSupportWorkspaceActivity({ markTaskCompleted: false });
         showToast(`${tState('customStudyModalTitle')}: ${res.cards.length} ${tState('cardsUnit')}`);
         return { success: true, count: res.cards.length };
       }
@@ -3147,6 +3257,117 @@ export const appActions = {
       ? state.collapsedDeckIds.filter((id) => id !== deckId)
       : [...state.collapsedDeckIds, deckId];
     appActions.updatePreferences({ collapsedDeckIds: nextCollapsed });
+  },
+
+  async reorderDecks(
+    draggedId: string,
+    targetSiblingId: string,
+    position: DropPosition
+  ): Promise<boolean> {
+    const prevDecks = state.decks;
+    const prevDashDecks = state.dashboard.decks;
+    const prevOrderIds = state.deckOrderIds;
+    const prevNorm = normalizeDeckOrderIds(prevOrderIds);
+    const nextOrderIds = reorderSiblingDecks(
+      prevDecks,
+      prevOrderIds,
+      draggedId,
+      targetSiblingId,
+      position
+    );
+    if (
+      nextOrderIds.length === prevNorm.length &&
+      nextOrderIds.every((id, idx) => id === prevNorm[idx])
+    ) {
+      return true;
+    }
+
+    const gen = state.profileGeneration;
+    const nextDecks = applyDeckOrder(prevDecks, nextOrderIds);
+    const nextDashDecks = applyDeckOrder(prevDashDecks, nextOrderIds);
+    setAppState({
+      deckOrderIds: nextOrderIds,
+      decks: nextDecks,
+      dashboard: { ...state.dashboard, decks: nextDashDecks },
+    });
+
+    if (isAnkiNativeEnv()) {
+      const ok = await appActions.updatePreferences({ deckOrderIds: nextOrderIds });
+      if (gen !== state.profileGeneration) return false;
+      if (!ok) {
+        setAppState({
+          deckOrderIds: prevOrderIds,
+          decks: prevDecks,
+          dashboard: { ...state.dashboard, decks: prevDashDecks },
+        });
+        return false;
+      }
+    }
+    return true;
+  },
+
+  async moveDeckByStep(deckId: string, direction: -1 | 1): Promise<boolean> {
+    const prevDecks = state.decks;
+    const prevDashDecks = state.dashboard.decks;
+    const prevOrderIds = state.deckOrderIds;
+    const nextOrderIds = moveSiblingDeckByStep(prevDecks, prevOrderIds, deckId, direction);
+    if (!nextOrderIds) return false;
+
+    const gen = state.profileGeneration;
+    const nextDecks = applyDeckOrder(prevDecks, nextOrderIds);
+    const nextDashDecks = applyDeckOrder(prevDashDecks, nextOrderIds);
+    setAppState({
+      deckOrderIds: nextOrderIds,
+      decks: nextDecks,
+      dashboard: { ...state.dashboard, decks: nextDashDecks },
+    });
+
+    if (isAnkiNativeEnv()) {
+      const ok = await appActions.updatePreferences({ deckOrderIds: nextOrderIds });
+      if (gen !== state.profileGeneration) return false;
+      if (!ok) {
+        setAppState({
+          deckOrderIds: prevOrderIds,
+          decks: prevDecks,
+          dashboard: { ...state.dashboard, decks: prevDashDecks },
+        });
+        return false;
+      }
+    }
+    return true;
+  },
+
+  async resetDeckOrder(): Promise<boolean> {
+    const prevDecks = state.decks;
+    const prevDashDecks = state.dashboard.decks;
+    const prevOrderIds = state.deckOrderIds;
+    const gen = state.profileGeneration;
+    const restoredDecks = sortDecksDefault(prevDecks);
+    const restoredDashDecks = sortDecksDefault(prevDashDecks);
+
+    setAppState({
+      deckOrderIds: [],
+      decks: restoredDecks,
+      dashboard: { ...state.dashboard, decks: restoredDashDecks },
+    });
+
+    if (isAnkiNativeEnv()) {
+      const ok = await appActions.updatePreferences({ deckOrderIds: [] });
+      if (gen !== state.profileGeneration) return false;
+      if (!ok) {
+        setAppState({
+          deckOrderIds: prevOrderIds,
+          decks: prevDecks,
+          dashboard: { ...state.dashboard, decks: prevDashDecks },
+        });
+        return false;
+      }
+      await appActions.initFromAnki(true, { skipReviewQueueRefresh: true });
+      if (gen !== state.profileGeneration) return false;
+    }
+
+    showToast(tState('deckOrderResetToast'));
+    return true;
   },
 
   toggleSidebar(forceCollapsed?: boolean) {
@@ -3630,6 +3851,10 @@ export const appActions = {
   },
 
   exitReview() {
+    const wasComplete = state.isSessionComplete;
+    const studied = state.sessionStudiedCount;
+    const correct = state.sessionCorrectCount;
+    const wasPreview = state.isPreviewSession;
     reviewTransitionEpoch += 1;
     clearSnoozeWakeTimer();
     appActions.stopAudio();
@@ -3645,7 +3870,22 @@ export const appActions = {
       inlineEditing: false,
       inspectorOpen: false,
       slashMenuOpen: false,
+      ...(wasComplete ? { supportPromptTaskCompleted: false } : {}),
     });
+    if (!wasComplete && studied >= 3) {
+      const accPct = Math.round((correct / studied) * 100);
+      const smoothSession = wasPreview
+        ? studied >= 5
+        : accPct >= SUPPORT_PROMPT_MIN_SESSION_ACCURACY;
+      const delta = Math.min(4, Math.max(1, Math.ceil(studied / 5)));
+      trackSupportWorkspaceActivity({
+        actionDelta: delta,
+        markTaskCompleted: smoothSession,
+      });
+      if (!smoothSession && state.supportPromptTaskCompleted) {
+        setAppState({ supportPromptTaskCompleted: false });
+      }
+    }
     if (isAnkiNativeEnv()) {
       appActions.initFromAnki(true);
     }
@@ -4420,6 +4660,10 @@ export const appActions = {
     });
 
     scheduleNextSnoozeWakeTimer();
+
+    if (!isPreview && state.sessionStudiedCount === 1) {
+      trackSupportWorkspaceActivity({ actionDelta: 1, markTaskCompleted: false });
+    }
 
     if (rolloverMergedCards !== null) {
       if (rolloverMergedCards.length > 0 && epoch === reviewTransitionEpoch && state.inReviewMode) {
@@ -5202,6 +5446,7 @@ export const appActions = {
       await appActions.initFromAnki(false);
     }
 
+    trackSupportWorkspaceActivity({ markTaskCompleted: true });
     showToast(tState('autoSaved'));
     return true;
   },
@@ -5263,6 +5508,7 @@ export const appActions = {
         }
         await appActions.initFromAnki(false);
         trackAnalytics('feature_use', { feature: 'quick_add' });
+        trackSupportWorkspaceActivity({ markTaskCompleted: true });
         showToast(
           tState('cardAddedToast', { count: createdCount, deck: targetDeckName })
         );
@@ -5323,6 +5569,7 @@ export const appActions = {
       cmdKResults: [...cardsToPrepend, ...prev.cmdKResults],
     }));
 
+    trackSupportWorkspaceActivity({ markTaskCompleted: true });
     showToast(
       tState('cardAddedToast', {
         count: cardsToPrepend.length,
@@ -5411,6 +5658,8 @@ export const appActions = {
         return;
       }
     }
+
+    trackSupportWorkspaceActivity({ markTaskCompleted: true });
 
     if (actionType === 'suspend' || actionType === 'unsuspend') {
       const shouldSuspend = actionType === 'suspend';
@@ -5634,6 +5883,11 @@ export const appActions = {
       clearTimeout(zenAudioSaveTimer);
       zenAudioSaveTimer = null;
     }
+    if (supportPromptSaveTimer) {
+      clearTimeout(supportPromptSaveTimer);
+      supportPromptSaveTimer = null;
+    }
+    lastSupportSearchTrackMs = 0;
     stopZenAmbience(0.35);
     if (isAnkiNativeEnv()) {
       callAnki('set_zen_window_chrome', { hidden: false }).catch(() => {});
@@ -5661,6 +5915,8 @@ export const appActions = {
       customStudyLibraryContext: null,
       supportPromptModalOpen: false,
       supportPromptModalTestMode: false,
+      supportPromptModalSource: 'review',
+      supportPromptTaskCompleted: false,
       studyGoalsModalOpen: false,
       studyGoalsModalMode: 'overview',
       studyGoalsInitialGoalId: null,
@@ -5685,6 +5941,7 @@ export const appActions = {
       advancedStats: EMPTY_ADVANCED_STATS,
       showAllDashboardDecks: false,
       collapsedDeckIds: [],
+      deckOrderIds: [],
       sandboxNoteTypeIds: [],
       reviewQueue: [],
       currentCardIndex: 0,

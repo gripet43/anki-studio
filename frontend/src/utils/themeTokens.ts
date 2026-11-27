@@ -355,8 +355,8 @@ export interface AccentAtmosphereMeta {
   descEn: string;
 }
 
-export function defaultShowIllustrationsForAccent(accent: AccentColor): boolean {
-  return accent !== 'indigo';
+export function defaultShowIllustrationsForAccent(_accent: AccentColor): boolean {
+  return true;
 }
 
 export const ACCENT_ATMOSPHERE: Record<AccentColor, AccentAtmosphereMeta> = {
@@ -367,8 +367,8 @@ export const ACCENT_ATMOSPHERE: Record<AccentColor, AccentAtmosphereMeta> = {
     nameEn: 'Pure Neutral Canvas',
     paperZh: '净白默认画布',
     paperEn: 'Pure Neutral Canvas',
-    descZh: '官方默认经典蓝画布，默认关闭插画开关，可随时在设置中开启伴读小猫插画',
-    descEn: 'Official Studio Blue default canvas with illustrations off by default and toggleable anytime',
+    descZh: '官方默认经典蓝画布，默认开启伴读小猫插画，可在设置中随时关闭',
+    descEn: 'Official Studio Blue default canvas with companion cat illustrations on by default and toggleable anytime',
   },
   emerald: {
     accent: 'emerald',

@@ -107,7 +107,7 @@ Anki 的 `mw.addonManager.getConfig / writeConfig` 全局共用同一份 `meta.j
 - **Profile 专属状态（`PROFILE_SCOPED_KEYS`，存 `profile_states[profile_key]`）**：
   - `vacation_state`、`vacation_history`、`vacation_frozen_dates`
   - `last_rescue_receipt`、`rescue_history`、`safety_ticket`
-  - `collapsed_deck_ids`、`sandbox_notetype_ids`
+  - `collapsed_deck_ids`、`deck_order_ids`、`sandbox_notetype_ids`
   - `custom_nickname`、`custom_avatar`、`last_sync_checked_map`
 - **本地头像文件隔离**：自定义头像图片落地于 `user_files/avatars/<profile_hash>/`，仅接受光栅图（PNG / JPEG / WebP / GIF，上限 512 KB），严禁路径穿越与 SVG。
 - **隐私打包防泄漏**：任何新增的含用户个人数据的键，必须同时加入 [`scripts/build_ankiaddon.py`](../scripts/build_ankiaddon.py) 的 `PRIVATE_CONFIG_KEYS`；`config.json`、`meta.json`、`user_files/` 已在 `.gitignore` 与打包排除名单中双重拦截。

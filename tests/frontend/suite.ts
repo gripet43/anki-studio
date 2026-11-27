@@ -46,6 +46,7 @@ import './specs/supportPrompt.spec';
 import './specs/auditFixes.spec';
 import './specs/datePicker.spec';
 import './specs/studyGoals.spec';
+import './specs/deckOrder.spec';
 import './specs/reviewSnoozeAndLibraryStudy.spec';
 
 import { report } from './harness';

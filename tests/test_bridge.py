@@ -5320,6 +5320,76 @@ class BridgeRouterAuditTest(unittest.TestCase):
             {"status": "idle", "promptCount": 3, "lastPromptedAt": 0, "lastVersion": "1.8.0"},
         )
 
+        # Activity tracking fields (activeDays / lastActiveDate / coreActionCount) round-trip cleanly
+        activity_saved = self._call(
+            "save_preferences",
+            {
+                "supportPrompt": {
+                    "status": "idle",
+                    "promptCount": 0,
+                    "lastPromptedAt": 0,
+                    "lastVersion": "1.8.0",
+                    "activeDays": 4,
+                    "lastActiveDate": "2026-11-26",
+                    "coreActionCount": 14,
+                }
+            },
+        )
+        expected_activity = {
+            "status": "idle",
+            "promptCount": 0,
+            "lastPromptedAt": 0,
+            "lastVersion": "1.8.0",
+            "activeDays": 4,
+            "lastActiveDate": "2026-11-26",
+            "coreActionCount": 14,
+        }
+        self.assertEqual(activity_saved["data"]["preferences"]["supportPrompt"], expected_activity)
+        self.assertEqual(self._call("get_preferences")["data"]["supportPrompt"], expected_activity)
+        self.assertEqual(
+            self.config_store.get("support_prompt"),
+            {
+                "status": "idle",
+                "prompt_count": 0,
+                "last_prompted_at": 0,
+                "last_version": "1.8.0",
+                "active_days": 4,
+                "last_active_date": "2026-11-26",
+                "core_action_count": 14,
+            },
+        )
+
+        # Invalid activity fields are sanitized cleanly without polluting default sparse output
+        bad_activity = self._call(
+            "save_preferences",
+            {
+                "supportPrompt": {
+                    "status": "idle",
+                    "promptCount": 0,
+                    "lastPromptedAt": 0,
+                    "lastVersion": "1.8.0",
+                    "activeDays": -5,
+                    "lastActiveDate": "invalid-date",
+                    "coreActionCount": "not-a-number",
+                }
+            },
+        )
+        self.assertEqual(
+            bad_activity["data"]["preferences"]["supportPrompt"],
+            {"status": "idle", "promptCount": 0, "lastPromptedAt": 0, "lastVersion": "1.8.0"},
+        )
+
+        # Default indigo theme now resolves showIllustrations=True unless explicitly disabled
+        from anki_modern_os.bridge.deck_service import DeckService
+
+        self.assertTrue(DeckService._resolve_show_illustrations({}))
+        self.assertTrue(DeckService._resolve_show_illustrations({"accent_color": "indigo"}))
+        self.assertFalse(
+            DeckService._resolve_show_illustrations(
+                {"accent_color": "indigo", "show_illustrations": False}
+            )
+        )
+
     def test_56_heatmap_rolling_7d_wow_delta_pct(self):
         """Heatmap rolling 7-day comparison must expose structured wowDeltaPct and accurate 7-day labels."""
         cur = self.mock_col.db.conn.cursor()
@@ -5758,6 +5828,46 @@ class BridgeRouterAuditTest(unittest.TestCase):
         res_router = self._call("restore_vacation_limits", {"dismiss": True})
         self.assertEqual(res_router["status"], "success")
         self.assertTrue(res_router["data"]["dismissed"])
+
+    def test_65_deck_order_preferences_and_dashboard_sorting(self):
+        orig_tree_fn = self.mock_col.sched.deck_due_tree
+
+        def custom_tree():
+            c_a = MockTreeNode(2, "图论算法", 2, 1, 5)
+            c_b = MockTreeNode(3, "操作系统", 1, 0, 4)
+            p_cs = MockTreeNode(1, "计算机科学", 3, 1, 9, children=[c_a, c_b])
+            p_lang = MockTreeNode(4, "外语听力", 5, 0, 12)
+            return MockTreeNode(0, "root", children=[p_cs, p_lang])
+
+        self.mock_col.sched.deck_due_tree = custom_tree
+        try:
+            default_dash = self._call("get_dashboard")["data"]
+            self.assertEqual([d["id"] for d in default_dash["decks"]], ["1", "2", "3", "4"])
+            self.assertEqual(default_dash["preferences"]["deckOrderIds"], [])
+
+            # Save custom order (including top-level + child reordering + duplicate trimming)
+            save_res = self._call(
+                "save_preferences",
+                {"deckOrderIds": ["4", " 1 ", "3", "2", "4", ""]},
+            )
+            self.assertEqual(save_res["status"], "success")
+            self.assertEqual(
+                save_res["data"]["preferences"]["deckOrderIds"],
+                ["4", "1", "3", "2"],
+            )
+
+            sorted_dash = self._call("get_dashboard")["data"]
+            self.assertEqual([d["id"] for d in sorted_dash["decks"]], ["4", "1", "3", "2"])
+            self.assertEqual(sorted_dash["preferences"]["deckOrderIds"], ["4", "1", "3", "2"])
+
+            # Reset order back to empty list restores Anki default tree sequence
+            reset_res = self._call("save_preferences", {"deckOrderIds": []})
+            self.assertEqual(reset_res["status"], "success")
+            self.assertEqual(reset_res["data"]["preferences"]["deckOrderIds"], [])
+            restored_dash = self._call("get_dashboard")["data"]
+            self.assertEqual([d["id"] for d in restored_dash["decks"]], ["1", "2", "3", "4"])
+        finally:
+            self.mock_col.sched.deck_due_tree = orig_tree_fn
 
 
 if __name__ == "__main__":

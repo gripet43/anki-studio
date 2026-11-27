@@ -36,6 +36,7 @@ PROFILE_SCOPED_KEYS: frozenset[str] = frozenset({
     "rescue_history",
     "safety_ticket",
     "collapsed_deck_ids",
+    "deck_order_ids",
     "sandbox_notetype_ids",
     "custom_nickname",
     "custom_avatar",
@@ -469,6 +470,7 @@ def build_effective_config(raw_cfg: Dict[str, Any], profile_key: Optional[str]) 
         k: v for k, v in (raw_cfg or {}).items() if k not in _NON_PROFILE_WRAPPER_KEYS
     }
     effective["collapsed_deck_ids"] = []
+    effective["deck_order_ids"] = []
 
     if profile_key:
         raw_states = (raw_cfg or {}).get(PROFILE_STATES_KEY)

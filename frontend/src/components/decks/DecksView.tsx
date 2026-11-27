@@ -1,8 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DeckItem, DeckOptionsData } from '../../bridge/pycmd';
 import { usePresence } from '../../hooks/usePresence';
 import { translate } from '../../i18n/translations';
 import { appActions, setAppState, useAppStore } from '../../stores/useAppStore';
+import { getClosestFromTarget } from '../../utils/domTarget';
+import {
+  collectDeckSubtreeIds,
+  type DropPosition,
+  getSiblingDeckIds,
+  resolveDropSiblingTarget,
+} from '../../utils/deckOrder';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import { EmptyStateIllustration } from '../common/ThemeIllustrations';
@@ -20,6 +27,7 @@ export const DecksView: React.FC = () => {
   const {
     decks,
     collapsedDeckIds,
+    deckOrderIds,
     pendingDeckOptionsId,
     theme,
     systemDark,
@@ -67,15 +75,237 @@ export const DecksView: React.FC = () => {
   const subText = 'text-[#8E8E93]';
 
   // Bug #12 Fix: Check if ANY ancestor deck in the hierarchy (`A`, `A::B`, `A::B::C`) is in `collapsedDeckIds`!
-  const visibleDecks = decks.filter((d) => {
-    if (!d.isChild) return true;
-    const collapsedAncestor = decks.some(
-      (ancestor) =>
-        collapsedDeckIds.includes(ancestor.id) &&
-        d.fullName.startsWith(`${ancestor.fullName}::`)
-    );
-    return !collapsedAncestor;
-  });
+  const visibleDecks = useMemo(
+    () =>
+      decks.filter((d) => {
+        if (!d.isChild) return true;
+        const collapsedAncestor = decks.some(
+          (ancestor) =>
+            collapsedDeckIds.includes(ancestor.id) &&
+            d.fullName.startsWith(`${ancestor.fullName}::`)
+        );
+        return !collapsedAncestor;
+      }),
+    [decks, collapsedDeckIds]
+  );
+
+  // Drag-and-drop reordering state (Pointer Events; avoids HTML5 draggable artifacts in QtWebEngine)
+  const tableListRef = useRef<HTMLDivElement | null>(null);
+  const [reorderAnnouncement, setReorderAnnouncement] = useState('');
+  const [dragUi, setDragUi] = useState<{
+    draggedId: string;
+    subtreeIds: Set<string>;
+    active: boolean;
+    targetSiblingId: string | null;
+    dropPosition: DropPosition | null;
+  } | null>(null);
+
+  const dragSessionRef = useRef<{
+    draggedId: string;
+    subtreeIds: Set<string>;
+    startX: number;
+    startY: number;
+    active: boolean;
+    targetSiblingId: string | null;
+    dropPosition: DropPosition | null;
+  } | null>(null);
+  const decksRef = useRef(decks);
+  decksRef.current = decks;
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const siblingCountMap = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const deck of decks) {
+      if (!counts.has(deck.id)) {
+        const siblings = getSiblingDeckIds(decks, deck.id);
+        for (const sid of siblings) {
+          counts.set(sid, siblings.length);
+        }
+      }
+    }
+    return counts;
+  }, [decks]);
+
+  // Visual drop bar row: when dropping `after` an expanded parent, place the line under its last visible descendant.
+  const visualDropIndicator = useMemo(() => {
+    if (!dragUi?.active || !dragUi.targetSiblingId || !dragUi.dropPosition) return null;
+    if (dragUi.dropPosition === 'before') {
+      return { rowId: dragUi.targetSiblingId, position: 'before' as DropPosition };
+    }
+    const subtree = new Set(collectDeckSubtreeIds(visibleDecks, dragUi.targetSiblingId));
+    let lastVisibleId = dragUi.targetSiblingId;
+    for (const d of visibleDecks) {
+      if (subtree.has(d.id)) {
+        lastVisibleId = d.id;
+      }
+    }
+    return { rowId: lastVisibleId, position: 'after' as DropPosition };
+  }, [dragUi, visibleDecks]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+    const findHoveredRow = (clientX: number, clientY: number): { id: string; rect: DOMRect } | null => {
+      const hitEl = document.elementFromPoint(clientX, clientY);
+      const rowEl = getClosestFromTarget(hitEl, '[data-deck-row-id]') as HTMLElement | null;
+      if (rowEl) {
+        const id = rowEl.getAttribute('data-deck-row-id');
+        if (id) return { id, rect: rowEl.getBoundingClientRect() };
+      }
+      const container = tableListRef.current;
+      if (!container) return null;
+      const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-deck-row-id]'));
+      for (const el of rows) {
+        const rect = el.getBoundingClientRect();
+        if (clientY >= rect.top && clientY <= rect.bottom) {
+          const id = el.getAttribute('data-deck-row-id');
+          if (id) return { id, rect };
+        }
+      }
+      return null;
+    };
+
+    const clearDrag = () => {
+      dragSessionRef.current = null;
+      setDragUi(null);
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const sess = dragSessionRef.current;
+      if (!sess) return;
+      if (!sess.active) {
+        if (Math.hypot(e.clientX - sess.startX, e.clientY - sess.startY) < 4) {
+          return;
+        }
+        sess.active = true;
+      }
+
+      const scrollParent = getClosestFromTarget(tableListRef.current, 'main') as HTMLElement | null;
+      if (scrollParent) {
+        const sRect = scrollParent.getBoundingClientRect();
+        if (e.clientY < sRect.top + 48) {
+          scrollParent.scrollTop = Math.max(0, scrollParent.scrollTop - 12);
+        } else if (e.clientY > sRect.bottom - 48) {
+          scrollParent.scrollTop += 12;
+        }
+      }
+
+      const hovered = findHoveredRow(e.clientX, e.clientY);
+      let nextTargetId: string | null = null;
+      let nextPos: DropPosition | null = null;
+      if (hovered) {
+        const rawPos: DropPosition =
+          e.clientY < hovered.rect.top + hovered.rect.height / 2 ? 'before' : 'after';
+        const resolved = resolveDropSiblingTarget(
+          decksRef.current,
+          sess.draggedId,
+          hovered.id,
+          rawPos
+        );
+        if (resolved) {
+          nextTargetId = resolved.targetSiblingId;
+          nextPos = resolved.position;
+        }
+      }
+
+      sess.targetSiblingId = nextTargetId;
+      sess.dropPosition = nextPos;
+      setDragUi({
+        draggedId: sess.draggedId,
+        subtreeIds: sess.subtreeIds,
+        active: true,
+        targetSiblingId: nextTargetId,
+        dropPosition: nextPos,
+      });
+    };
+
+    const handlePointerUp = async () => {
+      const sess = dragSessionRef.current;
+      if (!sess) return;
+      const { active, draggedId, targetSiblingId, dropPosition } = sess;
+      clearDrag();
+      if (active && targetSiblingId && dropPosition) {
+        const ok = await appActions.reorderDecks(draggedId, targetSiblingId, dropPosition);
+        if (ok && typeof window !== 'undefined') {
+          window.requestAnimationFrame(() => {
+            const movedDeck = decksRef.current.find((d) => d.id === draggedId);
+            const siblings = getSiblingDeckIds(decksRef.current, draggedId);
+            const pos = Math.max(1, siblings.indexOf(draggedId) + 1);
+            if (movedDeck) {
+              setReorderAnnouncement(tRef.current('deckReorderedSr', { name: movedDeck.name, pos }));
+            }
+          });
+        }
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && dragSessionRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearDrag();
+      }
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', clearDrag);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', clearDrag);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, []);
+
+  const handleStartRowDrag = (e: React.PointerEvent<HTMLButtonElement>, deckId: string) => {
+    if (e.button !== 0 || isSyncPending) return;
+    if (renamingDeckId === deckId || deletingDeckId === deckId) return;
+    if ((siblingCountMap.get(deckId) ?? 0) <= 1) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const subtreeIds = new Set(collectDeckSubtreeIds(decks, deckId));
+    dragSessionRef.current = {
+      draggedId: deckId,
+      subtreeIds,
+      startX: e.clientX,
+      startY: e.clientY,
+      active: false,
+      targetSiblingId: null,
+      dropPosition: null,
+    };
+    setDragUi({
+      draggedId: deckId,
+      subtreeIds,
+      active: false,
+      targetSiblingId: null,
+      dropPosition: null,
+    });
+  };
+
+  const handleDragHandleKeyDown = async (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    deck: DeckItem
+  ) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const moved = await appActions.moveDeckByStep(deck.id, e.key === 'ArrowUp' ? -1 : 1);
+    if (!moved) return;
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const siblings = getSiblingDeckIds(decksRef.current, deck.id);
+        const pos = Math.max(1, siblings.indexOf(deck.id) + 1);
+        setReorderAnnouncement(tRef.current('deckReorderedSr', { name: deck.name, pos }));
+        if (typeof document !== 'undefined') {
+          const btn = document.querySelector<HTMLElement>(`[data-deck-drag-handle-id="${deck.id}"]`);
+          btn?.focus();
+        }
+      });
+    }
+  };
 
   const handleCreateDeck = () => {
     if (!newDeckName.trim()) return;
@@ -271,14 +501,26 @@ export const DecksView: React.FC = () => {
       )}
 
       {/* Hierarchical Deck Tree Table */}
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {reorderAnnouncement}
+      </div>
       <section className={`rounded-2xl border overflow-hidden ${cardSurface}`}>
         <div
           className={`px-6 py-3.5 border-b text-[11px] font-medium ${subText} grid grid-cols-12 items-center ${
             isDark ? 'border-[#2A2C36] bg-[#15161C]' : 'border-[#EFEFF4] bg-[#FAFAFC]'
           }`}
         >
-          <div className="col-span-4">
-            {t('deckTableColHierarchy')}
+          <div className="col-span-4 flex items-center gap-2 min-w-0">
+            <span>{t('deckTableColHierarchy')}</span>
+            {deckOrderIds.length > 0 && !isSyncPending && (
+              <button
+                type="button"
+                onClick={() => void appActions.resetDeckOrder()}
+                className="deck-reset-order-btn"
+              >
+                {t('deckResetOrderBtn')}
+              </button>
+            )}
           </div>
           <div className="col-span-2">{t('deckTableColDueNew')}</div>
           <div className="col-span-2">{t('deckTableColLimitsFsrs')}</div>
@@ -287,7 +529,12 @@ export const DecksView: React.FC = () => {
           </div>
         </div>
 
-        <div className="divide-y divide-[#EFEFF4] dark:divide-[#2A2C36]">
+        <div
+          ref={tableListRef}
+          className={`divide-y divide-[#EFEFF4] dark:divide-[#2A2C36] ${
+            dragUi?.active ? 'deck-table-dragging' : ''
+          }`}
+        >
           {isSyncPending ? (
             Array.from({ length: 3 }).map((_, idx) => (
               <div key={idx} className="px-6 py-4 grid grid-cols-12 items-center">
@@ -315,19 +562,59 @@ export const DecksView: React.FC = () => {
               const isRenaming = renamingDeckId === deck.id;
               const isConfirmingDelete = deletingDeckId === deck.id;
               const opts = deck.options;
+              const canReorder = (siblingCountMap.get(deck.id) ?? 0) > 1 && !isRenaming && !isConfirmingDelete;
+              const isDraggedSubtree = Boolean(dragUi?.active && dragUi.subtreeIds.has(deck.id));
+              const isDropBefore = Boolean(
+                visualDropIndicator?.rowId === deck.id && visualDropIndicator.position === 'before'
+              );
+              const isDropAfter = Boolean(
+                visualDropIndicator?.rowId === deck.id && visualDropIndicator.position === 'after'
+              );
 
               return (
                 <div
                   key={deck.id}
-                  className={`group px-6 py-4 grid grid-cols-12 items-center transition-colors ${
+                  data-deck-row-id={deck.id}
+                  className={`group relative px-6 py-4 grid grid-cols-12 items-center transition-colors ${
                     isDark ? 'hover:bg-white/[0.03]' : 'hover:bg-[#F9F9FC]'
-                  } ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}
+                  } ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''} ${
+                    isDraggedSubtree ? 'deck-row-dragging' : ''
+                  } ${isDropBefore ? 'deck-drop-before' : ''} ${isDropAfter ? 'deck-drop-after' : ''}`}
                 >
                   {/* Deck Name + Multi-Level Tree Indentation */}
                   <div
-                    className="col-span-4 flex items-center gap-2.5 min-w-0 pe-2"
+                    className="col-span-4 flex items-center gap-2 min-w-0 pe-2"
                     style={{ paddingInlineStart: `${deck.depth * 22}px` }}
                   >
+                    {canReorder ? (
+                      <Tooltip content={t('deckDragReorderTooltip')} side="top">
+                        <button
+                          type="button"
+                          data-deck-drag-handle-id={deck.id}
+                          aria-label={`${deck.name} · ${t('deckDragReorderTooltip')}`}
+                          onPointerDown={(e) => handleStartRowDrag(e, deck.id)}
+                          onKeyDown={(e) => void handleDragHandleKeyDown(e, deck)}
+                          className="deck-drag-handle"
+                        >
+                          <svg
+                            width="12"
+                            height="12"
+                            viewBox="0 0 12 12"
+                            fill="currentColor"
+                            aria-hidden="true"
+                          >
+                            <circle cx="4" cy="2.5" r="1" />
+                            <circle cx="8" cy="2.5" r="1" />
+                            <circle cx="4" cy="6" r="1" />
+                            <circle cx="8" cy="6" r="1" />
+                            <circle cx="4" cy="9.5" r="1" />
+                            <circle cx="8" cy="9.5" r="1" />
+                          </svg>
+                        </button>
+                      </Tooltip>
+                    ) : (
+                      <span className="w-5 h-5 shrink-0" aria-hidden="true" />
+                    )}
                     {hasChildren ? (
                       <button
                         type="button"

@@ -22,13 +22,19 @@ import { StatsView } from '../../../frontend/src/components/stats/StatsView';
 import { VacationModal } from '../../../frontend/src/components/vacation/VacationModal';
 import { IcuRescueModal } from '../../../frontend/src/components/vacation/IcuRescueModal';
 import {
+  BacklogReliefIllustration,
   CelebrationIllustration,
+  CountdownCreatedIllustration,
   EmptyStateIllustration,
   GreetingVignette,
   ReviewerCornerDecor,
+  SearchEmptyIllustration,
+  StatsEmptyIllustration,
+  ThanksHeartIllustration,
   ThemedDeckEmblem,
+  VacationNapIllustration,
 } from '../../../frontend/src/components/common/ThemeIllustrations';
-import { ACCENT_COLOR_LIST } from '../../../frontend/src/utils/themeTokens';
+import { ACCENT_COLOR_LIST, defaultShowIllustrationsForAccent } from '../../../frontend/src/utils/themeTokens';
 import { translate } from '../../../frontend/src/i18n/translations';
 import { getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
 import {
@@ -351,11 +357,23 @@ test('open card editor modal renders ui-modal-backdrop without GPU backdrop-blur
 
 section('render · ThemeIllustrations (unified artworks)');
 
-test('official default indigo starts with showIllustrations=false and renders zero illustration markup when off', () => {
+test('indigo defaults illustrations on and renders zero illustration markup when showIllustrations=false', () => {
+  equal(defaultShowIllustrationsForAccent('indigo'), true, 'indigo should default illustrations on');
   const prevState = getAppState();
   setAppState({ accentColor: 'indigo', showIllustrations: false });
   try {
-    for (const Comp of [GreetingVignette, ReviewerCornerDecor, CelebrationIllustration, EmptyStateIllustration]) {
+    for (const Comp of [
+      GreetingVignette,
+      ReviewerCornerDecor,
+      CelebrationIllustration,
+      EmptyStateIllustration,
+      CountdownCreatedIllustration,
+      VacationNapIllustration,
+      SearchEmptyIllustration,
+      BacklogReliefIllustration,
+      StatsEmptyIllustration,
+      ThanksHeartIllustration,
+    ]) {
       equal(renderToStaticMarkup(React.createElement(Comp, { accentColor: 'indigo' })), '');
     }
     equal(
@@ -424,7 +442,56 @@ test('all 8 accent colors (including indigo when enabled) render valid accessibl
         `${accent}: expected accessible masked EmptyStateIllustration without inline SVG`
       );
 
-      for (const Comp of [GreetingVignette, ReviewerCornerDecor, CelebrationIllustration, EmptyStateIllustration]) {
+      const greetingDoneHtml = render(
+        React.createElement(GreetingVignette, { accentColor: accent, isDark, enabled: true, allDone: true })
+      );
+      ok(
+        greetingDoneHtml.includes('greeting-watermark-glyph--done') &&
+          greetingDoneHtml.includes('data-done="true"') &&
+          greetingDoneHtml.includes(`data-accent="${accent}"`),
+        `${accent}: expected off-duty tea-time GreetingVignette when allDone=true`
+      );
+
+      const countdownHtml = render(React.createElement(CountdownCreatedIllustration, { accentColor: accent, isDark, enabled: true }));
+      ok(
+        countdownHtml.includes('countdown-illustration-stage') &&
+          countdownHtml.includes('countdown-illustration-glyph') &&
+          countdownHtml.includes(`data-accent="${accent}"`) &&
+          countdownHtml.includes('aria-hidden="true"') &&
+          !countdownHtml.includes('<svg'),
+        `${accent}: expected accessible masked CountdownCreatedIllustration without inline SVG`
+      );
+
+      for (const [Comp, stageCls, glyphCls] of [
+        [VacationNapIllustration, 'vacation-illustration-stage', 'vacation-illustration-glyph'],
+        [SearchEmptyIllustration, 'search-empty-illustration-stage', 'search-empty-illustration-glyph'],
+        [BacklogReliefIllustration, 'rescue-illustration-stage', 'rescue-illustration-glyph'],
+        [StatsEmptyIllustration, 'stats-empty-illustration-stage', 'stats-empty-illustration-glyph'],
+        [ThanksHeartIllustration, 'thanks-illustration-stage', 'thanks-illustration-glyph'],
+      ] as const) {
+        const html = render(React.createElement(Comp, { accentColor: accent, isDark, enabled: true }));
+        ok(
+          html.includes(stageCls) &&
+            html.includes(glyphCls) &&
+            html.includes(`data-accent="${accent}"`) &&
+            html.includes('aria-hidden="true"') &&
+            !html.includes('<svg'),
+          `${accent}: expected accessible masked ${stageCls} without inline SVG`
+        );
+      }
+
+      for (const Comp of [
+      GreetingVignette,
+      ReviewerCornerDecor,
+      CelebrationIllustration,
+      EmptyStateIllustration,
+      CountdownCreatedIllustration,
+      VacationNapIllustration,
+      SearchEmptyIllustration,
+      BacklogReliefIllustration,
+      StatsEmptyIllustration,
+      ThanksHeartIllustration,
+    ]) {
         equal(
           renderToStaticMarkup(React.createElement(Comp, { accentColor: accent, isDark, enabled: false })),
           '',
@@ -452,7 +519,18 @@ test('showIllustrations=false suppresses all theme illustrations and appearance 
     settingsInitialTab: 'appearance',
   });
   try {
-    for (const Comp of [GreetingVignette, ReviewerCornerDecor, CelebrationIllustration, EmptyStateIllustration]) {
+    for (const Comp of [
+      GreetingVignette,
+      ReviewerCornerDecor,
+      CelebrationIllustration,
+      EmptyStateIllustration,
+      CountdownCreatedIllustration,
+      VacationNapIllustration,
+      SearchEmptyIllustration,
+      BacklogReliefIllustration,
+      StatsEmptyIllustration,
+      ThanksHeartIllustration,
+    ]) {
       equal(renderToStaticMarkup(React.createElement(Comp, { accentColor: 'rose' })), '');
     }
     equal(
@@ -561,7 +639,16 @@ test('ReviewerView session-complete screen renders semantic article, subgrid sta
   });
   try {
     const html = renderToStaticMarkup(React.createElement(ReviewerView));
-    ok(html.includes('<article class="reviewer-card-shell reviewer-complete-card'), 'expected semantic <article> card container');
+    const rootClassMatch = html.match(/^<div class="([^"]+)"/);
+    ok(Boolean(rootClassMatch), 'expected session-complete root container');
+    ok(
+      !rootClassMatch![1].includes('ui-view-enter'),
+      'session-complete fullscreen backdrop must stay opaque without ui-view-enter (prevents underlying Dashboard/Sidebar flash)'
+    );
+    ok(
+      html.includes('<article class="reviewer-card-shell reviewer-complete-card ui-card-enter'),
+      'expected semantic <article> card container with smooth inner ui-card-enter animation'
+    );
     ok(html.includes('<header class="reviewer-complete-header">'), 'expected <header> region inside completion card');
     ok(html.includes('<h2 class="reviewer-complete-title">恭喜完成当前牌组复习！</h2>'), 'expected balanced heading');
     ok(html.includes('<div class="reviewer-complete-stats">'), 'expected 3-col subgrid stats container');

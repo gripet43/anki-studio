@@ -11,6 +11,10 @@ import {
   type ChartTooltipRow,
 } from '../common/Tooltip';
 import { CheckIcon } from '../common/Icons';
+import {
+  hasIllustrationPack,
+  StatsEmptyIllustration,
+} from '../common/ThemeIllustrations';
 
 const RETENTION_SVG_W = 420;
 const RETENTION_SVG_H = 140;
@@ -150,6 +154,7 @@ export const StatsView: React.FC = () => {
     theme,
     systemDark,
     accentColor,
+    showIllustrations,
     resolvedLang,
     isInitialSyncing,
     syncing,
@@ -912,7 +917,14 @@ export const StatsView: React.FC = () => {
               <div className="h-[140px] rounded-xl animate-skeleton-shimmer opacity-45" />
             ) : !hasRetentionData ? (
               <div className="h-[140px] flex items-center justify-center text-[12px] text-[var(--text-muted)]">
-                --
+                {hasIllustrationPack(accentColor, showIllustrations) ? (
+                  <StatsEmptyIllustration
+                    accentColor={accentColor}
+                    isDark={resolvedTheme === 'dark'}
+                  />
+                ) : (
+                  '--'
+                )}
               </div>
             ) : (
               <div

@@ -32,13 +32,29 @@ import {
   resolveLocalLogicalDate,
   toStudyGoalDrafts,
 } from '../../utils/studyGoals';
+import { formatPickerDisplayDate } from '../../utils/datePicker';
 import { CheckIcon, CloseIcon } from '../common/Icons';
 import { StudioDatePicker } from '../common/StudioDatePicker';
+import {
+  CountdownCreatedIllustration,
+  hasIllustrationPack,
+} from '../common/ThemeIllustrations';
 import { Tooltip } from '../common/Tooltip';
 
-type ModalViewMode = 'overview' | 'form';
+type ModalViewMode = 'overview' | 'form' | 'created';
 type WizardStep = 1 | 2 | 3;
 type DiscardTarget = 'close' | 'overview' | null;
+
+interface CreatedGoalCelebration {
+  id: string;
+  title: string;
+  targetDate: string;
+  daysLeft: number;
+  hasBoundDecks: boolean;
+  deckCount: number;
+  pacingStatus: string;
+  suggestedNewPerDayTotal: number;
+}
 
 interface FormInitialSnapshot {
   title: string;
@@ -110,6 +126,8 @@ export const StudyGoalsModal: React.FC = () => {
     decks,
     dayBoundary,
     resolvedLang,
+    accentColor,
+    showIllustrations,
     showShortcutHints,
   } = useAppStore();
 
@@ -130,6 +148,7 @@ export const StudyGoalsModal: React.FC = () => {
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const stepViewportRef = useRef<HTMLDivElement | null>(null);
   const keepEditingBtnRef = useRef<HTMLButtonElement | null>(null);
+  const createdDoneBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const titleId = useId();
   const nameInputId = useId();
@@ -173,6 +192,8 @@ export const StudyGoalsModal: React.FC = () => {
   const [bufferTouched, setBufferTouched] = useState<boolean>(false);
   const [draftPinned, setDraftPinned] = useState<boolean>(true);
   const [discardConfirmTarget, setDiscardConfirmTarget] = useState<DiscardTarget>(null);
+  const [createdGoalCelebration, setCreatedGoalCelebration] =
+    useState<CreatedGoalCelebration | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
 
   // Deferred validation flags (shown only after blur or Next/Submit attempt)
@@ -335,6 +356,7 @@ export const StudyGoalsModal: React.FC = () => {
         setApplyingDeckId(null);
         setConfirmDeleteGoalId(null);
         setConfirmPresetDeckId(null);
+        setCreatedGoalCelebration(null);
         const editTarget =
           studyGoalsModalMode === 'edit' && studyGoalsInitialGoalId
             ? goals.find((g) => g.id === studyGoalsInitialGoalId) || null
@@ -407,6 +429,22 @@ export const StudyGoalsModal: React.FC = () => {
       }
     }
   }, [studyGoalsModalOpen, viewMode, wizardStep]);
+
+  // Move focus cleanly to the primary action on entering the created ceremony screen
+  useEffect(() => {
+    if (!studyGoalsModalOpen || viewMode !== 'created') return;
+    const raf =
+      typeof window !== 'undefined'
+        ? window.requestAnimationFrame(() => {
+            createdDoneBtnRef.current?.focus({ preventScroll: true });
+          })
+        : null;
+    return () => {
+      if (raf !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(raf);
+      }
+    };
+  }, [studyGoalsModalOpen, viewMode]);
 
   // Keep selectedGoalId valid if active goals list changes after save/delete/archive
   useEffect(() => {
@@ -784,12 +822,43 @@ export const StudyGoalsModal: React.FC = () => {
       }
 
       const normalizedDrafts = ensureSoleActiveGoalPinned(nextDrafts, logicalDate);
-      const ok = await appActions.saveStudyGoals(normalizedDrafts, t('studyGoalsSavedToast'));
+      const isCreating = !editingGoalId;
+      const ok = await appActions.saveStudyGoals(
+        normalizedDrafts,
+        isCreating ? undefined : t('studyGoalsSavedToast')
+      );
       if (ok) {
         setDiscardConfirmTarget(null);
         clearPoliteAnnounce();
         setSelectedGoalId(targetFocusId);
-        setViewMode('overview');
+        if (isCreating) {
+          const createdPreview = computeLiveGoalPreview(
+            {
+              title: cleanTitle,
+              targetDate: draftDate,
+              deckIds: cleanDeckIds,
+              bufferDays: clampedBuffer,
+              pinned: finalPinned,
+            },
+            decks,
+            logicalDate,
+            dashboard.vacation
+          );
+          setCreatedGoalCelebration({
+            id: targetFocusId,
+            title: cleanTitle,
+            targetDate: draftDate,
+            daysLeft: createdPreview?.daysLeft ?? diffIsoDays(draftDate, logicalDate),
+            hasBoundDecks: Boolean(createdPreview?.pacing.hasBoundDecks),
+            deckCount: createdPreview?.pacing.deckCount ?? 0,
+            pacingStatus: createdPreview?.pacing.status ?? 'unbound',
+            suggestedNewPerDayTotal: createdPreview?.pacing.suggestedNewPerDayTotal ?? 0,
+          });
+          setViewMode('created');
+        } else {
+          setCreatedGoalCelebration(null);
+          setViewMode('overview');
+        }
       }
     } finally {
       setSaving(false);
@@ -1066,7 +1135,20 @@ export const StudyGoalsModal: React.FC = () => {
         </div>
 
         {/* Top Modal Header */}
-        {viewMode === 'form' ? (
+        {viewMode === 'created' ? (
+          <header className="px-5 pt-4 pb-0 flex items-center justify-end shrink-0">
+            <Tooltip variant="compact" content={t('close')} shortcut="Esc">
+              <button
+                type="button"
+                onClick={handleRequestClose}
+                aria-label={t('close')}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1"
+              >
+                <CloseIcon className="w-4 h-4" />
+              </button>
+            </Tooltip>
+          </header>
+        ) : viewMode === 'form' ? (
           <header className="px-6 pt-5 pb-2 flex items-start gap-3.5 shrink-0">
             <h2 id={titleId} className="sr-only">
               {editingGoalId ? t('studyGoalFormEditTitle') : t('studyGoalFormCreateTitle')}
@@ -1210,7 +1292,99 @@ export const StudyGoalsModal: React.FC = () => {
         )}
 
         {/* Body */}
-        {viewMode === 'form' ? (
+        {viewMode === 'created' && createdGoalCelebration ? (
+          <div className="study-goal-created-stage px-7 pt-1 pb-7">
+            {hasIllustrationPack(accentColor, showIllustrations) ? (
+              <CountdownCreatedIllustration accentColor={accentColor} />
+            ) : (
+              <div
+                aria-hidden="true"
+                className="w-14 h-14 rounded-2xl bg-[var(--brand-soft)] border border-[var(--brand-border)] text-[var(--brand-text)] flex items-center justify-center mb-1"
+              >
+                <CheckIcon className="w-6 h-6" strokeWidth={2.5} />
+              </div>
+            )}
+
+            <span className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--brand-soft)] border border-[var(--brand-border)] text-[var(--brand-text)]">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--brand)]" aria-hidden="true" />
+              <span>{t('studyGoalCreatedBadge')}</span>
+            </span>
+
+            <h2
+              id={titleId}
+              className="mt-2.5 text-[18px] font-bold tracking-tight text-[var(--text-primary)] settings-heading max-w-[380px]"
+            >
+              {t('studyGoalCreatedTitle', { title: createdGoalCelebration.title })}
+            </h2>
+
+            <div className="mt-4 w-full max-w-[340px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-5 py-3.5 flex items-center justify-between gap-3">
+              <div className="text-start min-w-0">
+                <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                  {t('studyGoalHoverTargetDate')}
+                </div>
+                <div className="text-[13.5px] font-semibold text-[var(--text-primary)] tabular-nums mt-0.5 truncate">
+                  {formatPickerDisplayDate(createdGoalCelebration.targetDate, resolvedLang) ||
+                    createdGoalCelebration.targetDate}
+                </div>
+              </div>
+              <div className="text-end shrink-0">
+                {createdGoalCelebration.daysLeft > 0 ? (
+                  <span className="inline-flex items-baseline gap-1 tabular-nums">
+                    <span className="text-[28px] font-bold leading-none tracking-tight text-[var(--brand-text)]">
+                      {createdGoalCelebration.daysLeft}
+                    </span>
+                    <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">
+                      {t('daysUnit')}
+                    </span>
+                  </span>
+                ) : createdGoalCelebration.daysLeft === 0 ? (
+                  <span className="text-[16px] font-bold text-[var(--brand-text)]">
+                    {t('studyGoalTodayShort')}
+                  </span>
+                ) : (
+                  <span className="text-[14px] font-semibold text-[var(--text-muted)]">
+                    {t('studyGoalPassedShort')}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <p className="mt-3.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)] settings-helper-copy max-w-[360px]">
+              {createdGoalCelebration.hasBoundDecks
+                ? createdGoalCelebration.pacingStatus === 'behind' &&
+                  createdGoalCelebration.suggestedNewPerDayTotal > 0
+                  ? t('studyGoalCreatedSubBehind', {
+                      decks: createdGoalCelebration.deckCount,
+                      daily: createdGoalCelebration.suggestedNewPerDayTotal,
+                    })
+                  : t('studyGoalCreatedSubBound', {
+                      decks: createdGoalCelebration.deckCount,
+                    })
+                : t('studyGoalCreatedSubUnbound')}
+            </p>
+
+            <div className="mt-6 w-full max-w-[340px] flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatedGoalCelebration(null);
+                  setViewMode('overview');
+                }}
+                className="btn-secondary flex-1 !h-10 !rounded-xl !text-[13px] justify-center"
+              >
+                {t('studyGoalCreatedViewDetailBtn')}
+              </button>
+              <button
+                ref={createdDoneBtnRef}
+                type="button"
+                onClick={handleRequestClose}
+                className="btn-primary flex-1 !h-10 !rounded-xl !text-[13px] justify-center"
+              >
+                {t('studyGoalCreatedDoneBtn')}
+              </button>
+            </div>
+          </div>
+        ) : viewMode === 'form' ? (
           <form
             id="study-goal-form"
             noValidate

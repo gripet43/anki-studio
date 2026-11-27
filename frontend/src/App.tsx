@@ -22,6 +22,10 @@ import { ensureLanguageLoaded, isLanguageLoaded, isRtlLanguage, translate } from
 import { appActions, getAppState, setAppState, showToast, useAppStore } from './stores/useAppStore';
 import { isTypingTarget } from './utils/domTarget';
 import { buildThemeCssVars, resolveThemeMode } from './utils/themeTokens';
+import {
+  shouldTriggerWorkspaceSupportPrompt,
+  SUPPORT_PROMPT_WORKSPACE_SETTLE_MS,
+} from './utils/supportPrompt';
 import { isThemeViewTransitionActive } from './utils/viewTransition';
 import { isZenBlockedGlobalShortcut } from './utils/zenMode';
 
@@ -32,6 +36,8 @@ export const App: React.FC = () => {
   const {
     activeTab,
     profileGeneration,
+    isInitialSyncing,
+    syncing,
     inReviewMode,
     zenMode,
     cmdKOpen,
@@ -44,6 +50,10 @@ export const App: React.FC = () => {
     supportPromptModalOpen,
     studyGoalsModalOpen,
     inlineEditing,
+    supportPrompt,
+    supportPromptTaskCompleted,
+    dashboard,
+    envInfo,
     theme,
     systemDark,
     accentColor,
@@ -51,6 +61,8 @@ export const App: React.FC = () => {
     toastMessage,
     dayBoundary,
   } = useAppStore();
+
+  const workspacePromptTriggeredRef = useRef(false);
 
   const resolvedTheme = resolveThemeMode(theme, systemDark);
   const themeVars = useMemo(
@@ -272,6 +284,87 @@ export const App: React.FC = () => {
       if (timerId !== null) window.clearTimeout(timerId);
     };
   }, [dayBoundary?.available, dayBoundary?.dayCutoff, dayBoundary?.schedToday]);
+
+  // Calm Dashboard support prompt trigger for search, creation, organization, and partial-review users:
+  // waits until user settles back onto Dashboard with zero open dialogs/overlays/typing targets.
+  useEffect(() => {
+    if (workspacePromptTriggeredRef.current) return;
+    if (activeTab !== 'dashboard' || inReviewMode || zenMode) return;
+    const isBusyOrOverlayOpen =
+      isInitialSyncing ||
+      syncing ||
+      inlineEditing ||
+      cmdKOpen ||
+      quickAddOpen ||
+      Boolean(editingCardData) ||
+      settingsOpen ||
+      vacationModalOpen ||
+      icuModalOpen ||
+      customStudyModalOpen ||
+      supportPromptModalOpen ||
+      studyGoalsModalOpen;
+    const eligible = shouldTriggerWorkspaceSupportPrompt({
+      state: supportPrompt,
+      streakDays: dashboard.streak?.current ?? 0,
+      hasCompletedTaskInSession: supportPromptTaskCompleted,
+      zenMode,
+      inReviewMode,
+      isBusyOrOverlayOpen,
+      studioVersion: envInfo.studioVersion || '',
+    });
+    if (!eligible) return;
+
+    const timer = window.setTimeout(() => {
+      const live = getAppState();
+      const hasNativeDialogOpen =
+        typeof document !== 'undefined' && Boolean(document.querySelector('dialog[open]'));
+      const typingNow =
+        typeof document !== 'undefined' && isTypingTarget(document.activeElement);
+      const stillBusy =
+        live.isInitialSyncing ||
+        live.syncing ||
+        live.inlineEditing ||
+        live.cmdKOpen ||
+        live.quickAddOpen ||
+        Boolean(live.editingCardData) ||
+        live.settingsOpen ||
+        live.vacationModalOpen ||
+        live.icuModalOpen ||
+        live.customStudyModalOpen ||
+        live.supportPromptModalOpen ||
+        live.studyGoalsModalOpen ||
+        hasNativeDialogOpen ||
+        typingNow;
+      if (live.activeTab !== 'dashboard' || live.inReviewMode || live.zenMode || stillBusy) {
+        return;
+      }
+      workspacePromptTriggeredRef.current = true;
+      setAppState({ supportPromptTaskCompleted: false });
+      appActions.openSupportPromptModal(false, 'workspace');
+    }, SUPPORT_PROMPT_WORKSPACE_SETTLE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    activeTab,
+    isInitialSyncing,
+    syncing,
+    inReviewMode,
+    zenMode,
+    inlineEditing,
+    cmdKOpen,
+    quickAddOpen,
+    editingCardData,
+    settingsOpen,
+    vacationModalOpen,
+    icuModalOpen,
+    customStudyModalOpen,
+    supportPromptModalOpen,
+    studyGoalsModalOpen,
+    supportPrompt,
+    supportPromptTaskCompleted,
+    dashboard.streak?.current,
+    envInfo.studioVersion,
+  ]);
 
   // Global keyboard shortcuts:
   // - Cmd+Shift+Z / Ctrl+Shift+Z: Toggle Minimalist Zen Mode

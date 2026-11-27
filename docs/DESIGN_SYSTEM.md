@@ -11,7 +11,7 @@
 Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，参考 Apple HIG、Linear、Radix Colors 与 Material 3 Dark Theme 的工程实践：
 
 1. **安静优先（Calm First）**：界面服务于每日复习专注力，拒绝游戏化噪音、夸张动效和高饱和霓虹色。
-2. **默认纯净，氛围可选**：官方默认强调色 `indigo`（经典蓝）严格保持**纯中性极简画布 + 零装饰插画**；其余 7 套强调色各自绑定一套低干扰轻纸感底色与微插画氛围。
+2. **默认纯净画布，伴读插画可开关**：官方默认强调色 `indigo`（经典蓝）保持**纯中性极简画布**，其余 7 套强调色各自绑定一套低干扰轻纸感底色；全套 8 种配色均默认开启统一伴读小猫插画（可在「设置 → 外观」中随时一键关闭）。
 3. **语义原生与桌面手感**：优先使用原生 Web 语义控件（`<dialog>`、`<fieldset>`、`<details>`、`<input type="range">`、`role="tablist"`），适配 macOS / Windows / Linux 快捷键、窗口拖拽与 RTL 阅读方向。
 4. **内容与界面隔离**：界面主题绝不污染用户的 Anki 笔记内容（如表格内联样式），也不破坏第三方复杂卡片模板的原生排版。
 
@@ -49,7 +49,7 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
 
 | ID | 名称 | Light `--brand` | Dark `--brand` | 浅色纸感氛围 (`data-accent`) | 插画包 (`IllustrationPackId`) |
 |---|---|---|---|---|---|
-| `indigo`（默认） | 经典蓝 · Studio Blue | `#3076C3` | `#3E8AD9` | 净白默认画布（`#F4F4F6` / `#FFFFFF`） | `none`（**严格零插画**） |
+| `indigo`（默认） | 经典蓝 · Studio Blue | `#3076C3` | `#3E8AD9` | 净白默认画布（`#F4F4F6` / `#FFFFFF`） | `unified`（伴读小猫，默认开启、可关闭） |
 | `emerald` | 松石绿 · Sage | `#247A4F` | `#359A67` | 温润鼠尾暖纸（`#F3F2EC` / `#FCFBF8`） | `botanical`（植物手账） |
 | `cyan` | 雾海蓝 · Ocean | `#2B7ABF` | `#3783C6` | 晴空微雾纸（`#EEF3F7` / `#FAFDFE`） | `cloudscape`（云端纸飞机） |
 | `rose` | 赤陶粉 · Rose | `#C44D6C` | `#CB5775` | 晨雾柔粉纸（`#F5F1F2` / `#FFFCFD`） | `neko`（橘猫伴读） |

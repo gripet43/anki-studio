@@ -502,6 +502,7 @@ class BridgeRouter:
             "customNickname": cfg.get("custom_nickname", ""),
             "customAvatar": self._resolve_custom_avatar(cfg),
             "collapsedDeckIds": cfg.get("collapsed_deck_ids", []),
+            "deckOrderIds": cfg.get("deck_order_ids", []),
             "sidebarCollapsed": self.deck_service._coerce_bool(cfg.get("sidebar_collapsed"), False),
             "compatMode": self.deck_service._resolve_compat_mode(cfg),
             "sandboxNoteTypeIds": [str(x) for x in (cfg.get("sandbox_notetype_ids") or [])],
@@ -540,6 +541,15 @@ class BridgeRouter:
             patch["custom_nickname"] = str(data["customNickname"]).strip()
         if "collapsedDeckIds" in data and isinstance(data["collapsedDeckIds"], list):
             patch["collapsed_deck_ids"] = [str(x) for x in data["collapsedDeckIds"]]
+        if "deckOrderIds" in data and isinstance(data["deckOrderIds"], list):
+            seen_order: set[str] = set()
+            clean_order: List[str] = []
+            for item in data["deckOrderIds"]:
+                sid = str(item).strip()
+                if sid and sid not in seen_order:
+                    seen_order.add(sid)
+                    clean_order.append(sid)
+            patch["deck_order_ids"] = clean_order
         if "sidebarCollapsed" in data:
             patch["sidebar_collapsed"] = self.deck_service._coerce_bool(
                 data["sidebarCollapsed"], False
@@ -644,12 +654,19 @@ class BridgeRouter:
             norm = self.deck_service._normalize_support_prompt(
                 {"support_prompt": data["supportPrompt"] if isinstance(data["supportPrompt"], dict) else {}}
             )
-            patch["support_prompt"] = {
+            saved_support_prompt: Dict[str, Any] = {
                 "status": norm["status"],
                 "prompt_count": norm["promptCount"],
                 "last_prompted_at": norm["lastPromptedAt"],
                 "last_version": norm["lastVersion"],
             }
+            if norm.get("activeDays", 0) > 0:
+                saved_support_prompt["active_days"] = norm["activeDays"]
+            if norm.get("lastActiveDate"):
+                saved_support_prompt["last_active_date"] = norm["lastActiveDate"]
+            if norm.get("coreActionCount", 0) > 0:
+                saved_support_prompt["core_action_count"] = norm["coreActionCount"]
+            patch["support_prompt"] = saved_support_prompt
             cur_cfg = self._get_config()
             if isinstance(cur_cfg, dict):
                 cur_cfg.pop("support_prompt_status", None)
@@ -703,6 +720,7 @@ class BridgeRouter:
                 "customNickname": saved.get("custom_nickname", ""),
                 "customAvatar": self._resolve_custom_avatar(saved),
                 "collapsedDeckIds": saved.get("collapsed_deck_ids", []),
+                "deckOrderIds": saved.get("deck_order_ids", []),
                 "sidebarCollapsed": self.deck_service._coerce_bool(saved.get("sidebar_collapsed"), False),
                 "compatMode": self.deck_service._resolve_compat_mode(saved),
                 "sandboxNoteTypeIds": [str(x) for x in (saved.get("sandbox_notetype_ids") or [])],

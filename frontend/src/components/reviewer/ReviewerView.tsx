@@ -283,6 +283,9 @@ export const ReviewerView: React.FC = () => {
   const isSideDock = reviewDockPosition === 'side';
 
   const currentCard = reviewQueue[currentCardIndex] || reviewQueue[0];
+  const cardInstanceKey = currentCard
+    ? `${currentCard.id}:${sessionStudiedCount}:${currentCardIndex}`
+    : '';
   const canUndo = undoStack.length > 0;
 
   const [fieldsDraft, setFieldsDraft] = useState<Record<string, string>>(currentCard?.fields || {});
@@ -299,12 +302,20 @@ export const ReviewerView: React.FC = () => {
   const [displayPopoverOpen, setDisplayPopoverOpen] = useState(false);
   const [audioPopoverOpen, setAudioPopoverOpen] = useState(false);
   const [lightboxTarget, setLightboxTarget] = useState<LightboxTarget | null>(null);
-  const [swipingDir, setSwipingDir] = useState<'left' | 'right' | null>(null);
+  const [pendingSwipe, setPendingSwipe] = useState<{
+    dir: 'left' | 'right';
+    cardKey: string;
+  } | null>(null);
+  const swipingDir: 'left' | 'right' | null =
+    pendingSwipe && pendingSwipe.cardKey === cardInstanceKey ? pendingSwipe.dir : null;
   const [swipeFromGesture, setSwipeFromGesture] = useState(false);
   const [gestureFlyPose, setGestureFlyPose] = useState<SwipeVisualPose | null>(null);
   const [gestureFlyDurMs, setGestureFlyDurMs] = useState<number>(175);
   const swipeMachineRef = useRef(createSwipeGestureState());
   const swipeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const swipeAttemptSeqRef = useRef<number>(0);
+  const answerInFlightRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
   const springTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wheelSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nativeWatchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -455,7 +466,9 @@ export const ReviewerView: React.FC = () => {
       dragRafRef.current = null;
     }
     pendingPoseRef.current = null;
-    setSwipingDir(null);
+    swipeAttemptSeqRef.current += 1;
+    answerInFlightRef.current = false;
+    setPendingSwipe(null);
     setSwipeFromGesture(false);
     setGestureFlyPose(null);
     setGestureFlyDurMs(175);
@@ -514,7 +527,7 @@ export const ReviewerView: React.FC = () => {
         setActiveFieldKey(keys[0]);
       }
     }
-  }, [currentCard, editingField]);
+  }, [currentCard, cardInstanceKey, isSessionComplete, editingField]);
 
   useEffect(() => {
     if (inlineEditing) {
@@ -522,7 +535,9 @@ export const ReviewerView: React.FC = () => {
         clearTimeout(swipeTimerRef.current);
         swipeTimerRef.current = null;
       }
-      setSwipingDir(null);
+      swipeAttemptSeqRef.current += 1;
+      answerInFlightRef.current = false;
+      setPendingSwipe(null);
       if (activeInputRef.current) {
         activeInputRef.current.focus();
       }
@@ -766,7 +781,7 @@ export const ReviewerView: React.FC = () => {
 
   useLayoutEffect(() => {
     resetDragDomImmediate();
-  }, [currentCard?.id, resetDragDomImmediate]);
+  }, [cardInstanceKey, resetDragDomImmediate]);
 
   const gestureGuardRef = useRef({
     isSessionComplete,
@@ -795,8 +810,17 @@ export const ReviewerView: React.FC = () => {
 
   const triggerRateWithSwipe = useCallback(
     (ease: 1 | 2 | 3 | 4, gesturePose?: SwipeVisualPose | null, velocityX?: number) => {
-      if (swipingDir || gestureGuardRef.current.swipingDir) return;
+      if (
+        swipingDir ||
+        gestureGuardRef.current.swipingDir ||
+        answerInFlightRef.current ||
+        !cardInstanceKey
+      ) {
+        return;
+      }
       const fromGesture = Boolean(gesturePose);
+      const attemptId = ++swipeAttemptSeqRef.current;
+      const targetCardKey = cardInstanceKey;
       if (fromGesture) {
         appActions.trackFeature('swipe_gesture');
       }
@@ -805,7 +829,16 @@ export const ReviewerView: React.FC = () => {
         if (fromGesture) {
           lastCardChangeReasonRef.current = 'gesture';
         }
-        appActions.answerCurrentCard(ease);
+        answerInFlightRef.current = true;
+        void (async () => {
+          try {
+            await appActions.answerCurrentCard(ease);
+          } finally {
+            if (mountedRef.current && swipeAttemptSeqRef.current === attemptId) {
+              answerInFlightRef.current = false;
+            }
+          }
+        })();
         return;
       }
       if (springTimerRef.current) {
@@ -829,7 +862,7 @@ export const ReviewerView: React.FC = () => {
       const flyDurationMs = fromGesture ? computeSwipeFlyDurationMs(velocityX ?? 0) : 260;
       setGestureFlyDurMs(flyDurationMs);
       gestureGuardRef.current.swipingDir = dir;
-      setSwipingDir(dir);
+      setPendingSwipe({ dir, cardKey: targetCardKey });
       swipeTimerRef.current = setTimeout(() => {
         swipeTimerRef.current = null;
         if (dragRafRef.current !== null) {
@@ -849,14 +882,27 @@ export const ReviewerView: React.FC = () => {
           preserveCooldown: fromGesture,
         });
         lastCardChangeReasonRef.current = 'already_reset';
-        setSwipingDir(null);
-        setSwipeFromGesture(false);
-        setGestureFlyPose(null);
-        setGestureFlyDurMs(175);
-        appActions.answerCurrentCard(ease);
+        // Keep the finished card parked off-screen (animation-fill-mode: both) while async native
+        // IPC (`answer_card` + `continueReviewSession`) is in flight so it never rebounds onto the
+        // stage for a frame before the next card or Session Complete screen mounts.
+        answerInFlightRef.current = true;
+        void (async () => {
+          try {
+            await appActions.answerCurrentCard(ease);
+          } finally {
+            if (mountedRef.current && swipeAttemptSeqRef.current === attemptId) {
+              answerInFlightRef.current = false;
+              gestureGuardRef.current.swipingDir = null;
+              setPendingSwipe((prev) => (prev?.cardKey === targetCardKey ? null : prev));
+              setSwipeFromGesture(false);
+              setGestureFlyPose(null);
+              setGestureFlyDurMs(175);
+            }
+          }
+        })();
       }, flyDurationMs);
     },
-    [swipingDir, resetDragDomImmediate]
+    [swipingDir, cardInstanceKey, resetDragDomImmediate]
   );
 
   const applySwipeReleaseDecision = useCallback(
@@ -1780,7 +1826,11 @@ export const ReviewerView: React.FC = () => {
   // 组件卸载（返回首页 / 切页签 / 完成复习）时兜底停掉原生音频：
   // 音频由 Anki 的 AVPlayer 播放，不随 React 组件销毁而停止。
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      swipeAttemptSeqRef.current += 1;
+      answerInFlightRef.current = false;
       if (swipeTimerRef.current) clearTimeout(swipeTimerRef.current);
       appActions.stopAudio();
     };
@@ -1832,7 +1882,7 @@ export const ReviewerView: React.FC = () => {
         return;
       }
       supportModalTriggeredRef.current = true;
-      appActions.openSupportPromptModal(false);
+      appActions.openSupportPromptModal(false, 'review');
     }, 800);
     return () => window.clearTimeout(timer);
   }, [
@@ -1873,7 +1923,7 @@ export const ReviewerView: React.FC = () => {
         ? Math.max(1, Math.ceil((activeSnoozedEntries[0].dueAtMs - snoozeClockMs) / 60000))
         : 0;
     return (
-      <div className={`fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ui-view-enter ${screenBg}`}>
+      <div className={`fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ${screenBg}`}>
         <header
           onMouseDown={startWindowDrag}
           onDoubleClick={handleWindowDoubleClick}
@@ -1926,7 +1976,7 @@ export const ReviewerView: React.FC = () => {
         </header>
 
         <main className="reviewer-complete-main">
-          <article className={`reviewer-card-shell reviewer-complete-card rounded-[24px] border ${cardContainerSurface}`}>
+          <article className={`reviewer-card-shell reviewer-complete-card ui-card-enter rounded-[24px] border ${cardContainerSurface}`}>
             {hasIllustrationPack(accentColor, showIllustrations) ? (
               <CelebrationIllustration accentColor={accentColor} isDark={isDark} />
             ) : (
@@ -3472,7 +3522,7 @@ export const ReviewerView: React.FC = () => {
               {/* Floating Flashcard — Strict Light/Dark Adaptation + Trackpad Drag & Directional Swipe-Out */}
               <div
                 ref={cardShellRef}
-                key={currentCard.id}
+                key={cardInstanceKey}
                 data-reviewer-swipe={swipingDir || 'none'}
                 data-swipe-from-gesture={swipeFromGesture ? 'true' : 'false'}
                 data-swipe-axis="idle"

@@ -293,14 +293,12 @@ class DeckService:
 
     @classmethod
     def _resolve_show_illustrations(cls, cfg: Dict[str, Any]) -> bool:
-        """Resolves illustration toggle: explicit bool wins; otherwise OFF for default 'indigo' and ON for other accents."""
+        """Resolves illustration toggle: explicit bool wins; defaults to True across all accents (including indigo)."""
         if not isinstance(cfg, dict):
-            return False
-        accent = str(cfg.get("accent_color") or "indigo").strip().lower()
-        default_val = accent != "indigo"
+            return True
         if "show_illustrations" not in cfg or cfg.get("show_illustrations") is None:
-            return default_val
-        return cls._coerce_bool(cfg.get("show_illustrations"), default_val)
+            return True
+        return cls._coerce_bool(cfg.get("show_illustrations"), True)
 
     @classmethod
     def _resolve_show_dashboard_tips(cls, cfg: Dict[str, Any]) -> bool:
@@ -449,12 +447,55 @@ class DeckService:
                 else raw_obj.get("last_version", "")
             )
             last_version = str(raw_ver or "").strip()[:32]
-            return {
+            try:
+                raw_active_days = int(
+                    raw_obj.get("activeDays")
+                    if raw_obj.get("activeDays") is not None
+                    else raw_obj.get("active_days", 0)
+                )
+            except (TypeError, ValueError):
+                raw_active_days = 0
+            active_days = max(0, min(36500, raw_active_days))
+            raw_last_active = (
+                raw_obj.get("lastActiveDate")
+                if raw_obj.get("lastActiveDate") is not None
+                else raw_obj.get("last_active_date", "")
+            )
+            last_active_candidate = str(raw_last_active or "").strip()
+            last_active_date = (
+                last_active_candidate
+                if (
+                    len(last_active_candidate) == 10
+                    and last_active_candidate[4] == "-"
+                    and last_active_candidate[7] == "-"
+                    and last_active_candidate[:4].isdigit()
+                    and last_active_candidate[5:7].isdigit()
+                    and last_active_candidate[8:10].isdigit()
+                )
+                else ""
+            )
+            try:
+                raw_core_actions = int(
+                    raw_obj.get("coreActionCount")
+                    if raw_obj.get("coreActionCount") is not None
+                    else raw_obj.get("core_action_count", 0)
+                )
+            except (TypeError, ValueError):
+                raw_core_actions = 0
+            core_action_count = max(0, min(1_000_000, raw_core_actions))
+            normalized: Dict[str, Any] = {
                 "status": status,
                 "promptCount": prompt_count,
                 "lastPromptedAt": last_prompted_at,
                 "lastVersion": last_version,
             }
+            if active_days > 0:
+                normalized["activeDays"] = active_days
+            if last_active_date:
+                normalized["lastActiveDate"] = last_active_date
+            if core_action_count > 0:
+                normalized["coreActionCount"] = core_action_count
+            return normalized
 
         legacy = str((cfg or {}).get("support_prompt_status") or "idle").strip().lower()
         legacy_map = {
@@ -685,6 +726,7 @@ class DeckService:
                     "customNickname": cfg.get("custom_nickname", ""),
                     "customAvatar": resolve_custom_avatar(cfg, avatars_dir=self._avatars_dir),
                     "collapsedDeckIds": cfg.get("collapsed_deck_ids", []),
+                    "deckOrderIds": cfg.get("deck_order_ids", []),
                     "sidebarCollapsed": self._coerce_bool(cfg.get("sidebar_collapsed"), False),
                     "compatMode": self._resolve_compat_mode(cfg),
                     "sandboxNoteTypeIds": [str(x) for x in (cfg.get("sandbox_notetype_ids") or [])],
@@ -1063,8 +1105,32 @@ class DeckService:
 
         compute_subtree_stats(tree)
 
+        cfg = self._get_config() or {}
+        raw_order = cfg.get("deck_order_ids")
+        order_rank: Dict[str, int] = {}
+        if isinstance(raw_order, list):
+            for idx, item in enumerate(raw_order):
+                sid = str(item).strip()
+                if sid and sid not in order_rank:
+                    order_rank[sid] = idx
+
+        def sort_children(children):
+            items = list(children or [])
+            if not order_rank or len(items) <= 1:
+                return items
+            return [
+                child
+                for _, child in sorted(
+                    enumerate(items),
+                    key=lambda pair: (
+                        order_rank.get(str(int(getattr(pair[1], "deck_id", 0))), 1_000_000_000),
+                        pair[0],
+                    ),
+                )
+            ]
+
         def traverse(node, depth=0, parent_name="", parent_id=None):
-            for child in getattr(node, "children", []):
+            for child in sort_children(getattr(node, "children", [])):
                 did = int(child.deck_id)
                 name = child.name
                 full_name = f"{parent_name}::{name}" if parent_name else name
@@ -2819,6 +2885,7 @@ class DeckService:
                 "customNickname": cfg.get("custom_nickname", ""),
                 "customAvatar": resolve_custom_avatar(cfg, avatars_dir=avatars_dir),
                 "collapsedDeckIds": cfg.get("collapsed_deck_ids", []),
+                "deckOrderIds": cfg.get("deck_order_ids", []),
                 "sidebarCollapsed": cls._coerce_bool(cfg.get("sidebar_collapsed"), False),
                 "compatMode": cls._resolve_compat_mode(cfg),
                 "sandboxNoteTypeIds": [str(x) for x in (cfg.get("sandbox_notetype_ids") or [])],

@@ -384,6 +384,9 @@ export interface SupportPromptState {
   promptCount: number;
   lastPromptedAt: number;
   lastVersion: string;
+  activeDays?: number;
+  lastActiveDate?: string;
+  coreActionCount?: number;
 }
 export type ReviewContentScale = 90 | 100 | 115 | 130 | 150;
 export const REVIEW_CONTENT_SCALES: readonly ReviewContentScale[] = [90, 100, 115, 130, 150] as const;
@@ -423,6 +426,8 @@ export interface UserPreferences {
   /** 本地个人头像配置（不随 AnkiWeb 同步）。 */
   customAvatar?: CustomAvatarConfig;
   collapsedDeckIds: string[];
+  /** 用户在牌组管理页自定义的牌组同级排序 ID 列表（按 Profile 隔离持久化）。 */
+  deckOrderIds?: string[];
   /** 左侧主导航栏是否收起为紧凑图标栏（全局界面偏好）。 */
   sidebarCollapsed?: boolean;
   /** 全局原生沙盒兼容模式开关（开启后所有复习卡片统一走沙盒兼容渲染）。 */

@@ -33,11 +33,21 @@ export function hasIllustrationPack(
   return Boolean(effective);
 }
 
+export interface GreetingVignetteProps extends IllustrationProps {
+  /** 今日待办已全部清空且今日完成过复习时切换为「下班喝茶猫」彩蛋形态 */
+  allDone?: boolean;
+}
+
 /**
  * 位点 A · 首页问候右侧水印插画（Placement A · 贴合问候语向中部留白渐变淡出，避开长昵称重叠）。
- * 所有 8 套配色（含经典蓝）均共用统一伴读小猫插画，仅受「显示插画」开关控制。
+ * 所有 8 套配色（含经典蓝）均共用统一伴读小猫插画，仅受「显示插画」开关控制；
+ * 今日任务全部完成后自动切换为合书捧茶的「下班猫」彩蛋。
  */
-export const GreetingVignette: React.FC<IllustrationProps> = ({ accentColor, enabled }) => {
+export const GreetingVignette: React.FC<GreetingVignetteProps> = ({
+  accentColor,
+  enabled,
+  allDone = false,
+}) => {
   const { showIllustrations } = useAppStore();
   if (!(enabled ?? showIllustrations)) return null;
 
@@ -47,8 +57,9 @@ export const GreetingVignette: React.FC<IllustrationProps> = ({ accentColor, ena
       aria-hidden="true"
     >
       <div
-        className="greeting-watermark-glyph"
+        className={`greeting-watermark-glyph${allDone ? ' greeting-watermark-glyph--done' : ''}`}
         data-accent={accentColor}
+        data-done={allDone ? 'true' : 'false'}
       />
     </div>
   );
@@ -285,6 +296,153 @@ export const EmptyStateIllustration: React.FC<IllustrationProps> = ({
     >
       <div
         className="empty-illustration-glyph"
+        data-accent={accentColor}
+      />
+    </div>
+  );
+};
+
+/**
+ * 位点 D3 · 成功新建学习倒计时仪式页中心插画。
+ * 伴读小猫高举目标小旗立于星标台历与沙漏旁；开启「显示插画」时渲染，关闭时回退至极简徽章。
+ */
+export const CountdownCreatedIllustration: React.FC<IllustrationProps> = ({
+  accentColor,
+  enabled,
+}) => {
+  const { showIllustrations } = useAppStore();
+  if (!(enabled ?? showIllustrations)) return null;
+
+  return (
+    <div
+      className="countdown-illustration-stage w-[224px] h-[140px] max-w-full mx-auto flex items-center justify-center"
+      aria-hidden="true"
+    >
+      <div
+        className="countdown-illustration-glyph"
+        data-accent={accentColor}
+      />
+    </div>
+  );
+};
+
+/**
+ * 位点 D4 · 休假静休圣殿（Vacation Sanctuary）主插画：摘下圆眼镜蜷在软垫打盹的伴读猫。
+ */
+export const VacationNapIllustration: React.FC<IllustrationProps> = ({
+  accentColor,
+  enabled,
+}) => {
+  const { showIllustrations } = useAppStore();
+  if (!(enabled ?? showIllustrations)) return null;
+
+  return (
+    <div
+      className="vacation-illustration-stage w-[240px] h-[152px] max-w-full mx-auto flex items-center justify-center"
+      aria-hidden="true"
+    >
+      <div
+        className="vacation-illustration-glyph"
+        data-accent={accentColor}
+      />
+    </div>
+  );
+};
+
+/**
+ * 位点 D5 · 卡片库空状态 / 搜不到结果：举着放大镜在闪卡堆里认真寻找的侦探猫。
+ */
+export const SearchEmptyIllustration: React.FC<IllustrationProps> = ({
+  accentColor,
+  enabled,
+}) => {
+  const { showIllustrations } = useAppStore();
+  if (!(enabled ?? showIllustrations)) return null;
+
+  return (
+    <div
+      className="search-empty-illustration-stage w-[168px] h-[112px] max-w-full mx-auto mb-1 flex items-center justify-center"
+      aria-hidden="true"
+    >
+      <div
+        className="search-empty-illustration-glyph"
+        data-accent={accentColor}
+      />
+    </div>
+  );
+};
+
+export interface BacklogReliefIllustrationProps extends IllustrationProps {
+  /** 紧凑模式（用于雪崩减负方案 Before -> After 预览栏中段） */
+  compact?: boolean;
+}
+
+/**
+ * 位点 D6 · 雪崩减负 / 减负记录空态：把积压卡片码成三小摞平缓台阶的温柔理卡猫。
+ */
+export const BacklogReliefIllustration: React.FC<BacklogReliefIllustrationProps> = ({
+  accentColor,
+  enabled,
+  compact = false,
+}) => {
+  const { showIllustrations } = useAppStore();
+  if (!(enabled ?? showIllustrations)) return null;
+
+  return (
+    <div
+      className={`rescue-illustration-stage ${
+        compact ? 'w-[126px] h-[74px] hidden sm:flex shrink-0' : 'w-[196px] h-[116px] mx-auto flex'
+      } max-w-full items-center justify-center`}
+      aria-hidden="true"
+    >
+      <div
+        className="rescue-illustration-glyph"
+        data-accent={accentColor}
+      />
+    </div>
+  );
+};
+
+/**
+ * 位点 D7 · 统计页零复习数据空态：坐在笔记本旁抬头仰望上升星轨曲线的观星猫。
+ */
+export const StatsEmptyIllustration: React.FC<IllustrationProps> = ({
+  accentColor,
+  enabled,
+}) => {
+  const { showIllustrations } = useAppStore();
+  if (!(enabled ?? showIllustrations)) return null;
+
+  return (
+    <div
+      className="stats-empty-illustration-stage w-[184px] h-[116px] max-w-full mx-auto flex items-center justify-center"
+      aria-hidden="true"
+    >
+      <div
+        className="stats-empty-illustration-glyph"
+        data-accent={accentColor}
+      />
+    </div>
+  );
+};
+
+/**
+ * 位点 D8 · 好评致谢页（SupportPromptModal thanks）：捧着大爱心眯眼微笑的致谢猫。
+ */
+export const ThanksHeartIllustration: React.FC<IllustrationProps> = ({
+  accentColor,
+  enabled,
+}) => {
+  const { showIllustrations } = useAppStore();
+  if (!(enabled ?? showIllustrations)) return null;
+
+  return (
+    <div
+      className="thanks-illustration-stage w-[180px] h-[120px] max-w-full mx-auto flex items-center justify-center"
+      aria-hidden="true"
+    >
+      <div
+        className="thanks-illustration-glyph"
         data-accent={accentColor}
       />
     </div>

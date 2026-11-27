@@ -30,6 +30,7 @@ import {
   GreetingVignette,
   hasIllustrationPack,
   ThemedDeckEmblem,
+  VacationNapIllustration,
 } from '../common/ThemeIllustrations';
 import { StreakFlameBackdrop } from './StreakFlameBackdrop';
 import { SyncStatusPill } from './SyncStatusPill';
@@ -270,7 +271,7 @@ export const DashboardView: React.FC = () => {
       : `, ${dashboard.userName}`
     : '';
   const formattedDateDisplay = useMemo(
-    () => dashboard.dateDisplay.replace(/(\d+)\s*月\s*(\d+)\s*日\s+/, '$1 月 $2 日 · '),
+    () => dashboard.dateDisplay.replace(/(\d+)\s*月\s*(\d+)\s*日(?:\s*·)?(\s+)/, '$1月$2日 '),
     [dashboard.dateDisplay]
   );
   const studyGoalsList = dashboard.studyGoals?.goals || [];
@@ -383,13 +384,13 @@ export const DashboardView: React.FC = () => {
                   and the adjacent GreetingVignette cat illustration never jumps. */}
               <div
                 aria-hidden={isSyncPending || syncJustFinished || undefined}
-                className={`col-start-1 row-start-1 dashboard-date-row flex items-center gap-2 flex-wrap ${
+                className={`col-start-1 row-start-1 dashboard-date-row flex items-center gap-3 flex-wrap ${
                   isSyncPending || syncJustFinished
                     ? 'invisible pointer-events-none select-none'
                     : ''
                 }`}
               >
-                <p className={`text-[13px] ${subText} font-medium`}>
+                <p className={`dashboard-date-text text-[13px] ${subText} font-medium tabular-nums`}>
                   {formattedDateDisplay}
                 </p>
                 {!(isVacationActive && !peekNormalDashboard) && (
@@ -413,11 +414,22 @@ export const DashboardView: React.FC = () => {
                       ? t('studyGoalHoverVerdictBehind', { n: pacing.suggestedNewPerDayTotal })
                       : t('studyGoalHoverVerdictOnTrack');
 
+                    const isCountdownActive =
+                      !primaryStudyGoal.isToday &&
+                      !primaryStudyGoal.isPassed &&
+                      primaryStudyGoal.daysLeft > 0;
+                    const headerParts = isCountdownActive
+                      ? t('studyGoalHeaderCountdown', {
+                          title: '__TITLE__',
+                          n: '__N__',
+                        })
+                          .split(/(__TITLE__|__N__)/g)
+                          .filter(Boolean)
+                      : null;
+
                     return (
                       <>
-                        <span aria-hidden="true" className={`text-[12px] opacity-45 ${subText}`}>
-                          ·
-                        </span>
+                        <span aria-hidden="true" className="dashboard-date-divider" />
                         <HoverCard
                           size="md"
                           side="bottom"
@@ -428,7 +440,7 @@ export const DashboardView: React.FC = () => {
                             <div className="space-y-2.5 text-[11.5px]">
                               <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0">
-                                  <div className="font-semibold text-[var(--text-primary)] truncate">
+                                  <div className="font-semibold text-[var(--text-primary)] break-words leading-snug">
                                     {primaryStudyGoal.title}
                                   </div>
                                   <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
@@ -513,31 +525,48 @@ export const DashboardView: React.FC = () => {
                             }
                             className="dashboard-goal-pill"
                           >
-                            <svg
-                              className="w-3 h-3 shrink-0 opacity-80"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              aria-hidden="true"
-                            >
-                              <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
-                              <line x1="4" y1="22" x2="4" y2="15" />
-                            </svg>
-                            <span className="truncate">{primaryStudyGoal.title}</span>
-                            <span aria-hidden="true" className="opacity-45">
-                              ·
-                            </span>
-                            <span className="font-semibold tabular-nums shrink-0">
-                              {countdownText}
-                            </span>
+                            {headerParts ? (
+                              headerParts.map((part, idx) =>
+                                part === '__TITLE__' ? (
+                                  <span
+                                    key={idx}
+                                    className="dashboard-goal-pill-title min-w-0 truncate"
+                                  >
+                                    {primaryStudyGoal.title}
+                                  </span>
+                                ) : part === '__N__' ? (
+                                  <span
+                                    key={idx}
+                                    className="dashboard-goal-pill-days tabular-nums shrink-0"
+                                  >
+                                    {primaryStudyGoal.daysLeft}
+                                  </span>
+                                ) : (
+                                  <span key={idx} className="dashboard-goal-pill-meta shrink-0">
+                                    {part}
+                                  </span>
+                                )
+                              )
+                            ) : (
+                              <>
+                                <span className="dashboard-goal-pill-title min-w-0 truncate">
+                                  {primaryStudyGoal.title}
+                                </span>
+                                <span className="dashboard-goal-pill-meta shrink-0"> </span>
+                                <span className="dashboard-goal-pill-days shrink-0">
+                                  {countdownText}
+                                </span>
+                              </>
+                            )}
                             {goalWarn && (
-                              <span
-                                aria-hidden="true"
-                                className="w-1.5 h-1.5 rounded-full bg-[var(--status-warning)] shrink-0"
-                              />
+                              <>
+                                {' '}
+                                <span
+                                  aria-hidden="true"
+                                  className="ms-1.5 w-1.5 h-1.5 rounded-full bg-[var(--status-warning)] shrink-0"
+                                />
+                                <span className="sr-only">{verdictText}</span>
+                              </>
                             )}
                           </button>
                         </HoverCard>
@@ -577,7 +606,11 @@ export const DashboardView: React.FC = () => {
               ) : null}
             </div>
           </div>
-          <GreetingVignette accentColor={accentColor} isDark={isDark} />
+          <GreetingVignette
+            accentColor={accentColor}
+            isDark={isDark}
+            allDone={!isInitialSyncing && totalPending === 0 && dashboard.todayStats.completed > 0}
+          />
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 shrink-0 ms-auto">
@@ -631,8 +664,11 @@ export const DashboardView: React.FC = () => {
             }}
           />
 
-          {/* Bespoke Minimalist Zen Sanctuary Illustration */}
+          {/* Bespoke Minimalist Zen Sanctuary Illustration (Cat Nap when illustrations enabled) */}
           <div className="relative mb-6 select-none">
+            {hasIllustrationPack(accentColor, showIllustrations) ? (
+              <VacationNapIllustration accentColor={accentColor} isDark={isDark} />
+            ) : (
             <svg
               width="240"
               height="152"
@@ -772,6 +808,7 @@ export const DashboardView: React.FC = () => {
               <circle cx="184" cy="70" r="2" fill="currentColor" className="text-[var(--brand)] opacity-45" />
               <circle cx="116" cy="34" r="1.5" fill="currentColor" className="text-[var(--status-warning)] opacity-55" />
             </svg>
+            )}
           </div>
 
           {/* Serene Headline & Single-Line Whisper Status */}

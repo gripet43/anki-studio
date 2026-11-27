@@ -272,9 +272,27 @@ test('DashboardView and StudyGoalsModal render countdown triggers, capsule warni
       },
     });
     const goalHtml = renderToStaticMarkup(React.createElement(DashboardView));
-    ok(goalHtml.includes('dashboard-goal-pill'), 'Dashboard renders goal capsule when goal exists');
-    ok(goalHtml.includes('考研初试'), 'Capsule displays goal title');
+    ok(goalHtml.includes('dashboard-goal-pill'), 'Dashboard renders goal trigger when goal exists');
+    ok(goalHtml.includes('11月23日 周一'), 'Date display removes redundant middle dot and extra CJK spacing');
+    ok(goalHtml.includes('dashboard-date-divider'), 'Date row separates date and goal countdown with hairline divider');
+    ok(
+      goalHtml.includes('dashboard-goal-pill-meta') &&
+        goalHtml.includes('dashboard-goal-pill-title min-w-0 truncate') &&
+        goalHtml.includes('dashboard-goal-pill-days'),
+      'Goal countdown separates prefix/unit meta, truncatable title (min-w-0), and highlighted days figure'
+    );
+    ok(
+      goalHtml.includes('>距</span>') &&
+        goalHtml.includes('>考研初试</span>') &&
+        goalHtml.includes('>10</span>') &&
+        goalHtml.includes('> 天</span>'),
+      'zh-CN header renders natural inline copy 距考研初试 10 天 with only the number accented'
+    );
     ok(goalHtml.includes('bg-[var(--status-warning)]'), 'Behind goal renders subtle warning dot');
+    ok(
+      goalHtml.includes('class="sr-only"'),
+      'Behind goal includes sr-only text so pacing status is not conveyed by color alone'
+    );
 
     // 3. Vacation Sanctuary hides countdown capsule completely
     setAppState({

@@ -64,6 +64,10 @@ const editorSrc = readText(
   path.resolve(ADDON_ROOT, 'frontend/src/components/quick-add/CardEditorModal.tsx'));
 const appSrc = readText(
   path.resolve(ADDON_ROOT, 'frontend/src/App.tsx'));
+const decksSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/decks/DecksView.tsx'));
+const deckOrderUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/deckOrder.ts'));
 
 function assert(condition, msg) {
   if (!condition) {
@@ -1570,14 +1574,14 @@ assert(
   'Item #56: Compiled web/assets/index.css must include unified greeting watermark mask rules, 0.44/0.52 opacities, forced-colors rule, and clean resolved URLs'
 );
 
-// Item #57: 设置「显示插画」开关与前后端偏好持久化、全插画门控联查守卫（经典蓝默认关闭、其余配色默认开启）
+// Item #57: 设置「显示插画」开关与前后端偏好持久化、全插画门控联查守卫（全套 8 色默认开启、支持随时关闭）
 assert(
   routerPySrc.includes('"showIllustrations"') &&
     routerPySrc.includes('"show_illustrations"') &&
     deckSrc.includes('"showIllustrations"') &&
     deckSrc.includes('def _resolve_show_illustrations') &&
     pycmdSrc.includes('showIllustrations?: boolean') &&
-    storeSrc.includes('showIllustrations: false') &&
+    storeSrc.includes('showIllustrations: true') &&
     storeSrc.includes('defaultShowIllustrationsForAccent') &&
     settingsSrc.includes("t('settingsShowIllustrationsLabel')") &&
     settingsSrc.includes('anki-switch-sm') &&
@@ -1955,6 +1959,9 @@ assert(
     !supportModalSrc.includes('role="dialog"') &&
     !supportModalSrc.includes('aria-modal') &&
     supportModalSrc.includes('support-dialog') &&
+    supportModalSrc.includes('ThanksHeartIllustration') &&
+    supportModalSrc.includes('CelebrationIllustration') &&
+    supportModalSrc.includes('support-like-step-note') &&
     supportModalSrc.includes('support-like-hero-badge') &&
     supportModalSrc.includes('support-like-hero-emoji') &&
     supportModalSrc.includes('support-heart-svg') &&
@@ -1971,6 +1978,7 @@ assert(
     indexCssSrc.includes('dialog.support-dialog::backdrop') &&
     indexCssSrc.includes('transition-behavior: allow-discrete;') &&
     cssBundle.includes('support-dialog') &&
+    cssBundle.includes('support-like-step-note') &&
     cssBundle.includes('support-like-hero-badge') &&
     cssBundle.includes('support-like-hero-emoji') &&
     cssBundle.includes('support-heart-svg') &&
@@ -1979,11 +1987,12 @@ assert(
     !cssBundle.includes('support-ankiweb-guide') &&
     !cssBundle.includes('.reviewer-support-note') &&
     jsBundle.includes('support-dialog') &&
+    jsBundle.includes('support-like-step-note') &&
     jsBundle.includes('support-like-hero-badge') &&
     jsBundle.includes('support-heart-svg') &&
     jsBundle.includes('support-rate-inline-badge') &&
     jsBundle.includes('aboutAnkiwebLikeHint'),
-  'SupportPromptModal must use native <dialog closedby="closerequest"> with emoji thumbs-up hero, merged Rate This CTA button, no redundant Maybe Later or dev Dashboard test button, and clean AnkiWeb URL in both source and compiled web/'
+  'SupportPromptModal must use native <dialog closedby="closerequest"> with mascot illustrations on like/thanks stages, fallback emoji badge when illustrations are off, micro-guide Rate This pill, no redundant Maybe Later or dev Dashboard test button, and clean AnkiWeb URL in both source and compiled web/'
 );
 
 const linuxSandboxFrameSrc = readText(
@@ -2074,6 +2083,8 @@ assert(
     studyGoalsModalSrc.includes('<search className="study-goal-deck-search') &&
     studyGoalsModalSrc.includes('el.indeterminate = isIndeterminate') &&
     studyGoalsModalSrc.includes('studyGoalUnsavedPrompt') &&
+    studyGoalsModalSrc.includes('CountdownCreatedIllustration') &&
+    studyGoalsModalSrc.includes('study-goal-created-stage') &&
     studyGoalsUtilSrc.includes('selectPrimaryStudyGoal') &&
     studyGoalsUtilSrc.includes('computeLiveGoalPreview') &&
     studyGoalsUtilSrc.includes('buildStudyGoalTimelineSegments') &&
@@ -2091,10 +2102,32 @@ assert(
     cssBundle.includes('study-goal-timeline') &&
     cssBundle.includes('study-goal-range-slider') &&
     cssBundle.includes('study-goal-deck-search') &&
+    cssBundle.includes('study-goal-created-stage') &&
+    cssBundle.includes('countdown-illustration-glyph') &&
+    cssBundle.includes('countdown-unified-2x.png') &&
+    cssBundle.includes('greeting-watermark-glyph--done') &&
+    cssBundle.includes('greeting-done-unified-2x.png') &&
+    cssBundle.includes('vacation-illustration-glyph') &&
+    cssBundle.includes('vacation-unified-2x.png') &&
+    cssBundle.includes('search-empty-illustration-glyph') &&
+    cssBundle.includes('search-empty-unified-2x.png') &&
+    cssBundle.includes('rescue-illustration-glyph') &&
+    cssBundle.includes('rescue-unified-2x.png') &&
+    cssBundle.includes('stats-empty-illustration-glyph') &&
+    cssBundle.includes('stats-empty-unified-2x.png') &&
+    cssBundle.includes('thanks-illustration-glyph') &&
+    cssBundle.includes('thanks-unified-2x.png') &&
     cssBundle.includes('dashboard-goal-pill') &&
     jsBundle.includes('study-goals-dialog') &&
     jsBundle.includes('study-goals-stepper') &&
     jsBundle.includes('study-goal-timeline') &&
+    jsBundle.includes('study-goal-created-stage') &&
+    jsBundle.includes('countdown-illustration-glyph') &&
+    jsBundle.includes('vacation-illustration-glyph') &&
+    jsBundle.includes('search-empty-illustration-glyph') &&
+    jsBundle.includes('rescue-illustration-glyph') &&
+    jsBundle.includes('stats-empty-illustration-glyph') &&
+    jsBundle.includes('thanks-illustration-glyph') &&
     jsBundle.includes('studyGoalUnsavedPrompt') &&
     jsBundle.includes('dashboard-goal-pill') &&
     jsBundle.includes('save_study_goals'),
@@ -2149,5 +2182,46 @@ for (const file of allComponentFiles) {
     `${rel} must use <StudioDatePicker> instead of native date/time input or showPicker() (prevents macOS Qt6 libqcocoa SIGSEGV)`
   );
 }
+
+// Regression guard: finishing the last card must never flash either (a) the finished card rebounding
+// during async native IPC (`answer_card` + `continueReviewSession`) or (b) the underlying workspace
+// bleeding through a `ui-view-enter` opacity:0 fullscreen backdrop on the Session Complete screen.
+assert(
+  reviewerSrc.includes('const cardInstanceKey =') &&
+    reviewerSrc.includes('pendingSwipe && pendingSwipe.cardKey === cardInstanceKey') &&
+    reviewerSrc.includes('await appActions.answerCurrentCard(ease)') &&
+    !reviewerSrc.includes('fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ui-view-enter') &&
+    reviewerSrc.includes('reviewer-card-shell reviewer-complete-card ui-card-enter') &&
+    zenReviewSrc.includes('const cardInstanceKey =') &&
+    zenReviewSrc.includes('dissolvingCardKey && dissolvingCardKey === cardInstanceKey') &&
+    zenReviewSrc.includes('await appActions.answerCurrentCard(ease') &&
+    !zenReviewSrc.includes('zen-sanctuary-bg zen-review-shell fixed inset-0 z-30 flex flex-col select-none overflow-hidden ui-view-enter') &&
+    zenReviewSrc.includes('zen-complete-stage ui-view-enter') &&
+    jsBundle.includes('reviewer-complete-card ui-card-enter') &&
+    jsBundle.includes('zen-complete-stage ui-view-enter'),
+  'ReviewerView and ZenReviewView must hold finished-card exit state across async answerCurrentCard IPC and keep completion fullscreen backdrops opaque without ui-view-enter'
+);
+
+// Deck Management drag-to-reorder + Reset order regression guard (Pointer Events + Profile-scoped deckOrderIds)
+assert(
+  deckOrderUtilSrc.includes('applyDeckOrder') &&
+    deckOrderUtilSrc.includes('resolveDropSiblingTarget') &&
+    decksSrc.includes('deck-drag-handle') &&
+    decksSrc.includes('data-deck-row-id') &&
+    decksSrc.includes('deck-reset-order-btn') &&
+    decksSrc.includes('aria-live="polite"') &&
+    !decksSrc.includes('draggable=') &&
+    storeSrc.includes('deckOrderIds') &&
+    storeSrc.includes('reorderDecks') &&
+    storeSrc.includes('resetDeckOrder') &&
+    cssBundle.includes('deck-drag-handle') &&
+    cssBundle.includes('deck-drop-before') &&
+    cssBundle.includes('deck-drop-after') &&
+    cssBundle.includes('deck-reset-order-btn') &&
+    jsBundle.includes('deck-drag-handle') &&
+    jsBundle.includes('deck-reset-order-btn') &&
+    jsBundle.includes('deckOrderIds'),
+  'DecksView drag-to-reorder handle, subtree drop indicators, reset order button, and store deckOrderIds persistence must exist in source and compiled web/ without HTML5 draggable'
+);
 
 console.log('[Part 1 Guardrails + 9 UX Enhancements Audit Suite] ALL CHECKS PASSED!');
