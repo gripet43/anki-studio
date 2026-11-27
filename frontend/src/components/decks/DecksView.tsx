@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DeckItem, DeckOptionsData } from '../../bridge/pycmd';
+import { DeckItem, DeckLimitScope, DeckOptionsData } from '../../bridge/pycmd';
 import { usePresence } from '../../hooks/usePresence';
 import { translate } from '../../i18n/translations';
 import { appActions, setAppState, useAppStore } from '../../stores/useAppStore';
@@ -59,6 +59,7 @@ export const DecksView: React.FC = () => {
   const activeOptionsDeck = editingOptionsDeck || lastOptionsDeckRef.current;
   const [optNewPerDay, setOptNewPerDay] = useState<number>(20);
   const [optRevPerDay, setOptRevPerDay] = useState<number>(200);
+  const [optLimitScope, setOptLimitScope] = useState<DeckLimitScope>('deck');
   const [optDesiredRetention, setOptDesiredRetention] = useState<number>(0.9);
   const [optLearningSteps, setOptLearningSteps] = useState<string>('1m 10m');
   const [optRelearningSteps, setOptRelearningSteps] = useState<string>('10m');
@@ -320,6 +321,7 @@ export const DecksView: React.FC = () => {
     setEditingOptionsDeck(deck);
     setOptNewPerDay(opts.newPerDay ?? 20);
     setOptRevPerDay(opts.revPerDay ?? 200);
+    setOptLimitScope('deck');
     setOptDesiredRetention(opts.desiredRetention ?? 0.9);
     setOptLearningSteps(opts.learningSteps || '1m 10m');
     setOptRelearningSteps(opts.relearningSteps || '10m');
@@ -341,6 +343,7 @@ export const DecksView: React.FC = () => {
       deckId: editingOptionsDeck.id,
       newPerDay: optNewPerDay,
       revPerDay: optRevPerDay,
+      limitScope: optLimitScope,
       desiredRetention: optDesiredRetention,
       learningSteps: optLearningSteps,
       relearningSteps: optRelearningSteps,
@@ -802,7 +805,19 @@ export const DecksView: React.FC = () => {
       </section>
 
       {/* Deck Options & Core Scheduling Parameters Modal */}
-      {optionsModalPresence.mounted && activeOptionsDeck && (
+      {optionsModalPresence.mounted && activeOptionsDeck && (() => {
+        const activePresetId = activeOptionsDeck.options?.presetId || '1';
+        const activePresetName = activeOptionsDeck.options?.presetName || 'Default';
+        const fallbackSharedCount = decks.filter(
+          (d) => (d.options?.presetId || '1') === activePresetId
+        ).length;
+        const sharedPresetCount = Math.max(
+          activeOptionsDeck.options?.sharedPresetDeckCount ?? fallbackSharedCount,
+          1
+        );
+        const sharedOtherCount = Math.max(0, sharedPresetCount - 1);
+
+        return (
         <div
           data-state={optionsModalPresence.state}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/52 p-4 select-none ui-modal-backdrop"
@@ -824,7 +839,7 @@ export const DecksView: React.FC = () => {
                   {t('deckOptionsTitle')}
                 </h2>
                 <p className={`text-[11px] ${subText} mt-0.5`}>
-                  {activeOptionsDeck.fullName} · {activeOptionsDeck.options?.presetName || 'Default'}
+                  {activeOptionsDeck.fullName} · {activePresetName}
                 </p>
               </div>
               <button
@@ -837,8 +852,68 @@ export const DecksView: React.FC = () => {
               </button>
             </header>
 
-            <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
-              {/* 1. Daily New Cards & Maximum Reviews */}
+            <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto modal-contain-scroll">
+              {/* 1. Daily New Cards & Maximum Reviews (Per-Deck Isolated by Default) */}
+              <div className="space-y-2.5">
+                {sharedOtherCount > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                        {t('deckOptLimitScopeLabel')}
+                      </span>
+                      <div
+                        role="radiogroup"
+                        aria-label={t('deckOptLimitScopeLabel')}
+                        className="inline-flex items-center p-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]"
+                      >
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={optLimitScope === 'deck'}
+                          onClick={() => setOptLimitScope('deck')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] ${
+                            optLimitScope === 'deck'
+                              ? 'bg-[var(--bg-card)] text-[var(--brand-text)] font-semibold shadow-2xs'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {t('deckOptLimitScopeDeck')}
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={optLimitScope === 'preset'}
+                          onClick={() => setOptLimitScope('preset')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] ${
+                            optLimitScope === 'preset'
+                              ? 'bg-[var(--bg-card)] text-[var(--status-warning-text)] font-semibold shadow-2xs'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {t('deckOptLimitScopePreset', { preset: activePresetName })}
+                        </button>
+                      </div>
+                    </div>
+                    <p
+                      className={`text-[11px] leading-snug ${
+                        optLimitScope === 'preset'
+                          ? 'text-[var(--status-warning-text)] font-medium'
+                          : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {optLimitScope === 'deck'
+                        ? t('deckOptLimitScopeDeckHint', {
+                            n: sharedOtherCount,
+                            preset: activePresetName,
+                          })
+                        : t('deckOptLimitScopePresetHint', {
+                            n: sharedPresetCount,
+                            preset: activePresetName,
+                          })}
+                    </p>
+                  </div>
+                )}
+
               <div className="grid grid-cols-2 gap-4">
                 <div
                   className={`p-4 rounded-2xl border space-y-2.5 ${
@@ -918,6 +993,7 @@ export const DecksView: React.FC = () => {
                   </div>
                 </div>
               </div>
+              </div>
 
               {/* 2. FSRS Desired Retention Slider */}
               <div
@@ -971,6 +1047,14 @@ export const DecksView: React.FC = () => {
                     </button>
                   ))}
                 </div>
+                {sharedOtherCount > 0 && (
+                  <p className="text-[11px] leading-snug text-[var(--text-muted)] pt-0.5">
+                    {t('deckOptPresetSharedNote', {
+                      preset: activePresetName,
+                      n: sharedOtherCount,
+                    })}
+                  </p>
+                )}
               </div>
 
               {/* 3. Progressive Disclosure: Learning Steps & Leech Threshold */}
@@ -1058,7 +1142,8 @@ export const DecksView: React.FC = () => {
             </footer>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

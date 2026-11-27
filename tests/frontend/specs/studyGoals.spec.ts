@@ -9,7 +9,7 @@ import type { DeckItem, StudyGoalItem } from '../../../frontend/src/bridge/pycmd
 import { DashboardView } from '../../../frontend/src/components/dashboard/DashboardView';
 import { StudyGoalsModal } from '../../../frontend/src/components/dashboard/StudyGoalsModal';
 import { EMPTY_DASHBOARD } from '../../../frontend/src/data/mockData';
-import { getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
+import { appActions, getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
 import {
   buildStudyGoalTimelineSegments,
   computeLiveGoalPreview,
@@ -578,6 +578,53 @@ test('sole active goal locks homepage pin ON and auto-promotes after archive/del
     const overviewHtml = renderToStaticMarkup(React.createElement(StudyGoalsModal));
     ok(overviewHtml.includes('已置顶首页'), 'Sole active goal renders pinned badge in overview');
     ok(!overviewHtml.includes('>置顶首页<'), 'Sole active goal must not show redundant Pin button');
+  } finally {
+    setAppState(prevState);
+  }
+});
+
+test('per-deck daily limit saves isolate sibling decks sharing Default preset', () => {
+  const prevState = getAppState();
+  try {
+    setAppState({
+      decks: SAMPLE_DECKS.map((d) => ({
+        ...d,
+        options: d.options ? { ...d.options } : undefined,
+      })),
+    });
+
+    // SAMPLE_DECKS[0] (Core, id=10) and SAMPLE_DECKS[1] (Core::Sub, id=12) both share presetId='1' (Default, newPerDay=10)
+    void appActions.saveDeckOptions({
+      deckId: '10',
+      newPerDay: 6,
+      revPerDay: 200,
+      learningSteps: '1m 10m',
+      relearningSteps: '10m',
+      leechThreshold: 8,
+      desiredRetention: 0.9,
+    });
+    const afterDeckSave = getAppState().decks;
+    equal(afterDeckSave.find((d) => d.id === '10')?.options?.newPerDay, 6, 'target deck updates to 6');
+    equal(afterDeckSave.find((d) => d.id === '12')?.options?.newPerDay, 10, 'sibling on shared preset stays untouched at 10');
+
+    void appActions.applyStudyGoalDeckLimit('10', 14);
+    const afterGoalApply = getAppState().decks;
+    equal(afterGoalApply.find((d) => d.id === '10')?.options?.newPerDay, 14, 'goal apply updates target deck');
+    equal(afterGoalApply.find((d) => d.id === '12')?.options?.newPerDay, 10, 'goal apply keeps sibling deck untouched');
+
+    void appActions.saveDeckOptions({
+      deckId: '12',
+      newPerDay: 18,
+      revPerDay: 200,
+      limitScope: 'preset',
+      learningSteps: '1m 10m',
+      relearningSteps: '10m',
+      leechThreshold: 8,
+      desiredRetention: 0.9,
+    });
+    const afterPresetSave = getAppState().decks;
+    equal(afterPresetSave.find((d) => d.id === '12')?.options?.newPerDay, 18, 'preset scope updates deck without override');
+    equal(afterPresetSave.find((d) => d.id === '10')?.options?.newPerDay, 14, 'deck with explicit per-deck override stays isolated');
   } finally {
     setAppState(prevState);
   }

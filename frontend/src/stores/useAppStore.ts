@@ -2562,6 +2562,7 @@ export const appActions = {
         const res = await callAnki<{ saved: boolean; error?: string }>('save_deck_options', {
           deckId,
           newPerDay: clampedNew,
+          limitScope: 'deck',
         });
         if (state.profileGeneration !== gen) return false;
         if (res?.saved === false) {
@@ -2580,16 +2581,12 @@ export const appActions = {
       }
     }
 
-    const targetDeck = state.decks.find((d) => d.id === deckId);
-    const sharedPresetId = targetDeck?.options?.presetId;
     const nextDecks = state.decks.map((d) => {
-      const sameDeckOrSharedPreset =
-        d.id === deckId || (sharedPresetId && d.options?.presetId === sharedPresetId);
-      if (!sameDeckOrSharedPreset) return d;
+      if (d.id !== deckId) return d;
       const baseOpts: DeckOptionsData = d.options || {
         deckId: d.id,
         deckName: d.fullName || d.name,
-        presetId: sharedPresetId || '1',
+        presetId: '1',
         presetName: 'Default',
         newPerDay: 20,
         revPerDay: 200,
@@ -2598,7 +2595,10 @@ export const appActions = {
         leechThreshold: 8,
         desiredRetention: 0.9,
       };
-      return { ...d, options: { ...baseOpts, newPerDay: clampedNew } };
+      return {
+        ...d,
+        options: { ...baseOpts, newPerDay: clampedNew, hasDeckNewLimit: true },
+      };
     });
     const currentDrafts = (state.dashboard.studyGoals?.goals || []).map((g) => ({
       id: g.id,
@@ -2903,19 +2903,33 @@ export const appActions = {
     deckId: string;
     newPerDay: number;
     revPerDay: number;
+    limitScope?: 'deck' | 'preset';
     learningSteps: string;
     relearningSteps: string;
     leechThreshold: number;
     desiredRetention: number;
   }) {
+    const limitScope = params.limitScope === 'preset' ? 'preset' : 'deck';
+    const targetDeck = state.decks.find((d) => d.id === params.deckId);
+    const prevOpts = targetDeck?.options;
+    const presetId = prevOpts?.presetId || '1';
     const clampedRet = Math.max(0.7, Math.min(0.97, Number(params.desiredRetention) || 0.9));
+    const roundedNew = Math.max(0, Math.min(9999, Math.round(params.newPerDay)));
+    const roundedRev = Math.max(0, Math.min(9999, Math.round(params.revPerDay)));
     const optimisticOptions: DeckOptionsData = {
+      ...(prevOpts || {}),
       deckId: params.deckId,
-      deckName: state.decks.find((d) => d.id === params.deckId)?.fullName || 'Default',
-      presetId: state.decks.find((d) => d.id === params.deckId)?.options?.presetId || '1',
-      presetName: state.decks.find((d) => d.id === params.deckId)?.options?.presetName || 'Default',
-      newPerDay: Math.max(0, Math.min(9999, Math.round(params.newPerDay))),
-      revPerDay: Math.max(0, Math.min(9999, Math.round(params.revPerDay))),
+      deckName: targetDeck?.fullName || 'Default',
+      presetId,
+      presetName: prevOpts?.presetName || 'Default',
+      newPerDay: roundedNew,
+      revPerDay: roundedRev,
+      presetNewPerDay:
+        limitScope === 'preset' ? roundedNew : (prevOpts?.presetNewPerDay ?? prevOpts?.newPerDay ?? roundedNew),
+      presetRevPerDay:
+        limitScope === 'preset' ? roundedRev : (prevOpts?.presetRevPerDay ?? prevOpts?.revPerDay ?? roundedRev),
+      hasDeckNewLimit: limitScope === 'deck',
+      hasDeckRevLimit: limitScope === 'deck',
       learningSteps: params.learningSteps.trim() || '1m 10m',
       relearningSteps: params.relearningSteps.trim() || '10m',
       leechThreshold: Math.max(1, Math.min(99, Math.round(params.leechThreshold || 8))),
@@ -2924,9 +2938,28 @@ export const appActions = {
 
     const prevDecks = state.decks;
     setAppState((prev) => ({
-      decks: prev.decks.map((d) =>
-        d.id === params.deckId ? { ...d, options: optimisticOptions } : d
-      ),
+      decks: prev.decks.map((d) => {
+        if (d.id === params.deckId) {
+          return { ...d, options: optimisticOptions };
+        }
+        if (limitScope === 'preset' && d.options && d.options.presetId === presetId) {
+          return {
+            ...d,
+            options: {
+              ...d.options,
+              presetNewPerDay: roundedNew,
+              presetRevPerDay: roundedRev,
+              newPerDay: d.options.hasDeckNewLimit ? d.options.newPerDay : roundedNew,
+              revPerDay: d.options.hasDeckRevLimit ? d.options.revPerDay : roundedRev,
+              learningSteps: optimisticOptions.learningSteps,
+              relearningSteps: optimisticOptions.relearningSteps,
+              leechThreshold: optimisticOptions.leechThreshold,
+              desiredRetention: optimisticOptions.desiredRetention,
+            },
+          };
+        }
+        return d;
+      }),
     }));
 
     if (isAnkiNativeEnv() && /^\d+$/.test(params.deckId)) {
@@ -2934,7 +2967,7 @@ export const appActions = {
       try {
         const res = await callAnki<{ saved: boolean; options?: DeckOptionsData; error?: string }>(
           'save_deck_options',
-          optimisticOptions
+          { ...optimisticOptions, limitScope }
         );
         if (reqGen !== state.profileGeneration) return { saved: false };
         if (res?.saved === false) {

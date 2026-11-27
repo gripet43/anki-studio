@@ -1561,8 +1561,16 @@ export const DashboardView: React.FC = () => {
                         <div className="flex min-w-0 items-center gap-3.5 text-[11.5px]">
                           {!deckHasWork ? (
                             <span className={`flex min-w-0 items-center gap-1.5 truncate ${subText}`}>
-                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-success)] opacity-75" />
-                              <span className="truncate">{t('noDueTodayTitle')}</span>
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  deck.totalCards > 0
+                                    ? 'bg-[var(--status-success)] opacity-75'
+                                    : 'bg-[var(--text-muted)] opacity-50'
+                                }`}
+                              />
+                              <span className="truncate">
+                                {deck.totalCards > 0 ? t('deckDoneToday') : t('deckEmptyNoCards')}
+                              </span>
                             </span>
                           ) : (
                             <>
@@ -1602,10 +1610,25 @@ export const DashboardView: React.FC = () => {
                               </svg>
                             </button>
                           </Tooltip>
-                          <Tooltip variant="compact" content={deckHasWork ? t('startTodayStudy') : t('studyTomorrow')}>
+                          <Tooltip
+                            variant="compact"
+                            content={
+                              deckHasWork
+                                ? t('startTodayStudy')
+                                : deck.totalCards > 0
+                                ? t('studyTomorrow')
+                                : t('deckEmptyNoCards')
+                            }
+                          >
                             <button
                               type="button"
-                              aria-label={`${deck.name} · ${deckHasWork ? t('startTodayStudy') : t('studyTomorrow')}`}
+                              aria-label={`${deck.name} · ${
+                                deckHasWork
+                                  ? t('startTodayStudy')
+                                  : deck.totalCards > 0
+                                  ? t('studyTomorrow')
+                                  : t('deckEmptyNoCards')
+                              }`}
                               aria-disabled={!deckHasWork || undefined}
                               onClick={(e) => {
                                 e.stopPropagation();

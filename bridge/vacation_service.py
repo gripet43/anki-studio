@@ -145,15 +145,46 @@ def _read_single_deck_config_per_day(col: Any, conf_id: str) -> Optional[int]:
     return None
 
 
+def _read_normal_decks_by_id(col: Any) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Returns `{str(deck_id): deck_dict}` for non-filtered decks via `col.decks.all()`."""
+    if col is None:
+        return None
+    decks = getattr(col, "decks", None)
+    if decks is None or not hasattr(decks, "all"):
+        return None
+    raw_decks = decks.all()
+    if raw_decks is None:
+        return {}
+    by_id: Dict[str, Dict[str, Any]] = {}
+    for d in raw_decks:
+        if isinstance(d, dict) and d.get("id") is not None and int(d.get("dyn", 0) or 0) != 1:
+            by_id[str(int(d["id"]))] = d
+    return by_id
+
+
+def _read_single_deck_new_limit(col: Any, deck_id: str) -> Optional[int]:
+    """Reads back a deck's per-deck `newLimit` override from Anki to verify persistence."""
+    decks = getattr(col, "decks", None)
+    if decks is None or not hasattr(decks, "get"):
+        return None
+    try:
+        fresh = decks.get(int(deck_id), default=False)
+        if isinstance(fresh, dict):
+            return _parse_saved_new_limit(fresh.get("newLimit"))
+    except Exception:
+        pass
+    return None
+
+
 def inspect_pending_limit_restore(
     col: Any, vacation_cfg: Optional[Dict[str, Any]]
 ) -> Optional[Dict[str, Any]]:
-    """Detects deck presets still stuck at `new.perDay == 0` after Vacation Mode ended.
+    """Detects deck presets or per-deck `newLimit` overrides still stuck at 0 after Vacation Mode ended.
 
     Covers three real-world recovery cases without nagging users who manually choose 0:
-    1. `_restore_new_card_limits` failed or failed read-back verification for >= 1 preset;
+    1. `_restore_new_card_limits` failed or failed read-back verification for >= 1 preset or deck override;
     2. Upgrade from an older version where restoration failed silently (no `limits_verified_restored`)
-       while `frozen_deck_limits` still records a positive original value and live `perDay == 0`;
+       while `frozen_deck_limits` / `frozen_deck_new_overrides` still records a positive original value and live value == 0;
     3. `freeze_new_cards` was enabled, `frozen_deck_limits` was empty, and an explicit
        `empty_snapshot` / `collection_unavailable` issue was recorded with live presets at 0.
     """
@@ -174,6 +205,14 @@ def inspect_pending_limit_restore(
             if parsed is not None:
                 saved_map[str(k)] = parsed
 
+    saved_override_raw = vacation_cfg.get("frozen_deck_new_overrides")
+    saved_override_map: Dict[str, int] = {}
+    if isinstance(saved_override_raw, dict):
+        for k, v in saved_override_raw.items():
+            parsed = _parse_saved_new_limit(v)
+            if parsed is not None and parsed > 0:
+                saved_override_map[str(k)] = parsed
+
     issue_errors: Dict[str, str] = {}
     if has_issue:
         for item in issue.get("failedPresets") or []:
@@ -184,6 +223,10 @@ def inspect_pending_limit_restore(
         live_by_id = _read_deck_configs_by_id(col)
     except Exception:
         live_by_id = None
+    try:
+        live_decks_by_id = _read_normal_decks_by_id(col)
+    except Exception:
+        live_decks_by_id = None
 
     if live_by_id is None:
         if has_issue:
@@ -192,13 +235,16 @@ def inspect_pending_limit_restore(
             ]
             return {
                 "reason": str(issue.get("reason") or "collection_unavailable"),
-                "hasSavedLimits": bool(saved_map),
+                "hasSavedLimits": bool(saved_map or saved_override_map),
                 "stuckPresets": stored_failed,
-                "failedCount": max(len(stored_failed), len([v for v in saved_map.values() if v > 0])),
+                "failedCount": max(
+                    len(stored_failed),
+                    len([v for v in saved_map.values() if v > 0]) + len(saved_override_map),
+                ),
             }
         return None
 
-    if saved_map:
+    if saved_map or saved_override_map:
         stuck: List[Dict[str, Any]] = []
         for conf_id, orig_limit in saved_map.items():
             if orig_limit <= 0:
@@ -220,6 +266,20 @@ def inspect_pending_limit_restore(
                     "actual": 0,
                     "error": issue_errors.get(conf_id, ""),
                 })
+        if live_decks_by_id is not None:
+            for did_str, orig_limit in saved_override_map.items():
+                deck = live_decks_by_id.get(did_str)
+                if deck is None:
+                    continue
+                actual_override = _parse_saved_new_limit(deck.get("newLimit"))
+                if actual_override == 0:
+                    stuck.append({
+                        "id": f"deck:{did_str}",
+                        "name": str(deck.get("name") or f"#{did_str}"),
+                        "target": orig_limit,
+                        "actual": 0,
+                        "error": issue_errors.get(f"deck:{did_str}", ""),
+                    })
         if not stuck:
             return None
         return {
@@ -503,10 +563,16 @@ class VacationService:
             if isinstance(prior_vac, dict) and not prior_vac.get("limits_verified_restored")
             else None
         )
+        prior_saved_overrides = (
+            prior_vac.get("frozen_deck_new_overrides")
+            if isinstance(prior_vac, dict) and not prior_vac.get("limits_verified_restored")
+            else None
+        )
         shifted_card_count = 0
         shifted_cids: List[int] = []
         shifted_snapshot: Dict[str, Dict[str, int]] = {}
         frozen_deck_limits: Dict[str, int] = {}
+        frozen_deck_new_overrides: Dict[str, int] = {}
 
         if col is not None:
             undo_target = begin_undo_group(col, "Anki Studio · 开启休假")
@@ -515,6 +581,9 @@ class VacationService:
             if freeze_new:
                 frozen_deck_limits = self._freeze_new_card_limits(
                     col, prior_saved_limits=prior_saved_limits
+                )
+                frozen_deck_new_overrides = self._freeze_deck_new_overrides(
+                    col, prior_saved_overrides=prior_saved_overrides
                 )
 
             if shift_reviews:
@@ -535,6 +604,7 @@ class VacationService:
             "reason": reason,
             "freeze_new_cards": freeze_new,
             "frozen_deck_limits": frozen_deck_limits,
+            "frozen_deck_new_overrides": frozen_deck_new_overrides,
             "limits_verified_restored": False if freeze_new else True,
             "limit_restore_issue": None,
             "frozen_dates": frozen_dates,
@@ -595,9 +665,14 @@ class VacationService:
         """
         freeze_new = bool(vacation_cfg.get("freeze_new_cards", False))
         frozen_deck_limits = vacation_cfg.get("frozen_deck_limits") or {}
-        has_saved = isinstance(frozen_deck_limits, dict) and any(
+        frozen_deck_overrides = vacation_cfg.get("frozen_deck_new_overrides") or {}
+        has_saved_presets = isinstance(frozen_deck_limits, dict) and any(
             (_parse_saved_new_limit(v) or 0) > 0 for v in frozen_deck_limits.values()
         )
+        has_saved_overrides = isinstance(frozen_deck_overrides, dict) and any(
+            (_parse_saved_new_limit(v) or 0) > 0 for v in frozen_deck_overrides.values()
+        )
+        has_saved = has_saved_presets or has_saved_overrides
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 
         if col is None:
@@ -619,9 +694,10 @@ class VacationService:
 
         if has_saved:
             report = self._restore_new_card_limits(col, frozen_deck_limits)
-            restored_count = int(report["restoredCount"])
-            failed_presets = list(report["failedPresets"])
-            missing_ids = list(report["missingPresetIds"])
+            override_report = self._restore_deck_new_overrides(col, frozen_deck_overrides)
+            restored_count = int(report["restoredCount"]) + int(override_report["restoredCount"])
+            failed_presets = list(report["failedPresets"]) + list(override_report["failedPresets"])
+            missing_ids = list(report["missingPresetIds"]) + list(override_report["missingPresetIds"])
             if failed_presets:
                 names = "、".join(str(p.get("name") or f"#{p.get('id')}") for p in failed_presets)
                 issue = {
@@ -886,18 +962,30 @@ class VacationService:
             }
 
         saved_limits = vacation_cfg.get("frozen_deck_limits") or {}
-        has_saved = isinstance(saved_limits, dict) and any(
+        saved_overrides = vacation_cfg.get("frozen_deck_new_overrides") or {}
+        has_saved_presets = isinstance(saved_limits, dict) and any(
             (_parse_saved_new_limit(v) or 0) > 0 for v in saved_limits.values()
         )
+        has_saved_overrides = isinstance(saved_overrides, dict) and any(
+            (_parse_saved_new_limit(v) or 0) > 0 for v in saved_overrides.values()
+        )
+        has_saved = has_saved_presets or has_saved_overrides
         use_default_fallback = bool(payload.get("useDefaultFallback", False))
         fallback_limit = self._safe_int(payload.get("fallbackLimit"), 20, 1, 9999)
 
         target_limits: Dict[str, int] = {}
+        target_overrides: Dict[str, int] = {}
         if has_saved:
-            for k, v in saved_limits.items():
-                parsed = _parse_saved_new_limit(v)
-                if parsed is not None and parsed > 0:
-                    target_limits[str(k)] = parsed
+            if isinstance(saved_limits, dict):
+                for k, v in saved_limits.items():
+                    parsed = _parse_saved_new_limit(v)
+                    if parsed is not None and parsed > 0:
+                        target_limits[str(k)] = parsed
+            if isinstance(saved_overrides, dict):
+                for k, v in saved_overrides.items():
+                    parsed = _parse_saved_new_limit(v)
+                    if parsed is not None and parsed > 0:
+                        target_overrides[str(k)] = parsed
         elif use_default_fallback:
             try:
                 live_by_id = _read_deck_configs_by_id(col) or {}
@@ -919,6 +1007,10 @@ class VacationService:
                     actual_int = -1
                 if actual_int == 0:
                     target_limits[conf_id] = fallback_limit
+            live_decks = _read_normal_decks_by_id(col) or {}
+            for did_str, deck in live_decks.items():
+                if _parse_saved_new_limit(deck.get("newLimit")) == 0:
+                    target_overrides[did_str] = fallback_limit
         else:
             return {
                 "success": False,
@@ -931,9 +1023,10 @@ class VacationService:
 
         undo_target = begin_undo_group(col, "Anki Studio · 恢复新卡限额")
         report = self._restore_new_card_limits(col, target_limits)
-        restored_count = int(report["restoredCount"])
-        failed_presets = list(report["failedPresets"])
-        missing_ids = list(report["missingPresetIds"])
+        override_report = self._restore_deck_new_overrides(col, target_overrides)
+        restored_count = int(report["restoredCount"]) + int(override_report["restoredCount"])
+        failed_presets = list(report["failedPresets"]) + list(override_report["failedPresets"])
+        missing_ids = list(report["missingPresetIds"]) + list(override_report["missingPresetIds"])
         if restored_count > 0:
             _save_col_if_legacy(col)
         end_undo_group(col, undo_target)
@@ -1751,4 +1844,125 @@ class VacationService:
             "restoredCount": restored,
             "failedPresets": failed_presets,
             "missingPresetIds": missing_preset_ids,
+        }
+
+    def _freeze_deck_new_overrides(
+        self, col, prior_saved_overrides: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, int]:
+        """Temporarily freezes positive per-deck `newLimit` overrides to 0 so they cannot bypass Vacation Mode."""
+        saved_overrides: Dict[str, int] = {}
+        decks_mgr = getattr(col, "decks", None)
+        if decks_mgr is None or not hasattr(decks_mgr, "all") or not hasattr(decks_mgr, "save"):
+            return saved_overrides
+        try:
+            raw_decks = list(decks_mgr.all() or [])
+        except Exception as e:
+            print(f"[VacationService] freeze deck overrides read error: {e}")
+            return saved_overrides
+
+        for deck in raw_decks:
+            if not isinstance(deck, dict) or deck.get("id") is None:
+                continue
+            if int(deck.get("dyn", 0) or 0) == 1:
+                continue
+            did_str = str(int(deck["id"]))
+            cur_limit = _parse_saved_new_limit(deck.get("newLimit"))
+            if cur_limit is None:
+                continue
+            orig_limit = cur_limit
+            if (
+                orig_limit == 0
+                and isinstance(prior_saved_overrides, dict)
+                and did_str in prior_saved_overrides
+            ):
+                prior_val = _parse_saved_new_limit(prior_saved_overrides.get(did_str))
+                if prior_val is not None and prior_val > 0:
+                    orig_limit = prior_val
+            if orig_limit <= 0:
+                continue
+            try:
+                saved_overrides[did_str] = orig_limit
+                deck["newLimit"] = 0
+                decks_mgr.save(deck)
+            except Exception as e:
+                print(f"[VacationService] freeze deck override {did_str} failed: {e}")
+                continue
+        return saved_overrides
+
+    def _restore_deck_new_overrides(
+        self, col, saved_overrides: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Restores previously frozen per-deck `newLimit` overrides and verifies read-back."""
+        normalized: Dict[str, int] = {}
+        if isinstance(saved_overrides, dict):
+            for k, v in saved_overrides.items():
+                parsed = _parse_saved_new_limit(v)
+                if parsed is not None and parsed > 0:
+                    normalized[str(k)] = parsed
+
+        if not normalized:
+            return {
+                "expectedCount": 0,
+                "restoredCount": 0,
+                "failedPresets": [],
+                "missingPresetIds": [],
+            }
+
+        decks_mgr = getattr(col, "decks", None)
+        live_by_id = _read_normal_decks_by_id(col)
+        restored = 0
+        failed_items: List[Dict[str, Any]] = []
+        missing_ids: List[str] = []
+
+        if decks_mgr is None or not hasattr(decks_mgr, "save") or live_by_id is None:
+            for did_str, target in normalized.items():
+                failed_items.append({
+                    "id": f"deck:{did_str}",
+                    "name": f"#{did_str}",
+                    "target": target,
+                    "actual": None,
+                    "error": "col.decks.save unavailable",
+                })
+            return {
+                "expectedCount": len(normalized),
+                "restoredCount": 0,
+                "failedPresets": failed_items,
+                "missingPresetIds": [],
+            }
+
+        for did_str, original_limit in normalized.items():
+            deck = live_by_id.get(did_str)
+            if deck is None:
+                missing_ids.append(f"deck:{did_str}")
+                continue
+            deck_name = str(deck.get("name") or f"#{did_str}")
+            try:
+                deck["newLimit"] = int(original_limit)
+                decks_mgr.save(deck)
+                actual_after = _read_single_deck_new_limit(col, did_str)
+                if actual_after is not None and actual_after != int(original_limit):
+                    failed_items.append({
+                        "id": f"deck:{did_str}",
+                        "name": deck_name,
+                        "target": int(original_limit),
+                        "actual": actual_after,
+                        "error": f"verification mismatch (expected {original_limit}, got {actual_after})",
+                    })
+                    continue
+                restored += 1
+            except Exception as e:
+                print(f"[VacationService] restore deck override {did_str} ({deck_name}) failed: {e}")
+                failed_items.append({
+                    "id": f"deck:{did_str}",
+                    "name": deck_name,
+                    "target": int(original_limit),
+                    "actual": _read_single_deck_new_limit(col, did_str),
+                    "error": str(e),
+                })
+
+        return {
+            "expectedCount": len(normalized) - len(missing_ids),
+            "restoredCount": restored,
+            "failedPresets": failed_items,
+            "missingPresetIds": missing_ids,
         }

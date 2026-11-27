@@ -2405,19 +2405,15 @@ export const StudyGoalsModal: React.FC = () => {
                                 </div>
 
                                 <div className="flex items-center gap-1.5 shrink-0">
-                                  {canApplySuggested && !isConfirmingShared && (
+                                  {canApplySuggested && (
                                     <button
                                       type="button"
                                       disabled={isApplying || saving}
                                       onClick={() => {
-                                        if (d.isPresetShared) {
-                                          setConfirmPresetDeckId(d.deckId);
-                                        } else {
-                                          void handleApplyDeckLimit(
-                                            d.deckId,
-                                            d.suggestedNewPerDay
-                                          );
-                                        }
+                                        void handleApplyDeckLimit(
+                                          d.deckId,
+                                          d.suggestedNewPerDay
+                                        );
                                       }}
                                       className="h-7 px-2.5 rounded-lg bg-[var(--brand-soft)] border border-[var(--brand-border)] text-[var(--brand-text)] hover:bg-[var(--brand-soft-strong)] text-[11px] font-semibold tabular-nums cursor-pointer transition-colors disabled:opacity-45"
                                     >

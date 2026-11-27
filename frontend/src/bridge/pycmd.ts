@@ -9,6 +9,8 @@ export interface BridgeResponse<T> {
   message?: string;
 }
 
+export type DeckLimitScope = 'deck' | 'preset';
+
 export interface DeckOptionsData {
   deckId: string;
   deckName: string;
@@ -16,6 +18,12 @@ export interface DeckOptionsData {
   presetName: string;
   newPerDay: number;
   revPerDay: number;
+  presetNewPerDay?: number;
+  presetRevPerDay?: number;
+  hasDeckNewLimit?: boolean;
+  hasDeckRevLimit?: boolean;
+  sharedPresetDeckCount?: number;
+  sharedPresetDeckNames?: string[];
   learningSteps: string;
   relearningSteps: string;
   leechThreshold: number;

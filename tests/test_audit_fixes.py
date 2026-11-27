@@ -6,6 +6,8 @@ from __future__ import annotations
 import base64
 import datetime
 import json
+import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -215,6 +217,124 @@ class TestMaintenanceAndFilteredDeckOptions(unittest.TestCase):
         fail_res = svc_fail.save_deck_options({"deckId": "1", "newPerDay": 25})
         self.assertFalse(fail_res["saved"])
         self.assertIn("preset locked", fail_res["error"])
+
+    def test_save_deck_options_isolates_sibling_decks_sharing_default_preset(self) -> None:
+        """Changing daily limits on one deck must NOT overwrite sibling decks sharing Default preset."""
+        conf = {
+            "id": 1,
+            "name": "Default",
+            "new": {"perDay": 6, "delays": [1.0, 10.0]},
+            "rev": {"perDay": 9999},
+            "lapse": {"delays": [10.0], "leechFails": 8},
+            "desiredRetention": 0.90,
+        }
+        decks_store = {
+            10: {"id": 10, "name": "4000 Words", "dyn": 0, "conf": 1, "newLimit": None, "reviewLimit": None},
+            20: {"id": 20, "name": "文保中心", "dyn": 0, "conf": 1, "newLimit": None, "reviewLimit": None, "newLimitToday": [252, 3]},
+        }
+        update_config_calls = []
+
+        class _MultiDecks:
+            @staticmethod
+            def get(did, default=False):
+                return decks_store.get(int(did))
+
+            @staticmethod
+            def all():
+                return list(decks_store.values())
+
+            @staticmethod
+            def config_dict_for_deck_id(_did):
+                return conf
+
+            @staticmethod
+            def save(obj):
+                decks_store[int(obj["id"])] = dict(obj)
+
+            @staticmethod
+            def update_config(c):
+                update_config_calls.append(dict(c["new"]))
+
+        svc = DeckService(col_getter=lambda: SimpleNamespace(decks=_MultiDecks()))
+
+        # 1. Default scope ("deck"): setting 文保中心 to 20 leaves 4000 Words and Default preset at 6
+        res_b = svc.save_deck_options({"deckId": "20", "newPerDay": 20})
+        self.assertTrue(res_b["saved"])
+        self.assertEqual(res_b["limitScope"], "deck")
+        self.assertEqual(res_b["options"]["newPerDay"], 20)
+        self.assertEqual(res_b["options"]["presetNewPerDay"], 6)
+        self.assertTrue(res_b["options"]["hasDeckNewLimit"])
+        self.assertEqual(res_b["options"]["sharedPresetDeckCount"], 2)
+        self.assertIn("4000 Words", res_b["options"]["sharedPresetDeckNames"])
+        self.assertIsNone(decks_store[20]["newLimitToday"])
+        self.assertEqual(conf["new"]["perDay"], 6)
+        self.assertEqual(len(update_config_calls), 0)
+
+        res_a = svc.get_deck_options({"deckId": "10"})["options"]
+        self.assertEqual(res_a["newPerDay"], 6)
+        self.assertFalse(res_a["hasDeckNewLimit"])
+
+        # 2. Explicit scope ("preset"): updates Default preset to 12 and clears deck override on 文保中心
+        res_preset = svc.save_deck_options({"deckId": "20", "newPerDay": 12, "limitScope": "preset"})
+        self.assertTrue(res_preset["saved"])
+        self.assertEqual(res_preset["limitScope"], "preset")
+        self.assertEqual(conf["new"]["perDay"], 12)
+        self.assertIsNone(decks_store[20]["newLimit"])
+        self.assertEqual(svc.get_deck_options({"deckId": "10"})["options"]["newPerDay"], 12)
+        self.assertEqual(svc.get_deck_options({"deckId": "20"})["options"]["newPerDay"], 12)
+
+    def test_per_deck_limits_and_vacation_freeze_on_real_anki_collection(self) -> None:
+        """Real Anki 26 integration check: per-deck newLimit isolates decks & Vacation Mode freezes/restores both."""
+        try:
+            from anki.collection import Collection
+        except ImportError:
+            self.skipTest("anki package not available in this Python environment")
+
+        tmp = tempfile.mkdtemp(prefix="anki_per_deck_limit_")
+        try:
+            col = Collection(os.path.join(tmp, "test.anki2"))
+            did_a = col.decks.id("4000 Words")
+            did_b = col.decks.id("文保中心")
+            conf = col.decks.config_dict_for_deck_id(did_a)
+            conf["new"]["perDay"] = 6
+            col.decks.update_config(conf)
+            model = col.models.by_name("Basic")
+            for did in (did_a, did_b):
+                for i in range(25):
+                    note = col.new_note(model)
+                    note["Front"] = f"Q{did}_{i}"
+                    note["Back"] = f"A{i}"
+                    col.add_note(note, did)
+
+            dsvc = DeckService(col_getter=lambda: col)
+            res = dsvc.save_deck_options({"deckId": str(did_b), "newPerDay": 20})
+            self.assertTrue(res["saved"])
+
+            tree = {ch.deck_id: ch for ch in col.sched.deck_due_tree().children}
+            self.assertEqual(tree[did_a].new_count, 6)
+            self.assertEqual(tree[did_b].new_count, 20)
+
+            cfg: dict = {}
+            vsvc = VacationService(
+                col_getter=lambda: col,
+                config_getter=lambda: cfg,
+                config_writer=lambda patch: cfg.update(patch) or cfg,
+            )
+            vac_res = vsvc.set_vacation({"days": 3, "freezeNewCards": True, "shiftReviewCards": False})
+            self.assertTrue(vac_res["success"])
+            tree_frozen = {ch.deck_id: ch for ch in col.sched.deck_due_tree().children}
+            self.assertEqual(tree_frozen[did_a].new_count, 0)
+            self.assertEqual(tree_frozen[did_b].new_count, 0)
+
+            end_res = vsvc.end_vacation({})
+            self.assertTrue(end_res["success"])
+            self.assertTrue(end_res["limitRestoreOk"])
+            tree_restored = {ch.deck_id: ch for ch in col.sched.deck_due_tree().children}
+            self.assertEqual(tree_restored[did_a].new_count, 6)
+            self.assertEqual(tree_restored[did_b].new_count, 20)
+            col.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class TestLogicalDayVacationAlignment(unittest.TestCase):

@@ -1129,6 +1129,8 @@ class DeckService:
                 )
             ]
 
+        preset_members = self._collect_preset_members(col)
+
         def traverse(node, depth=0, parent_name="", parent_id=None):
             for child in sort_children(getattr(node, "children", [])):
                 did = int(child.deck_id)
@@ -1188,7 +1190,9 @@ class DeckService:
                 }
 
                 color_idx = len(decks_out) % len(accents)
-                deck_options = self._serialize_deck_options(col, did, full_name)
+                deck_options = self._serialize_deck_options(
+                    col, did, full_name, preset_members=preset_members
+                )
                 deck_item = {
                     "id": str(did),
                     "parentId": str(parent_id) if parent_id is not None else None,
@@ -1347,24 +1351,93 @@ class DeckService:
             }
         return store[int(did)]
 
-    def _serialize_deck_options(self, col, did: int, fallback_name: str = "Default") -> Dict[str, Any]:
+    @staticmethod
+    def _parse_optional_limit(raw_val: Any) -> Optional[int]:
+        if raw_val is None or isinstance(raw_val, bool):
+            return None
+        try:
+            return max(0, min(9999, int(raw_val)))
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _collect_preset_members(col) -> Dict[str, List[Tuple[str, str]]]:
+        """Maps `presetId` -> `[(deckId, fullName), ...]` across all non-filtered decks."""
+        members: Dict[str, List[Tuple[str, str]]] = {}
+        if col is None or not hasattr(col, "decks") or not hasattr(col.decks, "all"):
+            return members
+        try:
+            raw_decks = col.decks.all() or []
+        except Exception:
+            return members
+        for d in raw_decks:
+            if not isinstance(d, dict):
+                continue
+            if int(d.get("dyn", 0) or 0) == 1:
+                continue
+            did_val = d.get("id")
+            if did_val is None:
+                continue
+            conf_id = str(d.get("conf", 1) if d.get("conf") is not None else 1)
+            name = str(d.get("name") or f"#{did_val}")
+            members.setdefault(conf_id, []).append((str(int(did_val)), name))
+        return members
+
+    def _serialize_deck_options(
+        self,
+        col,
+        did: int,
+        fallback_name: str = "Default",
+        preset_members: Optional[Dict[str, List[Tuple[str, str]]]] = None,
+    ) -> Dict[str, Any]:
         deck_name = fallback_name
-        if not fallback_name or fallback_name == "Default":
-            if col is not None and hasattr(col, "decks") and hasattr(col.decks, "get"):
-                try:
-                    d_obj = col.decks.get(int(did), default=False)
-                    if isinstance(d_obj, dict) and d_obj.get("name"):
-                        deck_name = str(d_obj["name"])
-                except Exception:
-                    pass
+        deck_obj: Optional[Dict[str, Any]] = None
+        if col is not None and hasattr(col, "decks") and hasattr(col.decks, "get"):
+            try:
+                raw_obj = col.decks.get(int(did), default=False)
+                if isinstance(raw_obj, dict):
+                    deck_obj = raw_obj
+                    if (not fallback_name or fallback_name == "Default") and raw_obj.get("name"):
+                        deck_name = str(raw_obj["name"])
+            except Exception:
+                deck_obj = None
 
         conf = self._resolve_deck_config(col, int(did))
         new_cfg = conf.get("new") if isinstance(conf.get("new"), dict) else {}
         rev_cfg = conf.get("rev") if isinstance(conf.get("rev"), dict) else {}
         lapse_cfg = conf.get("lapse") if isinstance(conf.get("lapse"), dict) else {}
 
-        new_per_day = int(new_cfg.get("perDay", 20) if new_cfg.get("perDay") is not None else 20)
-        rev_per_day = int(rev_cfg.get("perDay", 200) if rev_cfg.get("perDay") is not None else 200)
+        preset_new_per_day = max(
+            0,
+            min(9999, int(new_cfg.get("perDay", 20) if new_cfg.get("perDay") is not None else 20)),
+        )
+        preset_rev_per_day = max(
+            0,
+            min(9999, int(rev_cfg.get("perDay", 200) if rev_cfg.get("perDay") is not None else 200)),
+        )
+        deck_new_limit = (
+            self._parse_optional_limit(deck_obj.get("newLimit"))
+            if isinstance(deck_obj, dict)
+            else None
+        )
+        deck_rev_limit = (
+            self._parse_optional_limit(deck_obj.get("reviewLimit"))
+            if isinstance(deck_obj, dict)
+            else None
+        )
+        effective_new = deck_new_limit if deck_new_limit is not None else preset_new_per_day
+        effective_rev = deck_rev_limit if deck_rev_limit is not None else preset_rev_per_day
+
+        preset_id = str(conf.get("id", 1))
+        resolved_members = (
+            preset_members
+            if preset_members is not None
+            else self._collect_preset_members(col)
+        )
+        peer_entries = resolved_members.get(preset_id, [])
+        shared_names = [name for m_id, name in peer_entries if m_id != str(int(did))]
+        shared_count = max(1, len(peer_entries)) if peer_entries else 1
+
         learn_steps = self._format_delays_str(new_cfg.get("delays"), "1m 10m")
         relearn_steps = self._format_delays_str(lapse_cfg.get("delays"), "10m")
         leech_fails = int(lapse_cfg.get("leechFails", 8) or 8)
@@ -1378,10 +1451,16 @@ class DeckService:
         return {
             "deckId": str(did),
             "deckName": deck_name,
-            "presetId": str(conf.get("id", 1)),
+            "presetId": preset_id,
             "presetName": str(conf.get("name", "Default")),
-            "newPerDay": max(0, min(9999, new_per_day)),
-            "revPerDay": max(0, min(9999, rev_per_day)),
+            "newPerDay": effective_new,
+            "revPerDay": effective_rev,
+            "presetNewPerDay": preset_new_per_day,
+            "presetRevPerDay": preset_rev_per_day,
+            "hasDeckNewLimit": deck_new_limit is not None,
+            "hasDeckRevLimit": deck_rev_limit is not None,
+            "sharedPresetDeckCount": shared_count,
+            "sharedPresetDeckNames": shared_names,
             "learningSteps": learn_steps,
             "relearningSteps": relearn_steps,
             "leechThreshold": max(1, min(99, leech_fails)),
@@ -1406,7 +1485,7 @@ class DeckService:
         }
 
     def save_deck_options(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Persists deck daily limits, learning steps, leech threshold, and FSRS desired retention."""
+        """Persists deck daily limits (per-deck by default so sibling decks sharing a preset stay isolated) and preset FSRS options."""
         data = data or {}
         deck_id_raw = str(data.get("deckId", "") or "").strip()
         if not deck_id_raw.isdigit():
@@ -1453,27 +1532,108 @@ class DeckService:
         if not isinstance(conf.get("lapse"), dict):
             conf["lapse"] = {"delays": [10.0], "leechFails": 8}
 
+        raw_scope = str(data.get("limitScope") or "deck").strip().lower()
+        limit_scope = "preset" if raw_scope == "preset" else "deck"
+        can_save_deck_override = (
+            isinstance(deck_obj, dict)
+            and hasattr(col, "decks")
+            and hasattr(col.decks, "save")
+        )
+
+        cur_preset_new = max(
+            0,
+            min(9999, int(conf["new"].get("perDay", 20) if conf["new"].get("perDay") is not None else 20)),
+        )
+        cur_preset_rev = max(
+            0,
+            min(9999, int(conf["rev"].get("perDay", 200) if conf["rev"].get("perDay") is not None else 200)),
+        )
+        cur_deck_new = (
+            self._parse_optional_limit(deck_obj.get("newLimit"))
+            if isinstance(deck_obj, dict)
+            else None
+        )
+        cur_deck_rev = (
+            self._parse_optional_limit(deck_obj.get("reviewLimit"))
+            if isinstance(deck_obj, dict)
+            else None
+        )
+        cur_deck_new_today = deck_obj.get("newLimitToday") if isinstance(deck_obj, dict) else None
+        cur_deck_rev_today = deck_obj.get("reviewLimitToday") if isinstance(deck_obj, dict) else None
+
+        deck_dirty = False
+        preset_dirty = False
+
         if "newPerDay" in data and data["newPerDay"] is not None:
             try:
-                conf["new"]["perDay"] = max(0, min(9999, int(data["newPerDay"])))
+                target_new = max(0, min(9999, int(data["newPerDay"])))
+                if limit_scope == "deck" and can_save_deck_override:
+                    if (
+                        cur_deck_new is not None
+                        or target_new != cur_preset_new
+                        or cur_deck_new_today is not None
+                    ):
+                        deck_obj["newLimit"] = target_new
+                        if "newLimitToday" in deck_obj and deck_obj["newLimitToday"] is not None:
+                            deck_obj["newLimitToday"] = None
+                        deck_dirty = True
+                else:
+                    conf["new"]["perDay"] = target_new
+                    preset_dirty = True
+                    if can_save_deck_override and (
+                        cur_deck_new is not None or cur_deck_new_today is not None
+                    ):
+                        deck_obj["newLimit"] = None
+                        if "newLimitToday" in deck_obj:
+                            deck_obj["newLimitToday"] = None
+                        deck_dirty = True
             except Exception:
                 pass
 
         if "revPerDay" in data and data["revPerDay"] is not None:
             try:
-                conf["rev"]["perDay"] = max(0, min(9999, int(data["revPerDay"])))
+                target_rev = max(0, min(9999, int(data["revPerDay"])))
+                if limit_scope == "deck" and can_save_deck_override:
+                    if (
+                        cur_deck_rev is not None
+                        or target_rev != cur_preset_rev
+                        or cur_deck_rev_today is not None
+                    ):
+                        deck_obj["reviewLimit"] = target_rev
+                        if "reviewLimitToday" in deck_obj and deck_obj["reviewLimitToday"] is not None:
+                            deck_obj["reviewLimitToday"] = None
+                        deck_dirty = True
+                else:
+                    conf["rev"]["perDay"] = target_rev
+                    preset_dirty = True
+                    if can_save_deck_override and (
+                        cur_deck_rev is not None or cur_deck_rev_today is not None
+                    ):
+                        deck_obj["reviewLimit"] = None
+                        if "reviewLimitToday" in deck_obj:
+                            deck_obj["reviewLimitToday"] = None
+                        deck_dirty = True
             except Exception:
                 pass
 
         if "learningSteps" in data and data["learningSteps"] is not None:
-            conf["new"]["delays"] = self._parse_delays_str(data["learningSteps"], [1.0, 10.0])
+            parsed_learn = self._parse_delays_str(data["learningSteps"], [1.0, 10.0])
+            if list(conf["new"].get("delays") or []) != parsed_learn:
+                conf["new"]["delays"] = parsed_learn
+                preset_dirty = True
 
         if "relearningSteps" in data and data["relearningSteps"] is not None:
-            conf["lapse"]["delays"] = self._parse_delays_str(data["relearningSteps"], [10.0])
+            parsed_relearn = self._parse_delays_str(data["relearningSteps"], [10.0])
+            if list(conf["lapse"].get("delays") or []) != parsed_relearn:
+                conf["lapse"]["delays"] = parsed_relearn
+                preset_dirty = True
 
         if "leechThreshold" in data and data["leechThreshold"] is not None:
             try:
-                conf["lapse"]["leechFails"] = max(1, min(99, int(data["leechThreshold"])))
+                target_leech = max(1, min(99, int(data["leechThreshold"])))
+                if int(conf["lapse"].get("leechFails", 8) or 8) != target_leech:
+                    conf["lapse"]["leechFails"] = target_leech
+                    preset_dirty = True
             except Exception:
                 pass
 
@@ -1483,17 +1643,24 @@ class DeckService:
                 if ret_val > 1.0:
                     ret_val = ret_val / 100.0
                 ret_clamped = round(max(0.70, min(0.97, ret_val)), 2)
-                conf["desiredRetention"] = ret_clamped
-                conf["sm2Retention"] = ret_clamped
+                cur_ret_raw = conf.get("desiredRetention", conf.get("sm2Retention", 0.90))
+                cur_ret = round(float(cur_ret_raw if cur_ret_raw is not None else 0.90), 2)
+                if cur_ret != ret_clamped:
+                    conf["desiredRetention"] = ret_clamped
+                    conf["sm2Retention"] = ret_clamped
+                    preset_dirty = True
             except Exception:
                 pass
 
         try:
-            if hasattr(col.decks, "update_config"):
-                col.decks.update_config(conf)
-            elif hasattr(col.decks, "save"):
-                col.decks.save(conf)
-            if hasattr(col, "save") and not hasattr(col, "_backend"):
+            if deck_dirty and isinstance(deck_obj, dict):
+                col.decks.save(deck_obj)
+            if preset_dirty:
+                if hasattr(col.decks, "update_config"):
+                    col.decks.update_config(conf)
+                elif hasattr(col.decks, "save"):
+                    col.decks.save(conf)
+            if (deck_dirty or preset_dirty) and hasattr(col, "save") and not hasattr(col, "_backend"):
                 col.save()
         except Exception as exc:
             return {
@@ -1505,6 +1672,7 @@ class DeckService:
         return {
             "saved": True,
             "deckId": str(did),
+            "limitScope": limit_scope if can_save_deck_override else "preset",
             "options": self._serialize_deck_options(col, did),
         }
 

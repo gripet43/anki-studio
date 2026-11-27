@@ -277,6 +277,22 @@ test('simplified dashboard omits redundant chrome labels and zero-card placehold
       accent: 'indigo',
       childrenCount: 0,
     },
+    {
+      id: 'deck-c',
+      name: 'Empty',
+      fullName: 'Empty',
+      depth: 0,
+      isChild: false,
+      totalCards: 0,
+      dueReview: 0,
+      dueNew: 0,
+      learnCount: 0,
+      reviewCount: 0,
+      mastery: 0,
+      icon: 'folder',
+      accent: 'amber',
+      childrenCount: 0,
+    },
   ];
   const html = renderDashboardWithStats({
     completed: 2,
@@ -287,12 +303,14 @@ test('simplified dashboard omits redundant chrome labels and zero-card placehold
   });
   ok(!html.includes('>今日学习进度<'), 'Hero Zone 2 should omit redundant 今日学习进度 eyebrow');
   ok(!html.includes('<circle cx="8" cy="8" r="6.5"'), 'Streak area should omit standalone info circle icon');
-  ok(!html.includes('共 2 个牌组'), 'Section header should omit redundant deck total when no subdecks are collapsed');
+  ok(!html.includes('共 3 个牌组'), 'Section header should omit redundant deck total when no subdecks are collapsed');
   ok(html.includes('group/tip'), 'Dashboard header should keep inline learning tips line');
   ok(!html.includes('>熟记度<'), 'Deck card should omit visible 熟记度 label under percentage');
   ok(!html.includes('无新卡'), 'Deck card should omit zero-value 无新卡 indicator');
   ok(html.includes('待复习 6'), 'Deck card with due reviews keeps due review count');
-  ok(html.includes('今日暂无到期卡片'), 'Completed 0/0 deck card displays single caught-up indicator');
+  ok(html.includes('今日已学完'), 'Completed non-empty 0/0 deck card displays 今日已学完 indicator');
+  ok(html.includes('暂无卡片'), 'Empty 0-card deck card displays 暂无卡片 instead of 今日已学完');
+  ok(!html.includes('今日暂无到期卡片'), 'Deck cards should not reuse passive 今日暂无到期卡片 copy');
   ok(!html.includes('最近 7 天 · 单位：张'), 'Weekly rhythm card should omit redundant subtitle');
 });
 

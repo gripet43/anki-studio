@@ -6,6 +6,16 @@
 
 ---
 
+## [v1.8.2] - 2026-11-27
+
+- **[Antigravity] 修复多牌组共用预设时修改每日限额互相串台的 Bug，全面升级 Anki 原生单牌组独立限额与休假守护覆盖**（改 [`bridge/deck_service.py`](bridge/deck_service.py)、[`bridge/vacation_service.py`](bridge/vacation_service.py)、[`frontend/src/bridge/pycmd.ts`](frontend/src/bridge/pycmd.ts)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/components/decks/DecksView.tsx`](frontend/src/components/decks/DecksView.tsx)、[`frontend/src/components/dashboard/StudyGoalsModal.tsx`](frontend/src/components/dashboard/StudyGoalsModal.tsx)、全量 16 语种词典、[`tests/test_audit_fixes.py`](tests/test_audit_fixes.py) 与 [`tests/frontend/specs/studyGoals.spec.ts`](tests/frontend/specs/studyGoals.spec.ts)）：
+  - **单牌组独立限额默认隔离**：`save_deck_options` 默认以 `limitScope = "deck"` 写入 Anki 官方原生单牌组覆盖字段 `deck["newLimit"]` / `deck["reviewLimit"]`（通过 `col.decks.save` 持久化，同步清理残留的当日覆盖，跨日持久生效且 100% 兼容 AnkiWeb / iOS / Android 双向同步）；新建同级牌组虽默认挂在 `Default` 预设下，修改单个牌组的每日新卡或复习上限时不再误伤同预设下的其他牌组。
+  - **牌组选项生效范围透明可控**：当多个牌组共用同一预设时，在「牌组选项」顶部提供「仅此牌组（默认）/ 预设」切换，并在 FSRS 期望保留率区块标注预设级共享提示；学习倒计时「应用建议每日新卡」同步走单牌组独立生效。
+  - **休假模式冻结/恢复同步适配**：升级 `VacationService` 冻结、恢复与卡 0 巡检逻辑，开启「冻结新卡」时一并冻结并记录 `frozen_deck_new_overrides`，防止单牌组 `newLimit` 绕过休假冻结，结束或撤销休假时完整还原并做回读校验。
+- **[Antigravity] 首页牌组卡片空态文案细分**（改 [`frontend/src/components/dashboard/DashboardView.tsx`](frontend/src/components/dashboard/DashboardView.tsx)、全量 16 语种词典与 [`tests/frontend/specs/dashboardRing.spec.ts`](tests/frontend/specs/dashboardRing.spec.ts)）：区分「今日已学完（非空牌组无到期卡）」与「暂无卡片（0 张卡空牌组）」状态提示与按钮浮层说明。
+
+---
+
 ## [v1.8.1] - 2026-11-27
 
 - **[Antigravity] 好评引导弹窗全域人群覆盖、高转化视觉精修、分级里程碑胶囊与 5 秒混合跳转状态机**（改 [`bridge/deck_service.py`](bridge/deck_service.py)、[`bridge/router.py`](bridge/router.py)、[`scripts/build_ankiaddon.py`](scripts/build_ankiaddon.py)、[`config.md`](config.md)、[`frontend/src/bridge/pycmd.ts`](frontend/src/bridge/pycmd.ts)、[`frontend/src/utils/supportPrompt.ts`](frontend/src/utils/supportPrompt.ts)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/App.tsx`](frontend/src/App.tsx)、[`frontend/src/components/reviewer/ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`frontend/src/components/common/SupportPromptModal.tsx`](frontend/src/components/common/SupportPromptModal.tsx)、[`frontend/src/index.css`](frontend/src/index.css)、全量 16 语种词典、[`tests/frontend/specs/supportPrompt.spec.ts`](tests/frontend/specs/supportPrompt.spec.ts) 与 [`tests/test_bridge.py`](tests/test_bridge.py)）：
