@@ -6,7 +6,7 @@ connects the <2ms pycmd IPC bridge, listens to Anki native lifecycle hooks
 (sync_did_finish, operation_did_execute, state_did_reset) for two-way live sync,
 and provides a 3-Layer Anti-Lost Safety Net to switch seamlessly between Anki Studio and native Anki:
   1. Global Hotkey: `Ctrl+Opt+M` (macOS) / `Ctrl+Alt+M` (Windows/Linux) with ApplicationShortcut context
-  2. Native Menu Bar & Tools Menu Actions: Top-level `🌟 Anki Studio` menu bar action + `切换 Anki Studio / 原生界面`
+  2. Native Menu Bar & Tools Menu Actions: Top-level `Anki Studio` menu bar action (with official prism QIcon) + `切换 Anki Studio / 原生界面`
   3. Native Top Toolbar Permanent Button: `[ Anki Studio Logo 进入 Anki Studio (Ctrl+Opt+M) ]` injected via `top_toolbar_did_init_links`
 """
 
@@ -337,6 +337,83 @@ _NATIVE_TOOLBAR_LOGO_SVG = (
     "</svg>"
 )
 
+# Official Anki Studio dual-facet open knowledge prism SVG (mirrors AnkiStudioLogo.tsx
+# 'brand' variant: #A1C1E4 left / #3076C3 right) for the native Qt menu bar QAction icon,
+# maintaining crisp contrast on both light and dark OS menu bars.
+_NATIVE_MENUBAR_LOGO_SVG = (
+    "<svg width='24' height='24' viewBox='0 0 24 24' fill='none' "
+    "xmlns='http://www.w3.org/2000/svg'>"
+    "<path d='M 3 7.53 L 10.85 4.27 L 10.85 19.85 L 3 16.47 Z' fill='#A1C1E4'/>"
+    "<path d='M 13.15 4.15 L 21 7.53 L 21 16.47 L 13.15 19.85 Z' fill='#3076C3'/>"
+    "</svg>"
+)
+
+
+def _build_menubar_logo_icon(
+    svg_markup: str = _NATIVE_MENUBAR_LOGO_SVG,
+    size: int = 16,
+) -> Optional[Any]:
+    """Builds a HiDPI QIcon from the official Anki Studio prism SVG, degrading cleanly without QtSvg."""
+    if not svg_markup:
+        return None
+    try:
+        from aqt.qt import QByteArray, QIcon, QPainter, QPixmap, Qt
+    except Exception:
+        return None
+
+    svg_bytes = svg_markup.encode("utf-8")
+
+    # Path 1: Prefer QSvgRenderer for crisp 2x HiDPI vector rasterization.
+    svg_renderer_cls = None
+    try:
+        from aqt.qt import QSvgRenderer as _QSvgRenderer  # type: ignore[attr-defined]
+
+        svg_renderer_cls = _QSvgRenderer
+    except Exception:
+        for mod_name in ("PyQt6.QtSvg", "PyQt5.QtSvg"):
+            try:
+                svg_mod = __import__(mod_name, fromlist=["QSvgRenderer"])
+                svg_renderer_cls = getattr(svg_mod, "QSvgRenderer", None)
+                if svg_renderer_cls is not None:
+                    break
+            except Exception:
+                continue
+
+    if svg_renderer_cls is not None:
+        try:
+            renderer = svg_renderer_cls(QByteArray(svg_bytes))
+            is_valid = getattr(renderer, "isValid", None)
+            if not callable(is_valid) or is_valid():
+                px_size = max(16, int(size) * 2)
+                pixmap = QPixmap(px_size, px_size)
+                transparent = getattr(getattr(Qt, "GlobalColor", Qt), "transparent", 0)
+                pixmap.fill(transparent)
+                painter = QPainter(pixmap)
+                try:
+                    antialias = getattr(getattr(QPainter, "RenderHint", QPainter), "Antialiasing", None)
+                    if antialias is not None and hasattr(painter, "setRenderHint"):
+                        painter.setRenderHint(antialias, True)
+                    renderer.render(painter)
+                finally:
+                    painter.end()
+                if hasattr(pixmap, "setDevicePixelRatio"):
+                    pixmap.setDevicePixelRatio(2.0)
+                return QIcon(pixmap)
+        except Exception:
+            pass
+
+    # Path 2: Fallback to Qt's built-in SVG imageformat plugin via QPixmap.loadFromData.
+    try:
+        pixmap = QPixmap()
+        if hasattr(pixmap, "loadFromData") and pixmap.loadFromData(svg_bytes, "SVG"):
+            is_null = getattr(pixmap, "isNull", None)
+            if not callable(is_null) or not is_null():
+                return QIcon(pixmap)
+    except Exception:
+        pass
+
+    return None
+
 
 def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
     """Atomically writes a JSON file via temp sibling + os.replace so readers never see truncated JSON."""
@@ -608,7 +685,7 @@ class AnkiModernHost:
         self._ensure_rollover_watchers()
         self._schedule_next_rollover_shot()
 
-        # 4. Layer 3 Safety Net: Inject prominent "[ 🌟 进入 Anki Studio (Ctrl+Opt+M) ]" button into Anki native top toolbar
+        # 4. Layer 3 Safety Net: Inject prominent "[ Anki Studio Logo 进入 Anki Studio ]" button into Anki native top toolbar
         if hasattr(gui_hooks, "top_toolbar_did_init_links"):
             gui_hooks.top_toolbar_did_init_links.append(self._on_top_toolbar_init_links)
 
@@ -636,7 +713,12 @@ class AnkiModernHost:
         # even if QtWebEngine mouse input inside mw.toolbar.web is unavailable (e.g. QEMU VM).
         try:
             if hasattr(mw.form, "menubar") and mw.form.menubar is not None:
-                menubar_action = QAction("🌟 Anki Studio", mw)
+                menubar_action = QAction("Anki Studio", mw)
+                menubar_icon = _build_menubar_logo_icon()
+                if menubar_icon is not None:
+                    menubar_action.setIcon(menubar_icon)
+                    if hasattr(menubar_action, "setIconVisibleInMenu"):
+                        menubar_action.setIconVisibleInMenu(True)
                 menubar_action.setToolTip(f"{toggle_label} ({shortcut_hint})")
                 menubar_action.triggered.connect(self.toggle_modern_ui)
                 mw.form.menubar.addAction(menubar_action)
@@ -1817,7 +1899,7 @@ class AnkiModernHost:
                     toolbar.web.show()
                 except Exception:
                     pass
-            # Redraw native toolbar so the injected `[ 🌟 进入 Anki Studio (Ctrl+Opt+M) ]` button is immediately visible
+            # Redraw native toolbar so the injected `[ Anki Studio Logo 进入 Anki Studio ]` button is immediately visible
             if hasattr(toolbar, "draw"):
                 try:
                     toolbar.draw()

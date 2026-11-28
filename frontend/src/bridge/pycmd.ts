@@ -438,8 +438,10 @@ export interface UserPreferences {
   deckOrderIds?: string[];
   /** 左侧主导航栏是否收起为紧凑图标栏（全局界面偏好）。 */
   sidebarCollapsed?: boolean;
-  /** 全局原生沙盒兼容模式开关（开启后所有复习卡片统一走沙盒兼容渲染）。 */
+  /** 全局原生沙盒兼容模式开关（默认开启，所有复习卡片统一走原生等价沙盒渲染）。 */
   compatMode?: boolean;
+  /** 卡片渲染模式：'native'（原生高保真，默认）或 'minimal'（Studio 极简统一排版）。 */
+  cardRenderMode?: 'native' | 'minimal';
   sandboxNoteTypeIds?: string[];
   debugMode?: boolean;
   showShortcutHints?: boolean;
@@ -481,6 +483,8 @@ export interface UserPreferences {
   zenAmbience?: 'silent' | 'rain' | 'wind' | 'warmth';
   /** AnkiWeb 支持引导弹窗全局持久化状态。 */
   supportPrompt?: SupportPromptState;
+  /** 最近一次查看的「新版亮点（What's New）」版本开屏弹窗 ID（全局）。 */
+  lastSeenWhatsNewId?: string;
 }
 
 export interface SafetyWarning {
@@ -681,6 +685,8 @@ export interface ReviewCardItem {
   sandboxCss?: string;
   /** 从卡型 CSS 中抽出的头部脚本（如 `</style><script>...</script><style>` 注入的 CryptoJS），在沙盒 `<head>` 先于正文执行。 */
   sandboxHeadHtml?: string;
+  /** 卡型 `@font-face` 声明对应的本地字体描述符（按需经 `get_sandbox_font_data` 拉取一次并在父页面缓存注入 `FontFace`）。 */
+  sandboxFonts?: SandboxFontSpec[];
   /** 本地 HTTP 媒体服务根地址（用于沙盒内动态相对脚本路径改写）。 */
   sandboxMediaBaseUrl?: string;
   /** 按需预载的本地媒体脚本 URL 列表（如 jQuery 模板使用的 _jquery.min.js）。 */
@@ -713,6 +719,34 @@ export interface ReviewCardItem {
   history: ReviewHistoryEntry[];
 }
 
+export interface SandboxFontSpec {
+  family: string;
+  file: string;
+  style?: string;
+  weight?: string;
+  stretch?: string;
+  unicodeRange?: string;
+}
+
+export interface CardSandboxPreviewData {
+  available?: boolean;
+  cardId?: string;
+  cardOrd?: number;
+  sandboxFrontHtml?: string;
+  sandboxBackHtml?: string;
+  sandboxBackOnlyHtml?: string;
+  sandboxCss?: string;
+  sandboxHeadHtml?: string;
+  sandboxFonts?: SandboxFontSpec[];
+  sandboxMediaBaseUrl?: string;
+  sandboxPreloadScripts?: string[];
+  audioFiles?: string[];
+  frontAudioFiles?: string[];
+  backAudioFiles?: string[];
+  sandboxQuestionAudioFiles?: string[];
+  sandboxAnswerAudioFiles?: string[];
+}
+
 export type LibrarySortOption =
   | 'default'
   | 'due_asc'
@@ -731,6 +765,13 @@ export interface LibraryFacetCounts {
   tagAllCount: number;
   deckCounts?: Record<string, number>;
   deckAllCount?: number;
+}
+
+export interface SelectFilteredCardIdsResponse {
+  cardIds: string[];
+  expandedCardIds?: string[];
+  total: number;
+  expandedTotal?: number;
 }
 
 export interface LibraryCardSibling {

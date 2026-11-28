@@ -1,8 +1,16 @@
 import { flushSync } from 'react-dom';
 
 type ViewTransitionLike = {
+  ready?: Promise<unknown>;
   finished?: Promise<unknown>;
 };
+
+type ViewTransitionOptionsLike = {
+  update: () => void;
+  types?: string[];
+};
+
+export type WhatsNewSlideDirection = 'forward' | 'backward';
 
 let activeThemeViewTransition = false;
 
@@ -115,4 +123,127 @@ export function runZenViewTransition(
     apply();
     return false;
   }
+}
+
+function runTypedViewTransition(
+  scopeEl: HTMLElement | null,
+  vtType: string,
+  apply: (usedViewTransition: boolean) => void
+): boolean {
+  if (
+    typeof document === 'undefined' ||
+    typeof window === 'undefined' ||
+    document.visibilityState === 'hidden'
+  ) {
+    apply(false);
+    return false;
+  }
+
+  const reduced = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  if (reduced) {
+    apply(false);
+    return false;
+  }
+
+  const supportsActiveType = Boolean(
+    window.CSS?.supports?.('selector(:active-view-transition-type(x))')
+  );
+  if (!supportsActiveType) {
+    apply(false);
+    return false;
+  }
+
+  const runOnHost = (
+    host: {
+      startViewTransition?: (
+        opts: ViewTransitionOptionsLike
+      ) => ViewTransitionLike;
+    }
+  ): boolean => {
+    try {
+      const transition = host.startViewTransition?.({
+        update: () => {
+          flushSync(() => {
+            apply(true);
+          });
+        },
+        types: [vtType],
+      });
+      if (!transition) {
+        return false;
+      }
+      transition.ready?.catch?.(() => {});
+      transition.finished?.catch?.(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const supportsScopedTransition =
+    typeof Element !== 'undefined' &&
+    'startViewTransition' in Element.prototype &&
+    Boolean(scopeEl) &&
+    typeof (scopeEl as HTMLElement & { startViewTransition?: unknown }).startViewTransition ===
+      'function';
+
+  if (supportsScopedTransition && scopeEl) {
+    if (
+      runOnHost(
+        scopeEl as HTMLElement & {
+          startViewTransition?: (opts: ViewTransitionOptionsLike) => ViewTransitionLike;
+        }
+      )
+    ) {
+      return true;
+    }
+  }
+
+  const docWithVT = document as Document & {
+    startViewTransition?: (opts: ViewTransitionOptionsLike) => ViewTransitionLike;
+  };
+  if (typeof docWithVT.startViewTransition === 'function') {
+    if (runOnHost(docWithVT)) {
+      return true;
+    }
+  }
+
+  apply(false);
+  return false;
+}
+
+/**
+ * Directional slide transition for What's New pagination.
+ * Prefers element-scoped `scopeEl.startViewTransition({ update, types })` when
+ * supported, falls back to `document.startViewTransition({ update, types })`
+ * when `:active-view-transition-type()` is supported, and otherwise delegates
+ * to the caller's CSS compositor keyframe fallback (`apply(false)`).
+ */
+export function runWhatsNewSlideTransition(
+  scopeEl: HTMLElement | null,
+  direction: WhatsNewSlideDirection,
+  apply: (usedViewTransition: boolean) => void
+): boolean {
+  const vtType = direction === 'forward' ? 'whats-new-forward' : 'whats-new-backward';
+  return runTypedViewTransition(scopeEl, vtType, apply);
+}
+
+export type StudyGoalTransitionKind = 'forward' | 'backward' | 'created';
+
+/**
+ * Choreographed View Transition for the Study Goals 3-step wizard and created
+ * celebration screen (follows DESIGN_SYSTEM.md §5.3).
+ */
+export function runStudyGoalTransition(
+  scopeEl: HTMLElement | null,
+  kind: StudyGoalTransitionKind,
+  apply: (usedViewTransition: boolean) => void
+): boolean {
+  const vtType =
+    kind === 'created'
+      ? 'study-goal-created'
+      : kind === 'forward'
+      ? 'study-goal-forward'
+      : 'study-goal-backward';
+  return runTypedViewTransition(scopeEl, vtType, apply);
 }

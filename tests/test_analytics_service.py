@@ -116,6 +116,48 @@ class TestAnalyticsService(unittest.TestCase):
         self.assertEqual(len(flush_calls), 1)
         self.assertEqual([e["event"] for e in cfg["analytics_queue"]], ["app_open", "daily_active"])
 
+    def test_daily_active_carries_sanitized_appearance_snapshot(self):
+        svc, cfg = self._service(
+            {
+                "analytics_endpoint": "https://stats.example.com/v1/events",
+                "accent_color": "emerald",
+                "theme": "oled",
+                "show_illustrations": False,
+                "review_dock_position": "side",
+            }
+        )
+        svc.start()
+        dau = [e for e in cfg["analytics_queue"] if e["event"] == "daily_active"][0]
+        self.assertEqual(
+            dau["props"],
+            {
+                "accent_color": "emerald",
+                "theme": "dark",
+                "show_illustrations": False,
+                "review_dock_position": "side",
+            },
+        )
+
+        # Invalid or missing values fall back cleanly to defaults.
+        svc2, cfg2 = self._service(
+            {
+                "analytics_endpoint": "https://stats.example.com/v1/events",
+                "accent_color": "neon-pink",
+                "theme": "weird",
+            }
+        )
+        svc2.start()
+        dau2 = [e for e in cfg2["analytics_queue"] if e["event"] == "daily_active"][0]
+        self.assertEqual(
+            dau2["props"],
+            {
+                "accent_color": "indigo",
+                "theme": "auto",
+                "show_illustrations": True,
+                "review_dock_position": "bottom",
+            },
+        )
+
     def test_flush_async_never_touches_config_from_background_thread(self):
         main_tid = threading.get_ident()
         worker_cfg_touches = []

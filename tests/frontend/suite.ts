@@ -47,8 +47,10 @@ import './specs/auditFixes.spec';
 import './specs/datePicker.spec';
 import './specs/studyGoals.spec';
 import './specs/deckOrder.spec';
+import './specs/librarySelection.spec';
 import './specs/reviewSnoozeAndLibraryStudy.spec';
 import './specs/issue9ReviewStates.spec';
+import './specs/whatsNew.spec';
 
 import { report } from './harness';
 

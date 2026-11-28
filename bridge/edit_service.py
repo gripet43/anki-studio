@@ -23,9 +23,12 @@ from .media_utils import (
     HR_ANSWER_RE,
     IO_SHAPE_RE,
     extract_cloze_ordinals,
+    find_sandbox_preload_scripts,
     get_media_dir,
+    get_media_http_base_url,
     is_image_occlusion_model,
     normalize_media_html_for_storage,
+    render_sandbox_card_sides,
     strip_cloze_markup,
 )
 
@@ -1274,3 +1277,168 @@ class EditService:
             "noteIds": [str(n) for n in note_ids],
             "cardIds": [str(c) for c in card_ids],
         }
+
+    def render_editor_preview(self, data: Dict[str, Any], mw=None) -> Dict[str, Any]:
+        """Uses an ephemeral in-memory note & card to render an exact Anki preview without DB writes."""
+        col = self.col
+        if col is None or not hasattr(col, "new_note"):
+            return {"available": False}
+
+        payload = data or {}
+        media_dir = get_media_dir(col)
+        http_base_url = get_media_http_base_url(mw)
+
+        base_model: Optional[Dict[str, Any]] = None
+        existing_ord = 0
+        raw_cid = str(payload.get("cardId", "") or "").strip()
+        raw_nid = str(payload.get("noteId", "") or "").strip()
+        if raw_cid.isdigit():
+            try:
+                existing_card = col.get_card(int(raw_cid))
+                existing_ord = int(getattr(existing_card, "ord", 0) or 0)
+                base_model = existing_card.note_type()
+            except Exception:
+                base_model = None
+        elif raw_nid.isdigit():
+            try:
+                existing_note = col.get_note(int(raw_nid))
+                base_model = existing_note.note_type()
+            except Exception:
+                base_model = None
+
+        if base_model is None:
+            req_mid = str(payload.get("modelId", "") or "").strip()
+            preset = str(payload.get("preset", "") or "").strip().lower()
+            if req_mid.startswith("model:"):
+                req_mid = req_mid[len("model:"):]
+            if req_mid:
+                base_model = self._find_model_by_id_or_name(col, req_mid, "")
+            if base_model is None:
+                all_models = self._all_models_with_companions(col)
+                if preset == "cloze":
+                    base_model = next(
+                        (
+                            m
+                            for m in all_models
+                            if int(m.get("type", 0) or 0) == 1 and not _is_image_occlusion_model(m)
+                        ),
+                        None,
+                    )
+                elif preset == "reversed":
+                    base_model = next(
+                        (
+                            m
+                            for m in all_models
+                            if int(m.get("type", 0) or 0) == 0
+                            and len(m.get("tmpls") or []) >= 2
+                            and not _is_image_occlusion_model(m)
+                        ),
+                        None,
+                    )
+                if base_model is None:
+                    try:
+                        base_model = col.models.current()
+                    except Exception:
+                        base_model = all_models[0] if all_models else None
+
+        if not isinstance(base_model, dict):
+            return {"available": False}
+
+        model_copy = copy.deepcopy(base_model)
+        fields_payload = payload.get("fields") if isinstance(payload.get("fields"), dict) else {}
+        front_val = normalize_media_html_for_storage(str(payload.get("front", "") or ""), media_dir)
+        back_val = normalize_media_html_for_storage(str(payload.get("back", "") or ""), media_dir)
+
+        try:
+            temp_note = col.new_note(model_copy)
+        except Exception:
+            return {"available": False}
+
+        flds = list(temp_note.keys())
+        if fields_payload:
+            for k, v in fields_payload.items():
+                if k in temp_note:
+                    temp_note[k] = normalize_media_html_for_storage(str(v or ""), media_dir)
+        else:
+            if flds:
+                temp_note[flds[0]] = front_val
+            if len(flds) > 1:
+                temp_note[flds[1]] = back_val
+
+        # If authoring Cloze syntax inside a standard (type==0) model, preview with an in-memory
+        # companion Cloze template (never saved to col.models) so live preview matches save output.
+        cloze_fields = _find_cloze_field_names(temp_note.items())
+        custom_model: Optional[Dict[str, Any]] = None
+        if cloze_fields and int(model_copy.get("type", 0) or 0) != 1 and not _is_image_occlusion_model(model_copy):
+            custom_model = copy.deepcopy(model_copy)
+            custom_model["type"] = 1
+            tmpls = custom_model.get("tmpls") or []
+            src_tmpl = (
+                copy.deepcopy(tmpls[existing_ord])
+                if 0 <= existing_ord < len(tmpls) and isinstance(tmpls[existing_ord], dict)
+                else (copy.deepcopy(tmpls[0]) if tmpls and isinstance(tmpls[0], dict) else {"qfmt": "", "afmt": ""})
+            )
+            new_q, new_a = _rewrite_template_for_cloze(
+                str(src_tmpl.get("qfmt", "") or ""),
+                str(src_tmpl.get("afmt", "") or ""),
+                cloze_fields,
+                cloze_fields[0],
+            )
+            src_tmpl["qfmt"] = new_q
+            src_tmpl["afmt"] = new_a
+            src_tmpl["ord"] = 0
+            custom_model["tmpls"] = [src_tmpl]
+
+        effective_is_cloze = bool((custom_model or model_copy).get("type") == 1)
+        tmpls_list = (custom_model or model_copy).get("tmpls") or []
+        if effective_is_cloze:
+            try:
+                ord_idx = max(0, int(payload.get("clozeOrd") or 1) - 1)
+            except (TypeError, ValueError):
+                ord_idx = 0
+        else:
+            rev_dir = str(payload.get("reverseDir") or "").strip().lower()
+            if rev_dir == "reverse" and len(tmpls_list) >= 2:
+                ord_idx = 1
+            elif rev_dir == "forward":
+                ord_idx = 0
+            else:
+                ord_idx = min(max(0, existing_ord), max(0, len(tmpls_list) - 1))
+
+        try:
+            ephemeral = temp_note.ephemeral_card(
+                ord=ord_idx,
+                custom_note_type=custom_model,
+                fill_empty=True,
+            )
+            raw_output = ephemeral.render_output()
+            sb = render_sandbox_card_sides(
+                ephemeral,
+                media_dir,
+                http_base_url=http_base_url,
+                raw_output=raw_output,
+                col=col,
+            )
+            preload_scripts = (
+                find_sandbox_preload_scripts(
+                    custom_model or model_copy,
+                    media_dir,
+                    http_base_url=http_base_url,
+                    include_builtin_jquery=bool(http_base_url),
+                )
+                if (sb.question or sb.answer)
+                else []
+            )
+            return {
+                "available": True,
+                "cardOrd": ord_idx + 1,
+                "sandboxFrontHtml": sb.question,
+                "sandboxBackHtml": sb.answer,
+                "sandboxCss": sb.css,
+                "sandboxHeadHtml": sb.head_html,
+                "sandboxFonts": [dict(f) for f in sb.fonts],
+                "sandboxMediaBaseUrl": http_base_url,
+                "sandboxPreloadScripts": preload_scripts,
+            }
+        except Exception:
+            return {"available": False}

@@ -9,8 +9,9 @@ import React, {
 } from 'react';
 import type { StudyGoalDraft, StudyGoalItem } from '../../bridge/pycmd';
 import { usePresence } from '../../hooks/usePresence';
-import { translate, type TranslationKey } from '../../i18n/translations';
+import { isRtlLanguage, translate, type TranslationKey } from '../../i18n/translations';
 import { appActions, useAppStore } from '../../stores/useAppStore';
+import { runStudyGoalTransition } from '../../utils/viewTransition';
 import {
   addDaysToIsoDate,
   buildStudyGoalTimelineSegments,
@@ -142,7 +143,9 @@ export const StudyGoalsModal: React.FC = () => {
   );
 
   const presence = usePresence(studyGoalsModalOpen, 220);
+  const isRtl = isRtlLanguage(resolvedLang);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const dialogSurfaceRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const dateInputRef = useRef<HTMLButtonElement | null>(null);
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -182,6 +185,7 @@ export const StudyGoalsModal: React.FC = () => {
   );
   const [wizardStep, setWizardStep] = useState<WizardStep>(1);
   const [stepDirection, setStepDirection] = useState<1 | -1>(1);
+  const [stepAnimDir, setStepAnimDir] = useState<'none' | 'forward' | 'backward'>('none');
   const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
   const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
   const [draftGoalTitle, setDraftGoalTitle] = useState<string>('');
@@ -273,6 +277,7 @@ export const StudyGoalsModal: React.FC = () => {
       setDiscardConfirmTarget(null);
       clearPoliteAnnounce();
       setStepDirection(1);
+      setStepAnimDir('none');
       setWizardStep(1);
       prevStepRef.current = 1;
       setConfirmDeleteGoalId(null);
@@ -315,6 +320,7 @@ export const StudyGoalsModal: React.FC = () => {
       setDiscardConfirmTarget(null);
       clearPoliteAnnounce();
       setStepDirection(1);
+      setStepAnimDir('none');
       setWizardStep(targetStep);
       prevStepRef.current = targetStep;
       setConfirmDeleteGoalId(null);
@@ -489,7 +495,7 @@ export const StudyGoalsModal: React.FC = () => {
         { blockSize: `${prevHeight}px`, overflow: 'hidden' },
         { blockSize: `${nextHeight}px`, overflow: 'hidden' },
       ],
-      { duration: 260, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
+      { duration: 400, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
     );
   }, [wizardStep, viewMode]);
 
@@ -684,10 +690,20 @@ export const StudyGoalsModal: React.FC = () => {
 
   const transitionToStep = (targetStep: WizardStep) => {
     if (targetStep === wizardStep) return;
-    pendingHeightFromRef.current = stepViewportRef.current?.offsetHeight ?? null;
-    setDiscardConfirmTarget(null);
-    setStepDirection(targetStep >= wizardStep ? 1 : -1);
-    setWizardStep(targetStep);
+    const logicalDir: 'forward' | 'backward' = targetStep >= wizardStep ? 'forward' : 'backward';
+    const visualDir: 'forward' | 'backward' = isRtl
+      ? logicalDir === 'forward'
+        ? 'backward'
+        : 'forward'
+      : logicalDir;
+    const prevHeight = stepViewportRef.current?.offsetHeight ?? null;
+    runStudyGoalTransition(stepViewportRef.current, visualDir, (usedVT) => {
+      pendingHeightFromRef.current = usedVT ? null : prevHeight;
+      setDiscardConfirmTarget(null);
+      setStepDirection(logicalDir === 'forward' ? 1 : -1);
+      setStepAnimDir(usedVT ? 'none' : logicalDir);
+      setWizardStep(targetStep);
+    });
   };
 
   const validateStep1AndFocus = (): boolean => {
@@ -844,7 +860,7 @@ export const StudyGoalsModal: React.FC = () => {
             logicalDate,
             dashboard.vacation
           );
-          setCreatedGoalCelebration({
+          const nextCelebration: CreatedGoalCelebration = {
             id: targetFocusId,
             title: cleanTitle,
             targetDate: draftDate,
@@ -853,8 +869,11 @@ export const StudyGoalsModal: React.FC = () => {
             deckCount: createdPreview?.pacing.deckCount ?? 0,
             pacingStatus: createdPreview?.pacing.status ?? 'unbound',
             suggestedNewPerDayTotal: createdPreview?.pacing.suggestedNewPerDayTotal ?? 0,
+          };
+          runStudyGoalTransition(dialogSurfaceRef.current, 'created', () => {
+            setCreatedGoalCelebration(nextCelebration);
+            setViewMode('created');
           });
-          setViewMode('created');
         } else {
           setCreatedGoalCelebration(null);
           setViewMode('overview');
@@ -1106,7 +1125,11 @@ export const StudyGoalsModal: React.FC = () => {
   };
 
   const stepMotionClass =
-    stepDirection >= 0 ? 'study-goal-step-enter-fwd' : 'study-goal-step-enter-back';
+    stepAnimDir === 'none'
+      ? 'study-goal-step-content'
+      : stepDirection >= 0
+      ? 'study-goal-step-content study-goal-step-enter-fwd'
+      : 'study-goal-step-content study-goal-step-enter-back';
 
   const step3TimelineSegments =
     livePreviewGoal &&
@@ -1128,7 +1151,10 @@ export const StudyGoalsModal: React.FC = () => {
       aria-labelledby={titleId}
       className="study-goals-dialog"
     >
-      <div className="flex flex-col max-h-[min(86dvh,680px)] overflow-hidden rounded-[inherit]">
+      <div
+        ref={dialogSurfaceRef}
+        className="study-goals-dialog-surface flex flex-col max-h-[min(86dvh,680px)] overflow-hidden rounded-[inherit]"
+      >
         {/* Single centralized polite live region inside the active dialog */}
         <div className="sr-only" aria-live="polite" aria-atomic="true">
           {liveAnnouncement}
@@ -1179,12 +1205,13 @@ export const StudyGoalsModal: React.FC = () => {
               </Tooltip>
             )}
 
-            {/* Slim 3-Segment Progress Indicator (pure progress, non-color completion cue) */}
+            {/* Slim 3-Segment Interactive Progress Indicator (clickable for reachable steps) */}
             <nav aria-label={t('studyGoalWizardProgressAria')} className="flex-1 min-w-0 pt-1">
               <ol className="study-goals-stepper">
                 {wizardSteps.map((item) => {
                   const isCurrent = wizardStep === item.step;
                   const showCompletedCheck = item.completed && !isCurrent;
+                  const isStepDisabled = saving || (item.step > 1 && !step1Valid);
                   return (
                     <li
                       key={item.step}
@@ -1192,21 +1219,28 @@ export const StudyGoalsModal: React.FC = () => {
                       data-completed={item.completed ? 'true' : 'false'}
                       className="study-goals-step-item"
                     >
-                      <span className="study-goals-step-bar" aria-hidden="true">
-                        <i />
-                      </span>
-                      <span className="study-goals-step-label">
-                        {showCompletedCheck && (
-                          <CheckIcon
-                            className="w-2.5 h-2.5 shrink-0 text-[var(--brand-text)]"
-                            strokeWidth={3}
-                          />
-                        )}
-                        <span className="truncate">{item.label}</span>
-                        {showCompletedCheck && (
-                          <span className="sr-only"> ({t('studyGoalStepCompletedSr')})</span>
-                        )}
-                      </span>
+                      <button
+                        type="button"
+                        disabled={isStepDisabled}
+                        onClick={() => handleGoToStep(item.step)}
+                        className="study-goals-step-btn"
+                      >
+                        <span className="study-goals-step-bar" aria-hidden="true">
+                          <i />
+                        </span>
+                        <span className="study-goals-step-label">
+                          {showCompletedCheck && (
+                            <CheckIcon
+                              className="w-2.5 h-2.5 shrink-0 text-[var(--brand-text)]"
+                              strokeWidth={3}
+                            />
+                          )}
+                          <span className="truncate">{item.label}</span>
+                          {showCompletedCheck && (
+                            <span className="sr-only"> ({t('studyGoalStepCompletedSr')})</span>
+                          )}
+                        </span>
+                      </button>
                     </li>
                   );
                 })}
@@ -1305,19 +1339,19 @@ export const StudyGoalsModal: React.FC = () => {
               </div>
             )}
 
-            <span className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--brand-soft)] border border-[var(--brand-border)] text-[var(--brand-text)]">
+            <span className="study-goal-created-badge mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--brand-soft)] border border-[var(--brand-border)] text-[var(--brand-text)]">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--brand)]" aria-hidden="true" />
               <span>{t('studyGoalCreatedBadge')}</span>
             </span>
 
             <h2
               id={titleId}
-              className="mt-2.5 text-[18px] font-bold tracking-tight text-[var(--text-primary)] settings-heading max-w-[380px]"
+              className="study-goal-created-title mt-2.5 text-[18px] font-bold tracking-tight text-[var(--text-primary)] settings-heading max-w-[380px]"
             >
               {t('studyGoalCreatedTitle', { title: createdGoalCelebration.title })}
             </h2>
 
-            <div className="mt-4 w-full max-w-[340px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-5 py-3.5 flex items-center justify-between gap-3">
+            <div className="study-goal-created-card mt-4 w-full max-w-[340px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-5 py-3.5 flex items-center justify-between gap-3">
               <div className="text-start min-w-0">
                 <div className="text-[11px] font-medium text-[var(--text-muted)]">
                   {t('studyGoalHoverTargetDate')}
@@ -1349,36 +1383,12 @@ export const StudyGoalsModal: React.FC = () => {
               </div>
             </div>
 
-            <p className="mt-3.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)] settings-helper-copy max-w-[360px]">
-              {createdGoalCelebration.hasBoundDecks
-                ? createdGoalCelebration.pacingStatus === 'behind' &&
-                  createdGoalCelebration.suggestedNewPerDayTotal > 0
-                  ? t('studyGoalCreatedSubBehind', {
-                      decks: createdGoalCelebration.deckCount,
-                      daily: createdGoalCelebration.suggestedNewPerDayTotal,
-                    })
-                  : t('studyGoalCreatedSubBound', {
-                      decks: createdGoalCelebration.deckCount,
-                    })
-                : t('studyGoalCreatedSubUnbound')}
-            </p>
-
-            <div className="mt-6 w-full max-w-[340px] flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setCreatedGoalCelebration(null);
-                  setViewMode('overview');
-                }}
-                className="btn-secondary flex-1 !h-10 !rounded-xl !text-[13px] justify-center"
-              >
-                {t('studyGoalCreatedViewDetailBtn')}
-              </button>
+            <div className="study-goal-created-actions mt-5 w-full max-w-[340px]">
               <button
                 ref={createdDoneBtnRef}
                 type="button"
                 onClick={handleRequestClose}
-                className="btn-primary flex-1 !h-10 !rounded-xl !text-[13px] justify-center"
+                className="btn-primary w-full !h-10 !rounded-xl !text-[13px] justify-center"
               >
                 {t('studyGoalCreatedDoneBtn')}
               </button>
@@ -1390,11 +1400,31 @@ export const StudyGoalsModal: React.FC = () => {
             noValidate
             aria-labelledby={titleId}
             onSubmit={handleFormSubmit}
+            onKeyDown={(e) => {
+              if (
+                (e.metaKey || e.ctrlKey) &&
+                e.key === 'Enter' &&
+                !e.nativeEvent.isComposing &&
+                !saving &&
+                !dialogRef.current?.querySelector('[data-studio-datepicker-open="true"]')
+              ) {
+                e.preventDefault();
+                if (wizardStep === 1) {
+                  if (validateStep1AndFocus()) {
+                    transitionToStep(2);
+                  }
+                } else if (wizardStep === 2) {
+                  transitionToStep(3);
+                } else {
+                  void commitGoalDraft();
+                }
+              }
+            }}
             className="flex flex-col flex-1 min-h-0"
           >
             <div
               ref={stepViewportRef}
-              className="flex-1 overflow-y-auto modal-contain-scroll px-6 pt-3 pb-3"
+              className="study-goal-step-viewport flex-1 overflow-y-auto modal-contain-scroll px-6 pt-3 pb-3"
             >
               {/* STEP 1: Conversational Goal Name + Soft Date Card */}
               {wizardStep === 1 && (
@@ -1634,7 +1664,7 @@ export const StudyGoalsModal: React.FC = () => {
                         {t('studyGoalDeckSearchEmpty')}
                       </div>
                     ) : (
-                      <div className="max-h-[264px] overflow-y-auto modal-contain-scroll -mx-2 px-2 space-y-1">
+                      <div className="study-goal-deck-list max-h-[264px] overflow-y-auto modal-contain-scroll -mx-2 px-2 space-y-1">
                         {visibleDecks.map((deck) => {
                           const directChecked = draftDeckIds.includes(deck.id);
                           const myFull = deck.fullName || deck.name;

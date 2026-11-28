@@ -68,6 +68,8 @@ const decksSrc = readText(
   path.resolve(ADDON_ROOT, 'frontend/src/components/decks/DecksView.tsx'));
 const deckOrderUtilSrc = readText(
   path.resolve(ADDON_ROOT, 'frontend/src/utils/deckOrder.ts'));
+const librarySelectionUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/librarySelection.ts'));
 
 function assert(condition, msg) {
   if (!condition) {
@@ -2222,6 +2224,119 @@ assert(
     jsBundle.includes('deck-reset-order-btn') &&
     jsBundle.includes('deckOrderIds'),
   'DecksView drag-to-reorder handle, subtree drop indicators, reset order button, and store deckOrderIds persistence must exist in source and compiled web/ without HTML5 draggable'
+);
+
+// Library multi-select "Select All" + cross-page "Select all matching" regression guard
+assert(
+  librarySelectionUtilSrc.includes('computeLibrarySelectionState') &&
+    librarySelectionUtilSrc.includes('toggleSelectAllVisible') &&
+    librarySrc.includes('library-selection-bar') &&
+    librarySrc.includes('library-select-all-toggle') &&
+    librarySrc.includes('library-select-all-matching-btn') &&
+    librarySrc.includes('tableHeaderCheckboxRef') &&
+    librarySrc.includes('selectAllFilteredLibraryCards') &&
+    storeSrc.includes('select_filtered_card_ids') &&
+    storeSrc.includes('toggleSelectAllVisibleCards') &&
+    cssBundle.includes('library-selection-bar') &&
+    cssBundle.includes('library-select-all-matching-btn') &&
+    jsBundle.includes('library-selection-bar') &&
+    jsBundle.includes('select_filtered_card_ids'),
+  'LibraryView multi-select Select All bar, table header tri-state checkbox, cross-page select_filtered_card_ids bridge action, and styles must exist in source and compiled web/'
+);
+
+// What's New illustrated splash modal, arbitration, replay entry & mask illustrations regression guard
+const whatsNewUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/whatsNew.ts')
+);
+const whatsNewModalSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/common/WhatsNewModal.tsx')
+);
+const whatsNewCssBlock = indexCssSrc.slice(
+  indexCssSrc.indexOf("/* What's New Native Dialog"),
+  indexCssSrc.indexOf('.reviewer-complete-btn--primary:focus-visible')
+);
+assert(
+  whatsNewUtilSrc.includes("CURRENT_WHATS_NEW_ID = '1.8-highlights'") &&
+    whatsNewUtilSrc.includes('shouldAutoOpenWhatsNew') &&
+    whatsNewModalSrc.includes('<dialog') &&
+    whatsNewModalSrc.includes("closedby: 'none'") &&
+    !whatsNewModalSrc.includes('whats-new-icon-btn') &&
+    whatsNewModalSrc.includes('e.preventDefault()') &&
+    !whatsNewModalSrc.includes('role="dialog"') &&
+    !whatsNewModalSrc.includes('aria-modal') &&
+    whatsNewModalSrc.includes('WhatsNewSlideIllustration') &&
+    whatsNewModalSrc.includes('runWhatsNewSlideTransition') &&
+    whatsNewModalSrc.includes('whats-new-viewport') &&
+    appSrc.includes('WhatsNewModal') &&
+    appSrc.includes('shouldAutoOpenWhatsNew') &&
+    appSrc.includes('whatsNewShownThisSession') &&
+    reviewerSrc.includes('whatsNewShownThisSession') &&
+    settingsSrc.includes('data-whats-new-replay="settings-about"') &&
+    storeSrc.includes('openWhatsNewModal') &&
+    !whatsNewModalSrc.includes('whats-new-cta-btn') &&
+    !storeSrc.includes('triggerWhatsNewCta') &&
+    storeSrc.includes('lastSeenWhatsNewId') &&
+    whatsNewCssBlock.includes('dialog.whats-new-dialog:modal') &&
+    whatsNewCssBlock.includes('active-view-transition-type(whats-new-forward)') &&
+    whatsNewCssBlock.includes('active-view-transition-type(whats-new-backward)') &&
+    whatsNewCssBlock.includes('view-transition-name: whats-new-art') &&
+    !whatsNewCssBlock.includes('backdrop-filter') &&
+    cssBundle.includes('whats-new-dialog') &&
+    cssBundle.includes('whats-new-viewport') &&
+    cssBundle.includes('whats-new-where') &&
+    cssBundle.includes('whats-new-custom-study-glyph') &&
+    cssBundle.includes('whats-new-zen-glyph') &&
+    cssBundle.includes('whats-new-study-flow-glyph') &&
+    cssBundle.includes('custom-study-unified-2x.png') &&
+    cssBundle.includes('zen-sound-unified-2x.png') &&
+    cssBundle.includes('study-flow-unified-2x.png') &&
+    jsBundle.includes('whats-new-dialog') &&
+    jsBundle.includes('whatsNewSlide1Title') &&
+    jsBundle.includes('whatsNewSlide1Where'),
+  'WhatsNewModal, auto-open & SupportPrompt mutual-exclusion arbitration, Settings About replay entry, zero-backdrop-filter CSS, and 3 unified cat PNG masks must exist in source and compiled web/'
+);
+
+// Anko (安扣) unified illustration asset guardrail:
+// Every non-zen unified PNG under frontend/src/assets/illustrations/ must be a 4-bit indexed-alpha
+// monochrome mask (bitDepth=4, colorType=3), preventing raw unverified 32-bit RGBA AI outputs from
+// slipping into the repo; AGENTS.md and DESIGN_SYSTEM.md must also keep the Anko visual red lines.
+const illustrationsRoot = path.resolve(ADDON_ROOT, 'frontend/src/assets/illustrations');
+const walkPngs = (dir, acc = []) => {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      if (ent.name === 'zen') continue;
+      walkPngs(full, acc);
+    } else if (ent.isFile() && ent.name.endsWith('.png')) {
+      acc.push(full);
+    }
+  }
+  return acc;
+};
+const ankoPngs = walkPngs(illustrationsRoot);
+assert(ankoPngs.length >= 30, `Expected >= 30 unified Anko illustration PNGs, got ${ankoPngs.length}`);
+for (const pngPath of ankoPngs) {
+  const buf = fs.readFileSync(pngPath);
+  const rel = path.relative(illustrationsRoot, pngPath);
+  assert(
+    buf.length > 26 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47,
+    `Anko guardrail: invalid PNG signature in ${rel}`
+  );
+  const bitDepth = buf[24];
+  const colorType = buf[25];
+  assert(
+    bitDepth === 4 && colorType === 3,
+    `Anko guardrail: ${rel} must be a 4-bit indexed-alpha monochrome mask (bitDepth=4, colorType=3), got bitDepth=${bitDepth}, colorType=${colorType}. Follow docs/DESIGN_SYSTEM.md §2.6!`
+  );
+}
+const agentsMdSrc = readText(path.resolve(ADDON_ROOT, 'AGENTS.md'));
+const designSystemMdSrc = readText(path.resolve(ADDON_ROOT, 'docs/DESIGN_SYSTEM.md'));
+assert(
+  agentsMdSrc.includes('安扣（Anko）') &&
+    agentsMdSrc.includes('严禁画成笑脸') &&
+    designSystemMdSrc.includes('### 2.6 伴读小猫「安扣（Anko）」视觉圣经与防跑偏铁律') &&
+    designSystemMdSrc.includes('倒 V 形小嘴'),
+  'Anko guardrail: AGENTS.md and docs/DESIGN_SYSTEM.md must retain the Anko character visual red lines'
 );
 
 console.log('[Part 1 Guardrails + 9 UX Enhancements Audit Suite] ALL CHECKS PASSED!');

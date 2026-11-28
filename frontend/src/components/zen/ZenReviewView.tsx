@@ -1019,10 +1019,12 @@ export const ZenReviewView: React.FC = () => {
                   backHtml={currentCard.sandboxBackHtml || currentCard.backHtml}
                   cssText={currentCard.sandboxCss || ''}
                   headHtml={currentCard.sandboxHeadHtml || ''}
+                  sandboxFonts={currentCard.sandboxFonts}
                   mediaHttpBaseUrl={currentCard.sandboxMediaBaseUrl || envInfo?.mediaHttpBaseUrl}
                   preloadScripts={currentCard.sandboxPreloadScripts}
                   isFlipped={isCardFlipped}
                   isDark={isDark}
+                  platform={envInfo?.platform}
                   audioFiles={currentCard.audioFiles}
                   frontAudioFiles={currentCard.frontAudioFiles}
                   backAudioFiles={currentCard.backAudioFiles}

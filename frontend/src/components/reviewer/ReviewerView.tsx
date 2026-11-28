@@ -265,6 +265,8 @@ export const ReviewerView: React.FC = () => {
     reviewSwipeLeftAction,
     reviewSwipeRightAction,
     supportPrompt,
+    whatsNewModalOpen,
+    whatsNewShownThisSession,
     zenMode,
     dashboard,
     undoStack,
@@ -1869,7 +1871,7 @@ export const ReviewerView: React.FC = () => {
       supportModalTriggeredRef.current = false;
       return;
     }
-    if (supportModalTriggeredRef.current) {
+    if (supportModalTriggeredRef.current || whatsNewModalOpen || whatsNewShownThisSession) {
       return;
     }
     const eligible = shouldTriggerSupportPromptModal({
@@ -1886,8 +1888,24 @@ export const ReviewerView: React.FC = () => {
       return;
     }
     const timer = window.setTimeout(() => {
-      const { settingsOpen, cmdKOpen, quickAddOpen, studyGoalsModalOpen, zenMode: liveZen } = getAppState();
-      if (settingsOpen || cmdKOpen || quickAddOpen || studyGoalsModalOpen || liveZen) {
+      const {
+        settingsOpen,
+        cmdKOpen,
+        quickAddOpen,
+        studyGoalsModalOpen,
+        whatsNewModalOpen: liveWhatsNewOpen,
+        whatsNewShownThisSession: liveWhatsNewShown,
+        zenMode: liveZen,
+      } = getAppState();
+      if (
+        settingsOpen ||
+        cmdKOpen ||
+        quickAddOpen ||
+        studyGoalsModalOpen ||
+        liveWhatsNewOpen ||
+        liveWhatsNewShown ||
+        liveZen
+      ) {
         return;
       }
       supportModalTriggeredRef.current = true;
@@ -1897,6 +1915,8 @@ export const ReviewerView: React.FC = () => {
   }, [
     isSessionComplete,
     supportPrompt,
+    whatsNewModalOpen,
+    whatsNewShownThisSession,
     streakDaysForPrompt,
     sessionStudiedCount,
     accuracyPct,
@@ -3976,10 +3996,12 @@ export const ReviewerView: React.FC = () => {
                       backHtml={currentCard.sandboxBackHtml || currentCard.backHtml}
                       cssText={currentCard.sandboxCss || ''}
                       headHtml={currentCard.sandboxHeadHtml || ''}
+                      sandboxFonts={currentCard.sandboxFonts}
                       mediaHttpBaseUrl={currentCard.sandboxMediaBaseUrl || envInfo.mediaHttpBaseUrl}
                       preloadScripts={currentCard.sandboxPreloadScripts}
                       isFlipped={isCardFlipped}
                       isDark={isDark}
+                      platform={envInfo.platform}
                       audioFiles={currentCard.audioFiles}
                       frontAudioFiles={currentCard.frontAudioFiles}
                       backAudioFiles={currentCard.backAudioFiles}

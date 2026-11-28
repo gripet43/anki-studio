@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { section, test } from '../harness';
 import {
+  renderLatexForSandboxWithMeta,
+  renderLatexInSandboxHtml,
+  renderMathAndRichHtml,
+} from '../../../frontend/src/utils/mathRenderer';
+import {
   buildSandboxSrcDoc,
   computeSandboxVhPx,
   normalizeSandboxHttpBaseUrl,
@@ -744,4 +749,83 @@ test('buildSandboxSrcDoc breaks ResizeObserver feedback loops and respects unfli
   keyListeners[0](unhandledBackDigitEv);
   assert.equal(prevented, true);
   assert.equal(posted.filter((m) => m.type === 'anki-sandbox-key').length, 1);
+});
+
+section('SandboxCardFrame — native Anki fidelity (mhchem, macros, MathJax fallback, platform, hooks, preview)');
+
+test('renderLatexInSandboxHtml supports mhchem chemistry and shared per-render TeX macros', () => {
+  const chem = renderLatexInSandboxHtml(String.raw`\(\ce{H2SO4 + 2NaOH -> Na2SO4 + 2H2O}\)`);
+  assert.ok(chem.includes('class="katex"'), 'mhchem \\ce formula must render via KaTeX');
+  assert.equal(/katex-error|anki-math-error/i.test(chem), false, 'mhchem must render without error');
+
+  const macroHtml = renderLatexInSandboxHtml(
+    String.raw`\(\newcommand{\Rvec}[1]{\mathbf{#1}}\) and then \(\Rvec{v} \in \mathbb{R}\)`
+  );
+  assert.ok(macroHtml.includes('class="katex"'), 'macro consumer formula must render via KaTeX');
+  assert.equal(/katex-error|anki-math-error/i.test(macroHtml), false, 'cross-expression macro must resolve cleanly');
+});
+
+test('renderLatexForSandboxWithMeta flags unsupported MathJax environments and injects local MathJax loader when mediaHttpBaseUrl is present', () => {
+  const fallbackRes = renderLatexForSandboxWithMeta(
+    String.raw`\(\begin{tikzcd} A \arrow[r] & B \end{tikzcd}\)`,
+    true
+  );
+  assert.equal(fallbackRes.needsMathJaxFallback, true);
+  assert.ok(
+    fallbackRes.html.includes(String.raw`\begin{tikzcd}`),
+    'unsupported expression must remain intact in delimiter form for MathJax typesetting'
+  );
+
+  const doc = buildSandboxSrcDoc({
+    cardId: 'mj-fallback-1',
+    initialBody: String.raw`\(\begin{tikzcd} A \arrow[r] & B \end{tikzcd}\)`,
+    cssText: '',
+    isDark: false,
+    initialZoom: 1,
+    mediaHttpBaseUrl: 'http://127.0.0.1:51234/',
+  });
+  assert.ok(doc.includes('_anki/js/mathjax.js'), 'must configure local Anki MathJax loader');
+  assert.ok(doc.includes('_anki/js/vendor/mathjax/tex-chtml-full.js'), 'must reference local MathJax bundle');
+  assert.ok(doc.includes('var INITIAL_NEEDS_MJ = true;'), 'must activate MathJax autoload flag');
+});
+
+test('buildSandboxSrcDoc attaches native platform class only when given, yields dark fallback on prefers-color-scheme, installs lifecycle hooks, and respects variant preview', () => {
+  const docMac = buildSandboxSrcDoc({
+    cardId: 'plat-1',
+    cardOrd: 2,
+    initialBody: '<div>front</div>',
+    cssText: '@media (prefers-color-scheme: dark) { .card { background: #101010; } }',
+    isDark: true,
+    initialZoom: 1,
+    platform: 'mac',
+    dir: 'rtl',
+    variant: 'preview',
+    frameId: 'frame-preview-1',
+  });
+  assert.ok(docMac.includes('<html class="night-mode nightMode night_mode" data-bs-theme="dark" dir="rtl">'));
+  assert.ok(docMac.includes('<body class="card card2 nightMode night_mode isMac">'));
+  assert.ok(docMac.includes(':where(.card.nightMode, .card.night_mode)'));
+  assert.ok(docMac.includes('window.onUpdateHook = window.onUpdateHook || [];'));
+  assert.ok(docMac.includes('window.onShownHook = window.onShownHook || [];'));
+  assert.ok(docMac.includes('window.anki.setupImageCloze = setupImageOcclusion;'));
+  assert.ok(docMac.includes('var IS_PREVIEW = true;'));
+  assert.ok(docMac.includes("data.type === 'anki-sandbox-custom-fonts'"), 'must wire binary FontFace custom font loader');
+  assert.ok(docMac.includes('new FontFace('), 'must construct FontFace for cached custom deck fonts');
+});
+
+test('renderLatexForSandboxWithMeta and renderMathAndRichHtml preserve HTML tag attributes containing $ or \\(...\\)', () => {
+  const raw =
+    '<img alt="price $5 to $10" src="a.png"> \\(x+1\\) <div data-raw="\\(y\\)" title="$not_math$">$z$</div>';
+
+  const sandboxRes = renderLatexForSandboxWithMeta(raw, false);
+  assert.ok(sandboxRes.html.includes('alt="price $5 to $10"'), 'img alt must stay intact in sandbox HTML');
+  assert.ok(sandboxRes.html.includes('data-raw="\\(y\\)"'), 'data-raw attribute must stay intact');
+  assert.ok(sandboxRes.html.includes('title="$not_math$"'), 'title attribute must stay intact');
+  assert.ok(sandboxRes.html.includes('class="katex"'), 'visible math expressions must still render');
+
+  const richRes = renderMathAndRichHtml(raw, false);
+  assert.ok(richRes.includes('alt="price $5 to $10"'), 'img alt must stay intact in rich HTML');
+  assert.ok(richRes.includes('data-raw="\\(y\\)"'), 'data-raw attribute must stay intact in rich HTML');
+  assert.ok(richRes.includes('title="$not_math$"'), 'title attribute must stay intact in rich HTML');
+  assert.ok(richRes.includes('class="katex"'), 'visible math expressions must still render in rich HTML');
 });

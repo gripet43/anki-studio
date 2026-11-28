@@ -29,8 +29,9 @@ import {
   SearchEmptyIllustration,
 } from '../common/ThemeIllustrations';
 import { Tooltip } from '../common/Tooltip';
-import { getClosestFromTarget } from '../../utils/domTarget';
+import { getClosestFromTarget, isTypingTarget } from '../../utils/domTarget';
 import { buildLibraryCustomStudyContext } from '../../utils/libraryCustomStudy';
+import { computeLibrarySelectionState } from '../../utils/librarySelection';
 import { resolveThemeMode } from '../../utils/themeTokens';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 
@@ -197,6 +198,18 @@ export const LibraryView: React.FC = () => {
     filterDeckId,
     librarySortBy,
     selectedCardIds,
+    libraryAllFilteredSelected,
+    librarySelectingAllMatching,
+    libraryExpandedSelectedCardIds,
+    cmdKOpen,
+    quickAddOpen,
+    editingCardData,
+    settingsOpen,
+    vacationModalOpen,
+    icuModalOpen,
+    customStudyModalOpen,
+    supportPromptModalOpen,
+    studyGoalsModalOpen,
     decks,
     theme,
     systemDark,
@@ -247,6 +260,9 @@ export const LibraryView: React.FC = () => {
   const batchToolbarRef = useRef<HTMLDivElement>(null);
   const batchMoreAnchorRef = useRef<HTMLButtonElement>(null);
   const batchMorePopoverRef = useRef<HTMLDivElement>(null);
+  const selectionBarCheckboxRef = useRef<HTMLInputElement>(null);
+  const tableHeaderCheckboxRef = useRef<HTMLInputElement>(null);
+  const [selectionAnnouncement, setSelectionAnnouncement] = useState('');
   const supportsNativeFocusGroup =
     typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
   const [cardMenuId, setCardMenuId] = useState<string | null>(null);
@@ -533,7 +549,11 @@ export const LibraryView: React.FC = () => {
     librarySortBy,
   ]);
 
-  const visibleCards = filteredCards.slice(0, libraryVisibleCount);
+  const visibleCards = useMemo(
+    () => filteredCards.slice(0, libraryVisibleCount),
+    [filteredCards, libraryVisibleCount]
+  );
+  const visibleCardIds = useMemo(() => visibleCards.map((c) => c.id), [visibleCards]);
   const totalMatchedCount = isAnkiNativeEnv()
     ? librarySearching
       ? filteredCards.length
@@ -551,11 +571,190 @@ export const LibraryView: React.FC = () => {
     librarySortBy,
   });
 
-  const selectedObjects = libraryCards.filter((c) => selectedCardIds.includes(c.id));
+  const selectedIdSet = useMemo(() => new Set(selectedCardIds), [selectedCardIds]);
+  const selectionState = useMemo(
+    () =>
+      computeLibrarySelectionState({
+        visibleCardIds,
+        selectedCardIds,
+        totalMatchedCount,
+        allFilteredSelected: libraryAllFilteredSelected,
+      }),
+    [visibleCardIds, selectedCardIds, totalMatchedCount, libraryAllFilteredSelected]
+  );
+
+  const selectedObjects = useMemo(
+    () => libraryCards.filter((c) => selectedIdSet.has(c.id)),
+    [libraryCards, selectedIdSet]
+  );
   const allSelectedSuspended =
     selectedObjects.length > 0 && selectedObjects.every((c) => c.suspended);
   const allSelectedBuried =
     selectedObjects.length > 0 && selectedObjects.every((c) => c.buried || c.status === 'buried');
+
+  // Keep native indeterminate checkbox visual state synced in both selection bar and table header
+  useEffect(() => {
+    if (selectionBarCheckboxRef.current) {
+      selectionBarCheckboxRef.current.indeterminate = selectionState.isIndeterminate;
+    }
+    if (tableHeaderCheckboxRef.current) {
+      tableHeaderCheckboxRef.current.indeterminate = selectionState.isIndeterminate;
+    }
+  }, [
+    selectionState.isIndeterminate,
+    librarySelectionMode,
+    libraryViewMode,
+    isSyncPending,
+    visibleCards.length,
+  ]);
+
+  const handleToggleSelectAllVisible = useCallback(() => {
+    if (visibleCardIds.length === 0) return;
+    if (selectionState.allVisibleSelected) {
+      appActions.clearCardSelection();
+      setSelectionAnnouncement(t('deselectAllCards'));
+    } else {
+      appActions.toggleSelectAllVisibleCards(visibleCardIds);
+      setSelectionAnnouncement(
+        t('selectedCountBadge', { n: visibleCardIds.length.toLocaleString() })
+      );
+    }
+  }, [visibleCardIds, selectionState.allVisibleSelected, resolvedLang]);
+
+  const handleSelectAllMatching = useCallback(async () => {
+    const ok = await appActions.selectAllFilteredLibraryCards(filteredCards.map((c) => c.id));
+    if (ok) {
+      setSelectionAnnouncement(
+        t('allMatchingSelectedBadge', { total: totalMatchedCount.toLocaleString() })
+      );
+    }
+  }, [filteredCards, totalMatchedCount, resolvedLang]);
+
+  // Multi-select keyboard shortcuts: Cmd/Ctrl+A selects all visible (or upgrades to all matching),
+  // Esc follows layered exit: dropdowns/menus -> batch sub-panel -> clear selection -> exit multi-select.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const hasGlobalOverlay =
+        cmdKOpen ||
+        quickAddOpen ||
+        Boolean(editingCardData) ||
+        settingsOpen ||
+        vacationModalOpen ||
+        icuModalOpen ||
+        customStudyModalOpen ||
+        supportPromptModalOpen ||
+        studyGoalsModalOpen ||
+        Boolean(document.querySelector('dialog[open]'));
+      if (hasGlobalOverlay) return;
+
+      const typing = isTypingTarget(e.target);
+
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'a' &&
+        librarySelectionMode &&
+        activeBatchModal === 'none' &&
+        !typing &&
+        !isSyncPending &&
+        visibleCardIds.length > 0
+      ) {
+        e.preventDefault();
+        if (!selectionState.allVisibleSelected) {
+          appActions.selectVisibleLibraryCards(visibleCardIds);
+          setSelectionAnnouncement(
+            t('selectedCountBadge', { n: visibleCardIds.length.toLocaleString() })
+          );
+        } else if (selectionState.canSelectAllMatching && !librarySelectingAllMatching) {
+          void handleSelectAllMatching();
+        }
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        const hasLocalDropdown =
+          statusDropdownOpen ||
+          diffDropdownOpen ||
+          flagDropdownOpen ||
+          tagDropdownOpen ||
+          deckDropdownOpen ||
+          sortDropdownOpen ||
+          cardMenuId !== null ||
+          subcardPopoverId !== null;
+        if (hasLocalDropdown) {
+          e.preventDefault();
+          e.stopPropagation();
+          setStatusDropdownOpen(false);
+          setDiffDropdownOpen(false);
+          setFlagDropdownOpen(false);
+          setTagDropdownOpen(false);
+          setDeckDropdownOpen(false);
+          setSortDropdownOpen(false);
+          setCardMenuId(null);
+          setSubcardPopoverId(null);
+          return;
+        }
+        if (batchMoreOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeBatchMorePopover();
+          return;
+        }
+        if (activeBatchModal !== 'none') {
+          e.preventDefault();
+          e.stopPropagation();
+          setActiveBatchModal('none');
+          return;
+        }
+        if (!typing && selectedCardIds.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          appActions.clearCardSelection();
+          setSelectionAnnouncement(t('deselectAllCards'));
+          return;
+        }
+        if (!typing && librarySelectionMode) {
+          e.preventDefault();
+          e.stopPropagation();
+          appActions.setLibrarySelectionMode(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    cmdKOpen,
+    quickAddOpen,
+    editingCardData,
+    settingsOpen,
+    vacationModalOpen,
+    icuModalOpen,
+    customStudyModalOpen,
+    supportPromptModalOpen,
+    studyGoalsModalOpen,
+    librarySelectionMode,
+    activeBatchModal,
+    isSyncPending,
+    visibleCardIds,
+    selectionState.allVisibleSelected,
+    selectionState.canSelectAllMatching,
+    librarySelectingAllMatching,
+    handleSelectAllMatching,
+    statusDropdownOpen,
+    diffDropdownOpen,
+    flagDropdownOpen,
+    tagDropdownOpen,
+    deckDropdownOpen,
+    sortDropdownOpen,
+    cardMenuId,
+    subcardPopoverId,
+    batchMoreOpen,
+    closeBatchMorePopover,
+    selectedCardIds.length,
+    resolvedLang,
+  ]);
 
   // Roving tabindex fallback for floating batch toolbar when native `focusgroup` is unsupported
   useEffect(() => {
@@ -608,7 +807,15 @@ export const LibraryView: React.FC = () => {
       bar.removeEventListener('focusin', onFocusIn);
       bar.removeEventListener('keydown', onKeyDown);
     };
-  }, [supportsNativeFocusGroup, selectedCardIds.length, allSelectedBuried, allSelectedSuspended]);
+  }, [
+    supportsNativeFocusGroup,
+    selectedCardIds.length,
+    allSelectedBuried,
+    allSelectedSuspended,
+    selectionState.allVisibleSelected,
+    selectionState.canSelectAllMatching,
+    librarySelectingAllMatching,
+  ]);
 
   const selectedCardTags = useMemo(() => {
     const s = new Set<string>();
@@ -760,6 +967,7 @@ export const LibraryView: React.FC = () => {
         : undefined;
     const ctx = buildLibraryCustomStudyContext({
       selectedCardIds,
+      preExpandedCardIds: libraryExpandedSelectedCardIds,
       libraryCards,
       query: librarySearchQuery,
       status: filterStatus,
@@ -1704,6 +1912,117 @@ export const LibraryView: React.FC = () => {
           </div>
         </div>
 
+        {/* Multi-Select Mode Action Strip — Select All Visible, Cross-Page Select All Matching & Clear */}
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {selectionAnnouncement}
+        </div>
+        {librarySelectionMode && !isSyncPending && visibleCards.length > 0 && (
+          <div
+            role="region"
+            aria-label={t('multiSelectMode')}
+            className={`library-selection-bar rounded-xl border px-3.5 py-2 flex items-center justify-between flex-wrap gap-2 text-[12px] ${
+              selectedCardIds.length > 0
+                ? isDark
+                  ? 'bg-[var(--brand-soft)]/35 border-[var(--brand-border)] text-white'
+                  : 'bg-[var(--brand-soft)]/45 border-[var(--brand-border)] text-[#1D1D1F]'
+                : cardSurface
+            }`}
+          >
+            <div className="flex items-center flex-wrap gap-2.5 min-w-0">
+              <Tooltip
+                variant="compact"
+                content={
+                  selectionState.allVisibleSelected
+                    ? t('deselectAllCards')
+                    : totalMatchedCount > visibleCards.length
+                    ? t('selectAllVisibleCards', { n: visibleCards.length.toLocaleString() })
+                    : t('selectAllCards')
+                }
+                shortcut="Cmd+A"
+              >
+                <label className="library-select-all-toggle inline-flex items-center gap-2 cursor-pointer font-medium select-none">
+                  <input
+                    ref={selectionBarCheckboxRef}
+                    type="checkbox"
+                    checked={selectionState.allVisibleSelected}
+                    onChange={handleToggleSelectAllVisible}
+                    aria-label={
+                      selectionState.allVisibleSelected
+                        ? t('deselectAllCards')
+                        : t('selectAllCards')
+                    }
+                    className="rounded cursor-pointer w-4 h-4 accent-[var(--brand)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
+                  />
+                  <span className="tabular-nums">
+                    {selectionState.allVisibleSelected
+                      ? t('deselectAllCards')
+                      : totalMatchedCount > visibleCards.length
+                      ? t('selectAllVisibleCards', { n: visibleCards.length.toLocaleString() })
+                      : `${t('selectAllCards')} (${visibleCards.length.toLocaleString()})`}
+                  </span>
+                </label>
+              </Tooltip>
+
+              {selectedCardIds.length > 0 && (
+                <>
+                  <span aria-hidden="true" className="opacity-35">·</span>
+                  <span
+                    className={`tabular-nums ${
+                      selectionState.isAllMatchingSelected && totalMatchedCount > visibleCards.length
+                        ? 'font-semibold text-[var(--brand-text)]'
+                        : subText
+                    }`}
+                  >
+                    {selectionState.isAllMatchingSelected && totalMatchedCount > visibleCards.length
+                      ? t('allMatchingSelectedBadge', {
+                          total: totalMatchedCount.toLocaleString(),
+                        })
+                      : t('selectedCountBadge', {
+                          n: selectedCardIds.length.toLocaleString(),
+                        })}
+                  </span>
+                </>
+              )}
+
+              {selectionState.canSelectAllMatching && (
+                <button
+                  type="button"
+                  disabled={librarySelectingAllMatching}
+                  aria-busy={librarySelectingAllMatching}
+                  onClick={() => void handleSelectAllMatching()}
+                  className="library-select-all-matching-btn"
+                >
+                  {librarySelectingAllMatching ? (
+                    <>
+                      <SpinnerIcon className="w-3 h-3 motion-safe:animate-spin" />
+                      <span>{t('selectingAllMatchingCards')}</span>
+                    </>
+                  ) : (
+                    <span>
+                      {t('selectAllMatchingCards', {
+                        total: totalMatchedCount.toLocaleString(),
+                      })}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {selectedCardIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  appActions.clearCardSelection();
+                  setSelectionAnnouncement(t('deselectAllCards'));
+                }}
+                className="btn-ghost !h-7 !px-2.5 !text-[11.5px] shrink-0"
+              >
+                {t('clearCardSelectionBtn')}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Skeleton Loading & Cloud Sync State */}
         {isSyncPending ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4.5">
@@ -1776,7 +2095,7 @@ export const LibraryView: React.FC = () => {
           <>
             <div className="library-card-grid">
               {visibleCards.map((card, cardIndex) => {
-                const isSelected = selectedCardIds.includes(card.id);
+                const isSelected = selectedIdSet.has(card.id);
                 const isSuspended = card.suspended || card.status === 'suspended';
                 const isBuried = card.buried || card.status === 'buried';
                 const cardFlagNum = ((card.flags || 0) & 7) as CardFlagColor;
@@ -2283,7 +2602,36 @@ export const LibraryView: React.FC = () => {
                     }`}
                   >
                     {librarySelectionMode && (
-                      <th className="py-3 px-4 w-12">{t('selectColHeader')}</th>
+                      <th className="py-3 px-4 w-12">
+                        <Tooltip
+                          variant="compact"
+                          content={
+                            selectionState.allVisibleSelected
+                              ? t('deselectAllCards')
+                              : totalMatchedCount > visibleCards.length
+                              ? t('selectAllVisibleCards', {
+                                  n: visibleCards.length.toLocaleString(),
+                                })
+                              : t('selectAllCards')
+                          }
+                          shortcut="Cmd+A"
+                        >
+                          <label className="inline-flex items-center justify-center min-w-6 min-h-6 cursor-pointer">
+                            <input
+                              ref={tableHeaderCheckboxRef}
+                              type="checkbox"
+                              checked={selectionState.allVisibleSelected}
+                              onChange={handleToggleSelectAllVisible}
+                              aria-label={
+                                selectionState.allVisibleSelected
+                                  ? t('deselectAllCards')
+                                  : t('selectAllCards')
+                              }
+                              className="rounded cursor-pointer w-4 h-4 accent-[var(--brand)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
+                            />
+                          </label>
+                        </Tooltip>
+                      </th>
                     )}
                     <th
                       onClick={() =>
@@ -2330,7 +2678,7 @@ export const LibraryView: React.FC = () => {
                 </thead>
                 <tbody>
                   {visibleCards.map((card) => {
-                    const isSelected = selectedCardIds.includes(card.id);
+                    const isSelected = selectedIdSet.has(card.id);
                     const isSuspended = card.suspended || card.status === 'suspended';
                     const isBuried = card.buried || card.status === 'buried';
                     const cardFlagNum = ((card.flags || 0) & 7) as CardFlagColor;
@@ -2906,8 +3254,37 @@ export const LibraryView: React.FC = () => {
             }`}
           >
             <span className="px-2.5 py-1 rounded-lg bg-[var(--brand-soft)] text-[var(--brand-text)] text-[12px] font-semibold tabular-nums whitespace-nowrap shrink-0">
-              {t('selectedCountBadge', { n: selectedCardIds.length })}
+              {t('selectedCountBadge', { n: selectedCardIds.length.toLocaleString() })}
             </span>
+
+            {visibleCards.length > 0 && (
+              <button
+                type="button"
+                data-batch-toolbar-item="true"
+                disabled={librarySelectingAllMatching}
+                aria-busy={librarySelectingAllMatching}
+                onClick={() => {
+                  closeBatchMorePopover();
+                  if (!selectionState.allVisibleSelected) {
+                    handleToggleSelectAllVisible();
+                  } else if (selectionState.canSelectAllMatching) {
+                    void handleSelectAllMatching();
+                  } else {
+                    appActions.clearCardSelection();
+                    setSelectionAnnouncement(t('deselectAllCards'));
+                  }
+                }}
+                className="library-batch-action font-medium text-[var(--brand-text)] transition-colors tabular-nums"
+              >
+                {librarySelectingAllMatching
+                  ? t('selectingAllMatchingCards')
+                  : !selectionState.allVisibleSelected
+                  ? t('selectAllCards')
+                  : selectionState.canSelectAllMatching
+                  ? t('selectAllMatchingCards', { total: totalMatchedCount.toLocaleString() })
+                  : t('deselectAllCards')}
+              </button>
+            )}
 
             <button
               type="button"

@@ -548,8 +548,13 @@ test('showIllustrations=false suppresses all theme illustrations and appearance 
     );
     doesNotMatch(
       modalHtml,
-      />橘猫伴读</,
-      'theme color card header should replace atmosphere pill badge with the switch control'
+      /纯净默认 · 无插画|植物手账|京都和纸|窗边咖啡馆|橘猫伴读|星夜天文台|云端纸飞机|古典藏书阁/,
+      'theme color swatches must not leak obsolete v1.6.0 per-theme illustration pack names'
+    );
+    ok(
+      modalHtml.includes('aria-label="Linear 靛蓝 · 净白默认画布"') &&
+        modalHtml.includes('aria-label="北欧青碧 · 清岚淡青和纸"'),
+      'theme color swatches should expose current color + paper canvas descriptions'
     );
   } finally {
     setAppState({

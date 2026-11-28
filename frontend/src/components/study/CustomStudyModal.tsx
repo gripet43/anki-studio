@@ -35,6 +35,7 @@ const CustomStudyModalContent: React.FC<{
     libraryAllTags,
     libraryCards,
     selectedCardIds,
+    libraryExpandedSelectedCardIds,
     theme,
     systemDark,
     resolvedLang,
@@ -687,7 +688,11 @@ const CustomStudyModalContent: React.FC<{
               type="button"
               onClick={() => {
                 if (selectedCardIds.length > 0) {
-                  const expandedIds = expandSelectedLibraryCardIds(selectedCardIds, libraryCards);
+                  const expandedIds = expandSelectedLibraryCardIds(
+                    selectedCardIds,
+                    libraryCards,
+                    libraryExpandedSelectedCardIds
+                  );
                   appActions.openCustomStudyModal(
                     'library',
                     deckId !== 'all' ? deckId : undefined,

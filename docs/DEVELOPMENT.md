@@ -74,6 +74,7 @@ anki_modern_os/
   - 默认超时 **`8000ms`**，超时直接 `reject`（严禁静默返回 `{}`）。
   - 会打开操作系统原生模态文件框或执行耗时集合扫描的动作，**必须加入 `NO_TIMEOUT_ACTIONS`**（当前包含 `pick_avatar_image`、`trigger_native_import`、`trigger_native_export`、`run_maintenance`），也可单次传 `{ timeoutMs: null }` 禁用超时。
 - **离线开发模式**：非 Anki 宿主（无 `window.pycmd`）时 `callAnki` 返回 `null`，便于 Vite 本地预览与 Node 同步测试。
+- **原生沙盒高保真动作**：`get_card_preview`（Cmd+K 单卡沙盒载荷）、`render_editor_preview`（基于 `col.new_note` + `ephemeral_card` 零写库编辑器实时预览）、`compare_typed_answer`（`[[type:...]]` 原生比对）、`read_sandbox_media`（受限目录文本媒体读取）、`get_sandbox_font_data`（按需单次加载 `@font-face` 自定义字体并用前端缓存注入 `FontFace`）、`open_external_url`（白名单外部词典与 HTTP 链接）。`start_review` / `start_custom_study` 支持 `initialBatchSize`（默认首屏 `8` 张 + `remainingCardIds` 后台通过 `get_review_queue` 分块补齐），`update_card_inline` 支持可选 `queuedSiblingCardIds` 并回传 `siblingReviewCards` 同步刷新同笔记队列兄弟卡；[`tests/apkg/run.py`](../tests/apkg/run.py) 强制校验首屏队列 JSON 载荷预算（`<= 1.5 MB` 且单卡均值 `<= 250 KB`）。
 
 ### 2.3 Python → JS 事件推送协议
 
@@ -103,7 +104,7 @@ anki_modern_os/
 
 Anki 的 `mw.addonManager.getConfig / writeConfig` 全局共用同一份 `meta.json`。为防止不同账号的数据互串，[`bridge/profile_config.py`](../bridge/profile_config.py) 将配置严格划分为两层：
 
-- **全局偏好（存顶层）**：`theme`、`accent_color`、`language`、`show_shortcut_hints`、`show_dashboard_tips`、`continuous_card_creation`、`auto_play_front_audio`、`auto_play_back_audio`、`review_content_scale`、`review_stage_width`、`answer_button_mode`、`review_dock_position`、`review_swipe_gestures`、`review_swipe_left_action`、`review_swipe_right_action`、`support_prompt_status` 等跨账号通用的界面习惯。
+- **全局偏好（存顶层）**：`theme`、`accent_color`、`language`、`compat_mode`（默认 `true`，控制全局原生沙盒高保真模式）、`card_render_mode`（`"native"` 默认 / `"minimal"` 极简统一排版）、`show_shortcut_hints`、`show_dashboard_tips`、`continuous_card_creation`、`auto_play_front_audio`、`auto_play_back_audio`、`review_content_scale`、`review_stage_width`、`answer_button_mode`、`review_dock_position`、`review_swipe_gestures`、`review_swipe_left_action`、`review_swipe_right_action`、`support_prompt`、`last_seen_whats_new_id` 等跨账号通用的界面习惯。
 - **Profile 专属状态（`PROFILE_SCOPED_KEYS`，存 `profile_states[profile_key]`）**：
   - `vacation_state`、`vacation_history`、`vacation_frozen_dates`
   - `last_rescue_receipt`、`rescue_history`、`safety_ticket`

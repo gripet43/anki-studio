@@ -6,6 +6,7 @@
 // ============================================================================
 
 import katex from 'katex';
+import 'katex/contrib/mhchem';
 
 const CLOZE_PREVIEW_RE = /\{\{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?\}\}/g;
 const FURIGANA_BRACKET_RE =
@@ -34,7 +35,6 @@ const CLIENT_DROP_CONTENT_TAGS = new Set([
   'set',
   'handler',
   'listener',
-  'use',
 ]);
 const CLIENT_DROP_TAG_ONLY = new Set(['meta', 'link', 'base', 'form']);
 const CLIENT_VOID_TAGS = new Set([
@@ -105,7 +105,7 @@ function escapeHtmlAttr(val: string): string {
     .replace(/>/g, '&gt;');
 }
 
-function parseAndSanitizeHtmlAttrs(rawAttrs: string): string {
+function parseAndSanitizeHtmlAttrs(rawAttrs: string, tagLower?: string): string {
   const out: string[] = [];
   const len = rawAttrs.length;
   let i = 0;
@@ -145,7 +145,12 @@ function parseAndSanitizeHtmlAttrs(rawAttrs: string): string {
       out.push(` ${lowerName}`);
       continue;
     }
-    if (CLIENT_URL_ATTRS.has(lowerName) && !isSafeClientCardUrl(rawVal)) continue;
+    if (tagLower === 'use' && (lowerName === 'href' || lowerName === 'xlink:href')) {
+      const cleanedUseRef = decodeMathEntities(rawVal).replace(/[\x00-\x20\x7f]+/g, '');
+      if (!cleanedUseRef.startsWith('#')) continue;
+    } else if (CLIENT_URL_ATTRS.has(lowerName) && !isSafeClientCardUrl(rawVal)) {
+      continue;
+    }
     if (lowerName === 'style') {
       const deobf = decodeMathEntities(rawVal)
         .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -268,7 +273,7 @@ export function sanitizeClientCardHtml(rawHtml: string): string {
     if (isSelfClosing) {
       rawAttrs = rawAttrs.replace(/\/\s*$/, '');
     }
-    const safeAttrs = parseAndSanitizeHtmlAttrs(rawAttrs);
+    const safeAttrs = parseAndSanitizeHtmlAttrs(rawAttrs, tagLower);
     out.push(`<${tagLower}${safeAttrs}${isSelfClosing ? ' /' : ''}>`);
   }
 
@@ -349,19 +354,34 @@ const KATEX_RENDER_BASE_OPTIONS = {
   output: 'htmlAndMathml' as const,
 };
 
-function renderWithKatex(tex: string, displayMode: boolean): string {
-  const opts = { ...KATEX_RENDER_BASE_OPTIONS, displayMode };
+function renderWithKatex(
+  tex: string,
+  displayMode: boolean,
+  macros?: Record<string, string>,
+  throwOnAllErrors = false
+): string {
+  const opts = {
+    ...KATEX_RENDER_BASE_OPTIONS,
+    displayMode,
+    ...(macros ? { macros } : {}),
+  };
   if (!/\\begin\s*\{/.test(tex) && /(^|[^\\])&/.test(tex)) {
     try {
       return katex.renderToString(tex, { ...opts, throwOnError: true });
     } catch {
+      if (throwOnAllErrors) {
+        return katex.renderToString(escapeBareAmpersandsForKatex(tex), {
+          ...opts,
+          throwOnError: true,
+        });
+      }
       return katex.renderToString(escapeBareAmpersandsForKatex(tex), {
         ...opts,
         throwOnError: false,
       });
     }
   }
-  return katex.renderToString(tex, { ...opts, throwOnError: false });
+  return katex.renderToString(tex, { ...opts, throwOnError: throwOnAllErrors });
 }
 
 function escapePlainMathFallback(text: string): string {
@@ -371,14 +391,25 @@ function escapePlainMathFallback(text: string): string {
 function formatLatexExpression(
   expr: string,
   isDisplayMode: boolean,
-  _styleMode: 'tailwind' | 'sandbox' = 'tailwind'
-): string {
+  _styleMode: 'tailwind' | 'sandbox' = 'tailwind',
+  macros?: Record<string, string>,
+  onUnsupportedMacro?: () => void
+): string | null {
   const cleaned = decodeMathEntities(stripAccidentalMathHtmlTags(expr)).trim();
   if (!cleaned) return '';
 
   const wrapperClass = isDisplayMode ? 'anki-math-display' : 'anki-math-inline';
+  if (_styleMode === 'sandbox' && onUnsupportedMacro) {
+    try {
+      const rendered = renderWithKatex(cleaned, isDisplayMode, macros, true);
+      return `<span class="${wrapperClass}">${rendered}</span>`;
+    } catch {
+      onUnsupportedMacro();
+      return null;
+    }
+  }
   try {
-    const rendered = renderWithKatex(cleaned, isDisplayMode);
+    const rendered = renderWithKatex(cleaned, isDisplayMode, macros, false);
     return `<span class="${wrapperClass}">${rendered}</span>`;
   } catch {
     return `<span class="${wrapperClass} anki-math-error">${escapePlainMathFallback(cleaned)}</span>`;
@@ -447,16 +478,53 @@ function restoreMaskedAnkiMathSpans(html: string, blocks: string[]): string {
 const SANDBOX_PROTECTED_BLOCK_RE =
   /<(script|style|textarea|pre|code)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
 
+const HTML_TAG_OR_COMMENT_RE = /<!--[\s\S]*?-->|<\/?[a-zA-Z][^>]*>/g;
+const MATH_DELIMITER_CHAR_RE = /[$\\\[]/;
+
+function maskHtmlTagsWithMathDelimiters(
+  html: string,
+  placeholderPrefix: string
+): { masked: string; tags: string[] } {
+  const tags: string[] = [];
+  const masked = html.replace(HTML_TAG_OR_COMMENT_RE, (match) => {
+    if (!match.startsWith('<!--') && !MATH_DELIMITER_CHAR_RE.test(match)) {
+      return match;
+    }
+    const idx = tags.push(match) - 1;
+    return `\uE000${placeholderPrefix}_${idx}\uE001`;
+  });
+  return { masked, tags };
+}
+
+function restoreMaskedHtmlTags(
+  html: string,
+  placeholderPrefix: string,
+  tags: string[]
+): string {
+  if (tags.length === 0) return html;
+  const re = new RegExp(`\\uE000${placeholderPrefix}_(\\d+)\\uE001`, 'g');
+  return html.replace(re, (_, idxStr: string) => tags[Number(idxStr)] ?? '');
+}
+
+export interface SandboxLatexRenderResult {
+  html: string;
+  needsMathJaxFallback: boolean;
+}
+
 /**
  * Renders LaTeX / MathJax expressions inside sandboxed iframe card HTML while
- * strictly preserving `<script>`, `<style>`, `<pre>`, `<code>`, and `<textarea>`
- * blocks verbatim and emitting self-contained `.anki-math-*` KaTeX containers.
+ * strictly preserving `<script>`, `<style>`, `<pre>`, `<code>`, `<textarea>`,
+ * and HTML tag attributes containing math delimiters verbatim, emitting
+ * self-contained `.anki-math-*` KaTeX containers.
  */
-export function renderLatexInSandboxHtml(rawHtml: string | undefined | null): string {
-  if (!rawHtml) return '';
+export function renderLatexForSandboxWithMeta(
+  rawHtml: string | undefined | null,
+  allowMathJaxFallback = false
+): SandboxLatexRenderResult {
+  if (!rawHtml) return { html: '', needsMathJaxFallback: false };
   let html = String(rawHtml);
   if (!html.includes('\\') && !html.includes('$') && !html.includes('[')) {
-    return html;
+    return { html, needsMathJaxFallback: false };
   }
 
   const protectedBlocks: string[] = [];
@@ -465,38 +533,46 @@ export function renderLatexInSandboxHtml(rawHtml: string | undefined | null): st
     return `\uE000ANKI_SB_BLOCK_${idx}\uE001`;
   });
 
+  const { masked: tagMaskedHtml, tags: protectedTags } = maskHtmlTagsWithMathDelimiters(
+    html,
+    'ANKI_SB_TAG'
+  );
+  html = tagMaskedHtml;
+
+  const macros: Record<string, string> = {};
+  let needsMathJaxFallback = false;
+  const onUnsupported = allowMathJaxFallback
+    ? () => {
+        needsMathJaxFallback = true;
+      }
+    : undefined;
+
   const mathBlocks: string[] = [];
-  const stashMath = (rendered: string): string => {
+  const stashMathOrKeep = (originalMatch: string, expr: string, isDisplayMode: boolean): string => {
+    const rendered = formatLatexExpression(expr, isDisplayMode, 'sandbox', macros, onUnsupported);
+    if (rendered === null) return originalMatch;
     if (!rendered) return '';
     const idx = mathBlocks.push(rendered) - 1;
     return `\uE000ANKI_SB_MATH_${idx}\uE001`;
   };
 
   // 1. Display math
-  html = html.replace(/\\\[([\s\S]*?)\\\]/g, (_, expr) =>
-    stashMath(formatLatexExpression(expr, true, 'sandbox'))
+  html = html.replace(/\\\[([\s\S]*?)\\\]/g, (m, expr) => stashMathOrKeep(m, expr, true));
+  html = html.replace(/\$\$([\s\S]*?)\$\$/g, (m, expr) => stashMathOrKeep(m, expr, true));
+  html = html.replace(/\[latex\]([\s\S]*?)\[\/latex\]/gi, (m, expr) =>
+    stashMathOrKeep(m, expr, true)
   );
-  html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_, expr) =>
-    stashMath(formatLatexExpression(expr, true, 'sandbox'))
-  );
-  html = html.replace(/\[latex\]([\s\S]*?)\[\/latex\]/gi, (_, expr) =>
-    stashMath(formatLatexExpression(expr, true, 'sandbox'))
-  );
-  html = html.replace(/\[\$\$\]([\s\S]*?)\[\/\$\$\]/g, (_, expr) =>
-    stashMath(formatLatexExpression(expr, true, 'sandbox'))
+  html = html.replace(/\[\$\$\]([\s\S]*?)\[\/\$\$\]/g, (m, expr) =>
+    stashMathOrKeep(m, expr, true)
   );
 
   // 2. Inline math
-  html = html.replace(/\\\(([\s\S]*?)\\\)/g, (_, expr) =>
-    stashMath(formatLatexExpression(expr, false, 'sandbox'))
-  );
-  html = html.replace(/\[\$\]([\s\S]*?)\[\/\$\]/g, (_, expr) =>
-    stashMath(formatLatexExpression(expr, false, 'sandbox'))
-  );
+  html = html.replace(/\\\(([\s\S]*?)\\\)/g, (m, expr) => stashMathOrKeep(m, expr, false));
+  html = html.replace(/\[\$\]([\s\S]*?)\[\/\$\]/g, (m, expr) => stashMathOrKeep(m, expr, false));
   html = html.replace(/\$([^\n$<>\uE000\uE001]+?)\$/g, (match, expr) => {
     const trimmed = String(expr).trim();
     if (!trimmed || /^\d+(\.\d+)?$/.test(trimmed)) return match;
-    return stashMath(formatLatexExpression(expr, false, 'sandbox'));
+    return stashMathOrKeep(match, expr, false);
   });
 
   if (mathBlocks.length > 0) {
@@ -505,13 +581,19 @@ export function renderLatexInSandboxHtml(rawHtml: string | undefined | null): st
     });
   }
 
+  html = restoreMaskedHtmlTags(html, 'ANKI_SB_TAG', protectedTags);
+
   if (protectedBlocks.length > 0) {
     html = html.replace(/\uE000ANKI_SB_BLOCK_(\d+)\uE001/g, (_, idxStr: string) => {
       return protectedBlocks[Number(idxStr)] ?? '';
     });
   }
 
-  return html;
+  return { html, needsMathJaxFallback };
+}
+
+export function renderLatexInSandboxHtml(rawHtml: string | undefined | null): string {
+  return renderLatexForSandboxWithMeta(rawHtml, false).html;
 }
 
 /**
@@ -623,36 +705,46 @@ export function renderMathAndRichHtml(
     });
   }
 
-  // Protect rendered KaTeX HTML from `\n -> <br/>` conversion below
+  // Protect rendered KaTeX HTML from `\n -> <br/>` conversion below, and mask HTML tag attributes with math delimiters
+  const richMacros: Record<string, string> = {};
+  const { masked: richTagMaskedHtml, tags: protectedRichTags } =
+    maskHtmlTagsWithMathDelimiters(html, 'ANKI_RICH_TAG');
+  html = richTagMaskedHtml;
   const mathBlocks: string[] = [];
-  const stashMath = (rendered: string): string => {
+  const stashMath = (rendered: string | null): string => {
     if (!rendered) return '';
     const idx = mathBlocks.push(rendered) - 1;
     return `\uE000ANKI_MATH_${idx}\uE001`;
   };
 
   // 1. Display math: \[ ... \] or $$ ... $$ or [latex] ... [/latex] or [$$] ... [/$$]
-  html = html.replace(/\\\[([\s\S]*?)\\\]/g, (_, expr) => stashMath(formatLatexExpression(expr, true)));
-  html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_, expr) => stashMath(formatLatexExpression(expr, true)));
+  html = html.replace(/\\\[([\s\S]*?)\\\]/g, (_, expr) =>
+    stashMath(formatLatexExpression(expr, true, 'tailwind', richMacros))
+  );
+  html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_, expr) =>
+    stashMath(formatLatexExpression(expr, true, 'tailwind', richMacros))
+  );
   html = html.replace(/\[latex\]([\s\S]*?)\[\/latex\]/gi, (_, expr) =>
-    stashMath(formatLatexExpression(expr, true))
+    stashMath(formatLatexExpression(expr, true, 'tailwind', richMacros))
   );
   html = html.replace(/\[\$\$\]([\s\S]*?)\[\/\$\$\]/g, (_, expr) =>
-    stashMath(formatLatexExpression(expr, true))
+    stashMath(formatLatexExpression(expr, true, 'tailwind', richMacros))
   );
 
   // 2. Inline math: \( ... \) or [$] ... [/$] or $ ... $ (single line, non-currency)
   html = html.replace(/\\\(([\s\S]*?)\\\)/g, (_, expr) =>
-    stashMath(formatLatexExpression(expr, false))
+    stashMath(formatLatexExpression(expr, false, 'tailwind', richMacros))
   );
   html = html.replace(/\[\$\]([\s\S]*?)\[\/\$\]/g, (_, expr) =>
-    stashMath(formatLatexExpression(expr, false))
+    stashMath(formatLatexExpression(expr, false, 'tailwind', richMacros))
   );
   html = html.replace(/\$([^\n$\uE000\uE001]+?)\$/g, (match, expr) => {
     const trimmed = String(expr).trim();
     if (!trimmed || /^\d+(\.\d+)?$/.test(trimmed)) return match;
-    return stashMath(formatLatexExpression(expr, false));
+    return stashMath(formatLatexExpression(expr, false, 'tailwind', richMacros));
   });
+
+  html = restoreMaskedHtmlTags(html, 'ANKI_RICH_TAG', protectedRichTags);
 
   // 3. Newline preservation: convert \n to <br/> for plain text / simple fields,
   //    but never inside `.anki-native-card` template HTML or stashed KaTeX markup.

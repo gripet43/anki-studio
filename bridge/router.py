@@ -439,32 +439,56 @@ class BridgeRouter:
     # ---- External Links ----
 
     def action_open_external_url(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Opens an http(s) link in the user's system browser.
+        """Opens an external http(s) link or allowlisted dictionary app URI outside the SPA.
 
-        The SPA is loaded from ``file://``; letting an ``<a>`` navigate inside the
-        WebView would replace the whole workspace, so the About panel asks the
-        host to open links externally instead. Only http(s) is accepted.
+        The SPA is loaded from ``file://`` and sandboxed cards live in an opaque iframe;
+        only safe web/dictionary/mail schemes are permitted, blocking ``javascript:``,
+        ``data:``, ``file:``, ``vbscript:``, ``anki:``, ``about:``, and ``blob:``.
         """
         url = str((data or {}).get("url", "") or "").strip()
         if not url or len(url) > 2048:
             return {"opened": False, "error": "invalid url"}
         parsed = urllib.parse.urlparse(url)
-        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-            return {"opened": False, "error": "unsupported scheme"}
-        try:
-            from aqt.utils import openLink
-
-            openLink(url)
-            return {"opened": True}
-        except Exception:
+        scheme = parsed.scheme.lower()
+        allowed_dict_schemes = (
+            "eudic",
+            "plecoapi",
+            "goldendict",
+            "mkdictionaries",
+            "monokakido",
+            "yomichan",
+            "mailto",
+        )
+        if scheme in ("http", "https"):
+            if not parsed.netloc:
+                return {"opened": False, "error": "unsupported scheme"}
             try:
-                from PyQt6.QtCore import QUrl
-                from PyQt6.QtGui import QDesktopServices
+                from aqt.utils import openLink
 
-                QDesktopServices.openUrl(QUrl(url))
+                openLink(url)
                 return {"opened": True}
-            except Exception as exc:
-                return {"opened": False, "error": str(exc)}
+            except Exception:
+                pass
+        elif scheme in allowed_dict_schemes and (parsed.netloc or parsed.path):
+            try:
+                from aqt import url_schemes
+
+                open_scheme_fn = getattr(url_schemes, "open_url_if_supported_scheme", None)
+                if callable(open_scheme_fn) and open_scheme_fn(url):
+                    return {"opened": True}
+            except Exception:
+                pass
+        else:
+            return {"opened": False, "error": "unsupported scheme"}
+
+        try:
+            from PyQt6.QtCore import QUrl
+            from PyQt6.QtGui import QDesktopServices
+
+            QDesktopServices.openUrl(QUrl(url))
+            return {"opened": True}
+        except Exception as exc:
+            return {"opened": False, "error": str(exc)}
 
     # ---- Runtime Compatibility / Diagnostics ----
 
@@ -525,6 +549,7 @@ class BridgeRouter:
             "zenAmbienceVolume": zen_ambience_volume,
             "zenAmbience": zen_ambience,
             "supportPrompt": self.deck_service._normalize_support_prompt(cfg),
+            "lastSeenWhatsNewId": self.deck_service._normalize_whats_new_id(cfg),
             "envInfo": self.deck_service._resolve_platform_and_version(),
         }
 
@@ -555,9 +580,9 @@ class BridgeRouter:
                 data["sidebarCollapsed"], False
             )
         if "compatMode" in data:
-            patch["compat_mode"] = self.deck_service._coerce_bool(
-                data["compatMode"], False
-            )
+            compat_val = self.deck_service._coerce_bool(data["compatMode"], True)
+            patch["compat_mode"] = compat_val
+            patch["card_render_mode"] = "native" if compat_val else "minimal"
         if "sandboxNoteTypeIds" in data and isinstance(data["sandboxNoteTypeIds"], list):
             patch["sandbox_notetype_ids"] = [str(x) for x in data["sandboxNoteTypeIds"] if str(x).strip()]
         if "showShortcutHints" in data:
@@ -670,6 +695,8 @@ class BridgeRouter:
             cur_cfg = self._get_config()
             if isinstance(cur_cfg, dict):
                 cur_cfg.pop("support_prompt_status", None)
+        if "lastSeenWhatsNewId" in data:
+            patch["last_seen_whats_new_id"] = str(data["lastSeenWhatsNewId"] or "").strip()[:64]
 
         has_avatar_update = "customAvatar" in data
         prev_avatar: Any = None
@@ -744,6 +771,7 @@ class BridgeRouter:
                 "zenAmbienceVolume": zen_ambience_volume,
                 "zenAmbience": zen_ambience,
                 "supportPrompt": self.deck_service._normalize_support_prompt(saved),
+                "lastSeenWhatsNewId": self.deck_service._normalize_whats_new_id(saved),
             },
         }
 
@@ -920,6 +948,21 @@ class BridgeRouter:
     def action_get_katex_font_css(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.review_service.get_katex_font_css(data)
 
+    def action_get_sandbox_font_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.review_service.get_sandbox_font_data(data)
+
+    def action_compare_typed_answer(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.review_service.compare_typed_answer(data)
+
+    def action_read_sandbox_media(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.review_service.read_sandbox_media(data)
+
+    def action_get_card_preview(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.review_service.get_card_preview(data)
+
+    def action_render_editor_preview(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.edit_service.render_editor_preview(data, mw=self._get_mw())
+
     def action_get_card_debug_info(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Collects raw note/model/template/render diagnostics for a single card."""
         import platform as py_platform
@@ -1053,6 +1096,40 @@ class BridgeRouter:
                     )
                     if review_card:
                         res["reviewCard"] = review_card
+                    queued_sibling_ids = data.get("queuedSiblingCardIds")
+                    if isinstance(queued_sibling_ids, list) and queued_sibling_ids:
+                        try:
+                            target_nid = int(str(res.get("noteId") or "0") or 0)
+                            if not target_nid:
+                                base_card = col.get_card(cid)
+                                target_nid = int(getattr(base_card, "nid", 0) or 0)
+                        except Exception:
+                            target_nid = 0
+                        sibling_review_cards: Dict[str, Any] = {}
+                        seen_sibs = {cid}
+                        for raw_scid in queued_sibling_ids:
+                            s_str = str(raw_scid or "").strip()
+                            if not s_str.isdigit():
+                                continue
+                            scid = int(s_str)
+                            if scid in seen_sibs:
+                                continue
+                            seen_sibs.add(scid)
+                            if len(sibling_review_cards) >= 50:
+                                break
+                            try:
+                                s_card = col.get_card(scid)
+                                if target_nid and int(getattr(s_card, "nid", 0) or 0) != target_nid:
+                                    continue
+                                sib_serialized = self.review_service._serialize_review_card(
+                                    col, scid, lang=lang
+                                )
+                                if sib_serialized:
+                                    sibling_review_cards[str(scid)] = sib_serialized
+                            except Exception:
+                                continue
+                        if sibling_review_cards:
+                            res["siblingReviewCards"] = sibling_review_cards
                     media_dir = self.review_service._get_media_dir(col)
                     style_sink: Dict[str, str] = {}
                     front_style_sink: Dict[str, str] = {}
@@ -1100,6 +1177,9 @@ class BridgeRouter:
 
     def action_search_cards(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.search_service.search_cards(data)
+
+    def action_select_filtered_card_ids(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.search_service.select_filtered_card_ids(data)
 
     def action_batch_action(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.search_service.batch_action(data)

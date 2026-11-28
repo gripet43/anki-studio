@@ -200,6 +200,7 @@ export const SettingsModal: React.FC = () => {
     reviewSwipeGestures,
     reviewSwipeLeftAction,
     reviewSwipeRightAction,
+    compatMode,
     supportPrompt,
   } = useAppStore();
 
@@ -241,6 +242,7 @@ export const SettingsModal: React.FC = () => {
   const shortcutHintsDescId = useId();
   const analyticsSwitchId = useId();
   const analyticsDescId = useId();
+  const compatModeSwitchId = useId();
 
   const supportsNativeSwitch =
     typeof HTMLInputElement !== 'undefined' && 'switch' in HTMLInputElement.prototype;
@@ -724,8 +726,8 @@ export const SettingsModal: React.FC = () => {
                     const modeScale = isDark ? a.dark : a.light;
                     const shortLabel = t(`accentShort_${a.id}` as any);
                     const fullLabel = t(`accentName_${a.id}` as any);
-                    const atmoLabel = t(`accentAtmoName_${a.id}` as any);
-                    const tooltipText = `${fullLabel} · ${atmoLabel}`;
+                    const paperLabel = t(`accentAtmoPaper_${a.id}` as any);
+                    const tooltipText = `${fullLabel} · ${paperLabel}`;
                     return (
                       <Tooltip key={a.id} variant="compact" content={tooltipText}>
                         <button
@@ -1365,6 +1367,24 @@ export const SettingsModal: React.FC = () => {
                         })}
                       </div>
                     </fieldset>
+                  </div>
+
+                  {/* Native Fidelity vs Studio Minimal Toggle */}
+                  <div className={`pt-2 border-t ${isDark ? 'border-white/[0.06]' : 'border-[#E5E5EA]/70'} flex items-center justify-between gap-4`}>
+                    <label
+                      htmlFor={compatModeSwitchId}
+                      className="text-[12.5px] font-medium cursor-pointer min-w-0 flex-1"
+                    >
+                      {t('compatMode')}
+                    </label>
+                    <input
+                      id={compatModeSwitchId}
+                      type="checkbox"
+                      checked={compatMode}
+                      onChange={(e) => appActions.toggleCompatMode(e.target.checked)}
+                      {...(supportsNativeSwitch ? ({ switch: '' } as any) : {})}
+                      className={supportsNativeSwitch ? 'anki-switch anki-switch-sm' : 'anki-checkbox'}
+                    />
                   </div>
                 </div>
               </article>
@@ -2122,6 +2142,28 @@ export const SettingsModal: React.FC = () => {
                     <dd className="text-[13px] font-semibold mt-0.5 break-words">FSRS Ready</dd>
                   </div>
                 </dl>
+
+                <div className="pt-3.5 border-t border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold tracking-tight">{t('whatsNewReplayTitle')}</div>
+                    <p className={`text-[12px] ${subText} mt-0.5 text-pretty`}>{t('whatsNewReplaySub')}</p>
+                  </div>
+                  <button
+                    type="button"
+                    data-whats-new-replay="settings-about"
+                    onClick={() => {
+                      setAppState({ settingsOpen: false });
+                      appActions.openWhatsNewModal(true);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
+                      isDark
+                        ? 'border-white/[0.12] bg-white/[0.04] text-[#ECECF2] hover:bg-white/[0.08] hover:border-white/[0.2]'
+                        : 'border-[#DCDCE2] bg-white text-[#1D1D1F] hover:border-[var(--brand-border)] hover:bg-[var(--brand-surface)] shadow-2xs'
+                    }`}
+                  >
+                    <span>{t('whatsNewReplayBtn')}</span>
+                  </button>
+                </div>
               </article>
 
               {/* Author / Creator Info Card */}

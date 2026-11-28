@@ -5869,6 +5869,287 @@ class BridgeRouterAuditTest(unittest.TestCase):
         finally:
             self.mock_col.sched.deck_due_tree = orig_tree_fn
 
+    def test_66_select_filtered_card_ids_respects_note_grouping_and_filters(self):
+        # Default mock collection has notes 101 (cid 201) and 102 (cid 202);
+        # add a sibling card 203 under note 101 so we verify rep vs expanded IDs.
+        orig_cards = dict(self.mock_col._cards)
+        orig_note_101_cids = list(self.mock_col._note_101._cids)
+        orig_find_cards = self.mock_col.find_cards
+        try:
+            sib_card = MockCard(203, self.mock_col._note_101, queue=2, ctype=2, due=12, ivl=20)
+            self.mock_col._cards[203] = sib_card
+            self.mock_col._note_101._cids = [201, 203]
+            captured_queries = []
+
+            def _mock_find_cards(q):
+                captured_queries.append(q)
+                if "算法" in q:
+                    return [201, 203]
+                return [201, 202, 203]
+
+            self.mock_col.find_cards = _mock_find_cards
+
+            all_res = self._call("select_filtered_card_ids", {"status": "all", "sortBy": "newest"})
+            self.assertEqual(all_res["status"], "success")
+            data = all_res["data"]
+            # Two distinct notes -> 2 representative row IDs, 3 expanded card IDs
+            self.assertEqual(data["total"], 2)
+            self.assertEqual(len(data["cardIds"]), 2)
+            self.assertEqual(data["expandedTotal"], 3)
+            self.assertEqual(set(data["expandedCardIds"]), {"201", "202", "203"})
+
+            # Filtered by tag:算法 -> only note 101 (1 representative row ID, 2 sibling card IDs)
+            tag_res = self._call("select_filtered_card_ids", {"tag": "算法"})
+            self.assertEqual(tag_res["status"], "success")
+            self.assertTrue(any("tag:" in q and "算法" in q for q in captured_queries))
+            self.assertEqual(tag_res["data"]["total"], 1)
+            self.assertEqual(tag_res["data"]["expandedTotal"], 2)
+            self.assertEqual(set(tag_res["data"]["expandedCardIds"]), {"201", "203"})
+
+            # Empty query match -> empty lists
+            self.mock_col.find_cards = lambda q: []
+            empty_res = self._call("select_filtered_card_ids", {"query": "nomatch"})
+            self.assertEqual(empty_res["status"], "success")
+            self.assertEqual(empty_res["data"]["cardIds"], [])
+            self.assertEqual(empty_res["data"]["expandedCardIds"], [])
+            self.assertEqual(empty_res["data"]["total"], 0)
+        finally:
+            self.mock_col._cards = orig_cards
+            self.mock_col._note_101._cids = orig_note_101_cids
+            self.mock_col.find_cards = orig_find_cards
+
+    def test_native_menubar_action_uses_prism_svg_qicon_with_qtsvg_fallback(self):
+        """Native menu bar QAction uses official prism SVG QIcon + plain 'Anki Studio', degrading cleanly without QtSvg."""
+        from anki_modern_os import (
+            AnkiModernHost,
+            _NATIVE_MENUBAR_LOGO_SVG,
+            _build_menubar_logo_icon,
+        )
+
+        # 1. SVG constant matches official dual-facet prism geometry and brand colors, with no emoji
+        self.assertIn("M 3 7.53 L 10.85 4.27 L 10.85 19.85 L 3 16.47 Z", _NATIVE_MENUBAR_LOGO_SVG)
+        self.assertIn("M 13.15 4.15 L 21 7.53 L 21 16.47 L 13.15 19.85 Z", _NATIVE_MENUBAR_LOGO_SVG)
+        self.assertIn("#A1C1E4", _NATIVE_MENUBAR_LOGO_SVG)
+        self.assertIn("#3076C3", _NATIVE_MENUBAR_LOGO_SVG)
+        self.assertNotIn("🌟", _NATIVE_MENUBAR_LOGO_SVG)
+
+        # 2. Outside Qt runtime (aqt.qt unavailable) -> returns None without raising
+        with mock.patch.dict(sys.modules, {"aqt": None, "aqt.qt": None}):
+            self.assertIsNone(_build_menubar_logo_icon())
+
+        # Shared fake Qt primitives for testing QSvgRenderer path, loadFromData fallback, and no-SVG degradation
+        state = {"load_ok": True, "rendered": 0, "painter_ended": 0}
+
+        class _FakeQByteArray:
+            def __init__(self, data: bytes):
+                self.data = data
+
+        class _FakeQPixmap:
+            def __init__(self, w: int = 0, h: int = 0):
+                self.w = w
+                self.h = h
+                self.dpr = 1.0
+                self.filled = None
+                self.loaded_bytes = None
+                self.loaded_fmt = None
+                self._null = (w == 0 or h == 0)
+
+            def fill(self, color):
+                self.filled = color
+
+            def setDevicePixelRatio(self, ratio: float):
+                self.dpr = ratio
+
+            def loadFromData(self, raw: bytes, fmt: str = ""):
+                self.loaded_bytes = raw
+                self.loaded_fmt = fmt
+                if state["load_ok"]:
+                    self._null = False
+                    return True
+                self._null = True
+                return False
+
+            def isNull(self):
+                return self._null
+
+        class _FakeQPainter:
+            class RenderHint:
+                Antialiasing = 1
+
+            def __init__(self, pixmap):
+                self.pixmap = pixmap
+                self.hints = []
+
+            def setRenderHint(self, hint, on):
+                self.hints.append((hint, on))
+
+            def end(self):
+                state["painter_ended"] += 1
+
+        class _FakeQIcon:
+            def __init__(self, pixmap):
+                self.pixmap = pixmap
+
+        class _FakeQt:
+            class GlobalColor:
+                transparent = 0
+
+            class ShortcutContext:
+                ApplicationShortcut = 2
+
+        class _FakeQSvgRenderer:
+            def __init__(self, qba):
+                self.qba = qba
+
+            def isValid(self):
+                return b"<svg" in self.qba.data
+
+            def render(self, painter):
+                state["rendered"] += 1
+
+        # 3. Path 1: QSvgRenderer present -> HiDPI 32x32 pixmap with DPR=2.0
+        fake_qt_with_svg = types.ModuleType("aqt.qt")
+        fake_qt_with_svg.QByteArray = _FakeQByteArray
+        fake_qt_with_svg.QIcon = _FakeQIcon
+        fake_qt_with_svg.QPainter = _FakeQPainter
+        fake_qt_with_svg.QPixmap = _FakeQPixmap
+        fake_qt_with_svg.Qt = _FakeQt
+        fake_qt_with_svg.QSvgRenderer = _FakeQSvgRenderer
+        fake_aqt = types.ModuleType("aqt")
+        fake_aqt.qt = fake_qt_with_svg
+
+        with mock.patch.dict(sys.modules, {"aqt": fake_aqt, "aqt.qt": fake_qt_with_svg}):
+            icon = _build_menubar_logo_icon()
+            self.assertIsInstance(icon, _FakeQIcon)
+            self.assertEqual((icon.pixmap.w, icon.pixmap.h), (32, 32))
+            self.assertEqual(icon.pixmap.dpr, 2.0)
+            self.assertEqual(state["rendered"], 1)
+            self.assertEqual(state["painter_ended"], 1)
+
+        # 4. Path 2: No QtSvg module at all -> falls back to QPixmap.loadFromData(..., "SVG")
+        fake_qt_no_svg = types.ModuleType("aqt.qt")
+        fake_qt_no_svg.QByteArray = _FakeQByteArray
+        fake_qt_no_svg.QIcon = _FakeQIcon
+        fake_qt_no_svg.QPainter = _FakeQPainter
+        fake_qt_no_svg.QPixmap = _FakeQPixmap
+        fake_qt_no_svg.Qt = _FakeQt
+        fake_aqt_no_svg = types.ModuleType("aqt")
+        fake_aqt_no_svg.qt = fake_qt_no_svg
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "aqt": fake_aqt_no_svg,
+                "aqt.qt": fake_qt_no_svg,
+                "PyQt6.QtSvg": None,
+                "PyQt5.QtSvg": None,
+            },
+        ):
+            state["load_ok"] = True
+            fallback_icon = _build_menubar_logo_icon()
+            self.assertIsInstance(fallback_icon, _FakeQIcon)
+            self.assertEqual(fallback_icon.pixmap.loaded_fmt, "SVG")
+            self.assertIn(b"M 3 7.53 L 10.85 4.27", fallback_icon.pixmap.loaded_bytes)
+
+            # 5. Path 3: Neither QtSvg nor SVG imageformat plugin available -> returns None safely
+            state["load_ok"] = False
+            self.assertIsNone(_build_menubar_logo_icon())
+
+        # 6. End-to-end AnkiModernHost.initialize() mounts plain "Anki Studio" action (no 🌟)
+        #    with QIcon when available and degrades gracefully without raising when QtSvg is absent.
+        class _FakeSignal:
+            def __init__(self):
+                self.callbacks = []
+
+            def connect(self, cb):
+                self.callbacks.append(cb)
+
+        class _FakeQAction:
+            def __init__(self, text, parent=None):
+                self.text = text
+                self.parent = parent
+                self.icon = None
+                self.icon_visible_in_menu = None
+                self.tooltip = ""
+                self.shortcut = None
+                self.shortcut_context = None
+                self.triggered = _FakeSignal()
+
+            def setIcon(self, icon):
+                self.icon = icon
+
+            def setIconVisibleInMenu(self, visible: bool):
+                self.icon_visible_in_menu = visible
+
+            def setToolTip(self, tip: str):
+                self.tooltip = tip
+
+            def setShortcut(self, seq):
+                self.shortcut = seq
+
+            def setShortcutContext(self, ctx):
+                self.shortcut_context = ctx
+
+        class _FakeMenuBar:
+            def __init__(self):
+                self.actions = []
+
+            def addAction(self, act):
+                self.actions.append(act)
+
+        for has_svg in (True, False):
+            state["load_ok"] = False
+            qt_mod = fake_qt_with_svg if has_svg else fake_qt_no_svg
+            qt_mod.QAction = _FakeQAction
+            qt_mod.QKeySequence = lambda s: s
+
+            menubar = _FakeMenuBar()
+            tools_menu = _FakeMenuBar()
+            fake_mw = SimpleNamespace(form=SimpleNamespace(menuTools=tools_menu, menubar=menubar))
+            fake_hooks = SimpleNamespace(
+                webview_did_receive_js_message=[],
+                main_window_did_init=[],
+                top_toolbar_did_init_links=[],
+            )
+            aqt_mod = types.ModuleType("aqt")
+            aqt_mod.qt = qt_mod
+            aqt_mod.mw = fake_mw
+            aqt_mod.gui_hooks = fake_hooks
+
+            host = AnkiModernHost.__new__(AnkiModernHost)
+            host._on_js_message = lambda *a, **k: None
+            host._on_main_window_init = lambda: None
+            host._on_top_toolbar_init_links = lambda *a, **k: None
+            host._ensure_rollover_watchers = lambda: None
+            host._schedule_next_rollover_shot = lambda: None
+            host._resolve_host_language = lambda: "zh-CN"
+            host.toggle_modern_ui = lambda: None
+            host._patch_preferences_action = lambda: None
+            host._patch_anki_dialogs = lambda: None
+            host.refresh_patch_health = lambda log=False: {}
+
+            with mock.patch.dict(
+                sys.modules,
+                {
+                    "aqt": aqt_mod,
+                    "aqt.qt": qt_mod,
+                    "PyQt6.QtSvg": None,
+                    "PyQt5.QtSvg": None,
+                },
+            ):
+                host.initialize()
+
+            self.assertEqual(len(menubar.actions), 1)
+            mb_act = menubar.actions[0]
+            self.assertEqual(mb_act.text, "Anki Studio")
+            self.assertNotIn("🌟", mb_act.text)
+            self.assertIs(host._menubar_toggle_action, mb_act)
+            if has_svg:
+                self.assertIsInstance(mb_act.icon, _FakeQIcon)
+                self.assertTrue(mb_act.icon_visible_in_menu)
+            else:
+                self.assertIsNone(mb_act.icon)
+
 
 if __name__ == "__main__":
     unittest.main()

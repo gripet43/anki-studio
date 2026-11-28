@@ -1,7 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  callAnki,
+  isAnkiNativeEnv,
+  type CardSandboxPreviewData,
+} from '../../bridge/pycmd';
 import { usePresence } from '../../hooks/usePresence';
 import { Tooltip } from '../common/Tooltip';
 import { CloseIcon, SpinnerIcon } from '../common/Icons';
+import { SandboxCardFrame } from '../reviewer/SandboxCardFrame';
 import { formatShortcut, translate } from '../../i18n/translations';
 import {
   appActions,
@@ -82,11 +88,14 @@ export const CommandPaletteModal: React.FC = () => {
     resolvedLang,
     envInfo,
     showShortcutHints,
+    compatMode,
   } = useAppStore();
 
   const [copiedSide, setCopiedSide] = useState<'front' | 'back' | 'all' | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const previewCacheRef = useRef<Map<string, CardSandboxPreviewData>>(new Map());
+  const [cmdKPreview, setCmdKPreview] = useState<CardSandboxPreviewData | null>(null);
   const lastOpenSnapshotRef = useRef<{
     query: string;
     selectedIndex: number;
@@ -140,6 +149,40 @@ export const CommandPaletteModal: React.FC = () => {
   const displayedResults = hasQuery ? renderResults : [];
   const effectiveTotalCount = Math.max(renderTotalCount, displayedResults.length);
   const activeCard = displayedResults[renderSelectedIndex] || displayedResults[0] || null;
+  const activeCardId = activeCard?.id ? String(activeCard.id) : '';
+
+  useEffect(() => {
+    if (!cmdKOpen || !activeCardId || !compatMode || !isAnkiNativeEnv()) {
+      setCmdKPreview(null);
+      return;
+    }
+    const cached = previewCacheRef.current.get(activeCardId);
+    if (cached) {
+      setCmdKPreview(cached);
+      return;
+    }
+    let cancelled = false;
+    setCmdKPreview(null);
+    void callAnki<CardSandboxPreviewData>('get_card_preview', { cardId: activeCardId }).then(
+      (res) => {
+        if (cancelled) return;
+        if (res && res.available) {
+          previewCacheRef.current.set(activeCardId, res);
+          setCmdKPreview(res);
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [cmdKOpen, activeCardId, compatMode]);
+
+  const useSandboxPreview = Boolean(
+    compatMode &&
+      cmdKPreview?.available &&
+      String(cmdKPreview.cardId || '') === activeCardId &&
+      (cmdKPreview.sandboxFrontHtml || cmdKPreview.sandboxBackHtml)
+  );
 
   // 卡包自带的作用域模板 CSS（后端按卡型去重后随搜索结果一起给）。
   // 没有它，右侧预览就只是把卡包 HTML 原样摊开——柯林斯的色条、词性小标签、
@@ -756,10 +799,31 @@ export const CommandPaletteModal: React.FC = () => {
                           })}
                         </div>
                         <div className="select-text cursor-text">
-                          {renderCardBody(
-                            activeCard.frontHtml || activeCard.front,
-                            'text-[15px] font-semibold leading-relaxed break-words text-[#1D1D1F] dark:text-[#F4F4F6]',
-                            'front'
+                          {useSandboxPreview && cmdKPreview ? (
+                            <SandboxCardFrame
+                              variant="preview"
+                              minHeightPx={120}
+                              cardId={`cmdk-front-${activeCardId}`}
+                              cardOrd={cmdKPreview.cardOrd}
+                              frontHtml={cmdKPreview.sandboxFrontHtml || ''}
+                              backHtml={cmdKPreview.sandboxFrontHtml || ''}
+                              cssText={cmdKPreview.sandboxCss || ''}
+                              headHtml={cmdKPreview.sandboxHeadHtml || ''}
+                              sandboxFonts={cmdKPreview.sandboxFonts}
+                              mediaHttpBaseUrl={
+                                cmdKPreview.sandboxMediaBaseUrl || envInfo.mediaHttpBaseUrl
+                              }
+                              preloadScripts={cmdKPreview.sandboxPreloadScripts}
+                              isFlipped={false}
+                              isDark={isDark}
+                              platform={envInfo.platform}
+                            />
+                          ) : (
+                            renderCardBody(
+                              activeCard.frontHtml || activeCard.front,
+                              'text-[15px] font-semibold leading-relaxed break-words text-[#1D1D1F] dark:text-[#F4F4F6]',
+                              'front'
+                            )
                           )}
                         </div>
                       </div>
@@ -783,9 +847,34 @@ export const CommandPaletteModal: React.FC = () => {
                           })}
                         </div>
                         <div className="select-text cursor-text">
-                          {renderCardBody(
-                            activeCard.backHtml || activeCard.back,
-                            'text-[13px] font-normal leading-relaxed break-words text-[#3A3A3C] dark:text-[#D1D1D6]'
+                          {useSandboxPreview && cmdKPreview ? (
+                            <SandboxCardFrame
+                              variant="preview"
+                              minHeightPx={120}
+                              cardId={`cmdk-back-${activeCardId}`}
+                              cardOrd={cmdKPreview.cardOrd}
+                              frontHtml={
+                                cmdKPreview.sandboxBackOnlyHtml || cmdKPreview.sandboxBackHtml || ''
+                              }
+                              backHtml={
+                                cmdKPreview.sandboxBackOnlyHtml || cmdKPreview.sandboxBackHtml || ''
+                              }
+                              cssText={cmdKPreview.sandboxCss || ''}
+                              headHtml={cmdKPreview.sandboxHeadHtml || ''}
+                              sandboxFonts={cmdKPreview.sandboxFonts}
+                              mediaHttpBaseUrl={
+                                cmdKPreview.sandboxMediaBaseUrl || envInfo.mediaHttpBaseUrl
+                              }
+                              preloadScripts={cmdKPreview.sandboxPreloadScripts}
+                              isFlipped={true}
+                              isDark={isDark}
+                              platform={envInfo.platform}
+                            />
+                          ) : (
+                            renderCardBody(
+                              activeCard.backHtml || activeCard.back,
+                              'text-[13px] font-normal leading-relaxed break-words text-[#3A3A3C] dark:text-[#D1D1D6]'
+                            )
                           )}
                         </div>
                       </div>

@@ -43,6 +43,8 @@ SUPPORTED_LANG_CODES = (
     "nl",
 )
 
+MAX_SHARED_PRESET_DECK_NAMES_PREVIEW = 12
+
 ANKI_LANG_ALIAS_MAP: Dict[str, str] = {
     "zh-cn": "zh-CN",
     "zh_cn": "zh-CN",
@@ -313,12 +315,24 @@ class DeckService:
 
     @classmethod
     def _resolve_compat_mode(cls, cfg: Dict[str, Any]) -> bool:
-        """Resolves global sandbox compatibility mode, seamlessly inheriting legacy per-notetype sandbox_notetype_ids."""
+        """Resolves global native-parity sandbox compatibility mode.
+
+        Explicit ``card_render_mode`` (`"native"` | `"minimal"`) is authoritative so users who
+        opt out into minimal Studio typography stay opted out across restarts; legacy configs saved
+        before ``card_render_mode`` existed smoothly upgrade to native-parity rendering (`True`).
+        """
         if not isinstance(cfg, dict):
+            return True
+        raw_mode = str(cfg.get("card_render_mode") or "").strip().lower()
+        if raw_mode == "minimal":
             return False
-        if "compat_mode" in cfg:
-            return cls._coerce_bool(cfg.get("compat_mode"), False)
-        return bool([str(x).strip() for x in (cfg.get("sandbox_notetype_ids") or []) if str(x).strip()])
+        if raw_mode == "native":
+            return True
+        if cls._coerce_bool(cfg.get("compat_mode"), False):
+            return True
+        if [str(x).strip() for x in (cfg.get("sandbox_notetype_ids") or []) if str(x).strip()]:
+            return True
+        return True
 
     @classmethod
     def _normalize_review_audio_prefs(cls, cfg: Dict[str, Any]) -> Tuple[bool, bool]:
@@ -406,6 +420,13 @@ class DeckService:
         left = cls._normalize_review_swipe_action(cfg.get("review_swipe_left_action"), "again")
         right = cls._normalize_review_swipe_action(cfg.get("review_swipe_right_action"), "good")
         return left, right
+
+    @staticmethod
+    def _normalize_whats_new_id(cfg: Dict[str, Any]) -> str:
+        """Normalizes global What's New acknowledgment ID."""
+        if not isinstance(cfg, dict):
+            return ""
+        return str(cfg.get("last_seen_whats_new_id") or "").strip()[:64]
 
     @staticmethod
     def _normalize_support_prompt(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -758,6 +779,7 @@ class DeckService:
                     "zenAmbienceVolume": zen_ambience_volume,
                     "zenAmbience": zen_ambience,
                     "supportPrompt": self._normalize_support_prompt(cfg),
+                    "lastSeenWhatsNewId": self._normalize_whats_new_id(cfg),
                     "debugMode": bool(cfg.get("debug_mode", False)),
                 },
                 "vacation": {
@@ -1200,7 +1222,11 @@ class DeckService:
 
                 color_idx = len(decks_out) % len(accents)
                 deck_options = self._serialize_deck_options(
-                    col, did, full_name, preset_members=preset_members
+                    col,
+                    did,
+                    full_name,
+                    preset_members=preset_members,
+                    include_shared_names=False,
                 )
                 deck_item = {
                     "id": str(did),
@@ -1398,6 +1424,7 @@ class DeckService:
         did: int,
         fallback_name: str = "Default",
         preset_members: Optional[Dict[str, List[Tuple[str, str]]]] = None,
+        include_shared_names: bool = True,
     ) -> Dict[str, Any]:
         deck_name = fallback_name
         deck_obj: Optional[Dict[str, Any]] = None
@@ -1444,7 +1471,13 @@ class DeckService:
             else self._collect_preset_members(col)
         )
         peer_entries = resolved_members.get(preset_id, [])
-        shared_names = [name for m_id, name in peer_entries if m_id != str(int(did))]
+        shared_names = (
+            [name for m_id, name in peer_entries if m_id != str(int(did))][
+                :MAX_SHARED_PRESET_DECK_NAMES_PREVIEW
+            ]
+            if include_shared_names
+            else []
+        )
         shared_count = max(1, len(peer_entries)) if peer_entries else 1
 
         learn_steps = self._format_delays_str(new_cfg.get("delays"), "1m 10m")
@@ -3080,6 +3113,7 @@ class DeckService:
                 "zenAmbienceVolume": cls._normalize_zen_audio_prefs(cfg)[2],
                 "zenAmbience": cls._normalize_zen_audio_prefs(cfg)[3],
                 "supportPrompt": cls._normalize_support_prompt(cfg),
+                "lastSeenWhatsNewId": cls._normalize_whats_new_id(cfg),
                 "debugMode": bool(cfg.get("debug_mode", False)),
             },
             "vacation": {

@@ -7,6 +7,8 @@ import type { CustomStudyLibraryContext, FlagFilterValue } from '../stores/useAp
 
 export interface BuildLibraryCustomStudyInput {
   selectedCardIds: string[];
+  /** Optional pre-expanded sibling card IDs when cross-page "Select all matching" is active. */
+  preExpandedCardIds?: string[] | null;
   libraryCards: LibraryCardItem[];
   query: string;
   status: string;
@@ -30,9 +32,22 @@ export interface BuildLibraryCustomStudyInput {
  */
 export function expandSelectedLibraryCardIds(
   selectedCardIds: string[],
-  libraryCards: LibraryCardItem[]
+  libraryCards: LibraryCardItem[],
+  preExpandedCardIds?: string[] | null
 ): string[] {
   if (!selectedCardIds.length) return [];
+  if (Array.isArray(preExpandedCardIds) && preExpandedCardIds.length > 0) {
+    const seenPre = new Set<string>();
+    const out: string[] = [];
+    for (const cid of preExpandedCardIds) {
+      const clean = String(cid || '').trim();
+      if (clean && !seenPre.has(clean)) {
+        seenPre.add(clean);
+        out.push(clean);
+      }
+    }
+    if (out.length > 0) return out;
+  }
   const selectedSet = new Set(selectedCardIds);
   const expanded: string[] = [];
   const seen = new Set<string>();
@@ -77,7 +92,11 @@ export function buildLibraryCustomStudyContext(
   input: BuildLibraryCustomStudyInput
 ): CustomStudyLibraryContext | null {
   if (input.selectedCardIds.length > 0) {
-    const cardIds = expandSelectedLibraryCardIds(input.selectedCardIds, input.libraryCards);
+    const cardIds = expandSelectedLibraryCardIds(
+      input.selectedCardIds,
+      input.libraryCards,
+      input.preExpandedCardIds
+    );
     return {
       mode: 'selection',
       cardIds,

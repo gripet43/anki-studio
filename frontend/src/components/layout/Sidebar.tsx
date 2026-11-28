@@ -12,7 +12,7 @@ export const Sidebar: React.FC = () => {
   const {
     activeTab,
     decks,
-    activeDeckId,
+    filterDeckId,
     collapsedDeckIds,
     sidebarCollapsed,
     dashboard,
@@ -666,7 +666,12 @@ export const Sidebar: React.FC = () => {
                 const dotColor = getDeckColorByHash(deck.id || deck.name);
                 const indentPx =
                   Math.min(deck.depth, 4) * 12 + Math.max(0, deck.depth - 4) * 6;
-                const isActiveDeck = Boolean(activeDeckId && deck.id === activeDeckId);
+                const isActiveDeck = Boolean(
+                  activeTab === 'library' &&
+                    filterDeckId &&
+                    filterDeckId !== 'all' &&
+                    deck.id === filterDeckId
+                );
 
                 return (
                   <div

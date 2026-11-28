@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { callAnki, isAnkiNativeEnv } from '../../bridge/pycmd';
+import { callAnki, isAnkiNativeEnv, type CardSandboxPreviewData } from '../../bridge/pycmd';
+import { SandboxCardFrame } from '../reviewer/SandboxCardFrame';
 import { Tooltip } from '../common/Tooltip';
 import {
   AlertTriangleIcon,
@@ -181,6 +182,7 @@ export const CardEditorModal: React.FC = () => {
     libraryFrontCardStyles,
     continuousCardCreation,
     showShortcutHints,
+    compatMode,
   } = useAppStore();
 
   const resolvedTheme = resolveThemeMode(theme, systemDark);
@@ -241,6 +243,7 @@ export const CardEditorModal: React.FC = () => {
   const [previewFlipped, setPreviewFlipped] = useState(false);
   const [previewClozeOrd, setPreviewClozeOrd] = useState<number>(1);
   const [previewReverseDir, setPreviewReverseDir] = useState<'forward' | 'reverse'>('forward');
+  const [ephemeralPreview, setEphemeralPreview] = useState<CardSandboxPreviewData | null>(null);
 
   // Track original snapshot for dirty check
   const [originalSnapshot, setOriginalSnapshot] = useState<{
@@ -668,6 +671,77 @@ export const CardEditorModal: React.FC = () => {
     if (!isEditMode && selectedPreset === 'reversed') return 2;
     return 1;
   }, [clozeOrdinals, isEditMode, selectedPreset]);
+
+  const editorFieldsPayload = useMemo<Record<string, string>>(() => {
+    if (isMultiFieldEdit) return allFieldsMap;
+    return {
+      ...(frontFieldName ? { [frontFieldName]: front } : {}),
+      ...(backFieldName && backFieldName !== frontFieldName ? { [backFieldName]: back } : {}),
+      ...additionalFields,
+    };
+  }, [isMultiFieldEdit, allFieldsMap, frontFieldName, backFieldName, front, back, additionalFields]);
+
+  const hasAnyEditorContent = useMemo(
+    () =>
+      Boolean(
+        front.trim() ||
+          back.trim() ||
+          Object.values(editorFieldsPayload).some((v) => Boolean(v && v.trim()))
+      ),
+    [front, back, editorFieldsPayload]
+  );
+
+  useEffect(() => {
+    if (
+      !quickAddOpen ||
+      !compatMode ||
+      !isAnkiNativeEnv() ||
+      readOnlyImageOcclusion ||
+      ioPayload ||
+      !hasAnyEditorContent
+    ) {
+      setEphemeralPreview(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void callAnki<CardSandboxPreviewData>('render_editor_preview', {
+        cardId: isEditMode ? editingCardData?.id : undefined,
+        noteId: isEditMode ? editingCardData?.noteId : undefined,
+        modelId: selectedPreset.startsWith('model:') ? selectedPreset : undefined,
+        preset: selectedPreset,
+        fields: editorFieldsPayload,
+        front,
+        back,
+        clozeOrd: activePreviewClozeOrd,
+        reverseDir: previewReverseDir,
+      }).then((res) => {
+        if (cancelled) return;
+        if (res && res.available) {
+          setEphemeralPreview(res);
+        }
+      });
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    quickAddOpen,
+    compatMode,
+    readOnlyImageOcclusion,
+    ioPayload,
+    hasAnyEditorContent,
+    isEditMode,
+    editingCardData?.id,
+    editingCardData?.noteId,
+    selectedPreset,
+    editorFieldsPayload,
+    front,
+    back,
+    activePreviewClozeOrd,
+    previewReverseDir,
+  ]);
 
   // Resolved Question & Answer HTML for Preview Stage
   const previewCardContent = useMemo(() => {
@@ -2083,7 +2157,33 @@ export const CardEditorModal: React.FC = () => {
 
               {/* Main Card Body */}
               <div className="my-auto flex flex-col items-center justify-center w-full py-2">
-                {isEditMode &&
+                {compatMode &&
+                hasAnyEditorContent &&
+                !readOnlyImageOcclusion &&
+                !ioPayload &&
+                ephemeralPreview?.available &&
+                (ephemeralPreview.sandboxFrontHtml || ephemeralPreview.sandboxBackHtml) ? (
+                  <SandboxCardFrame
+                    variant="preview"
+                    minHeightPx={180}
+                    cardId={`editor-preview-${editingCardData?.id || 'new'}-${ephemeralPreview.cardOrd || 1}`}
+                    cardOrd={ephemeralPreview.cardOrd}
+                    frontHtml={ephemeralPreview.sandboxFrontHtml || ''}
+                    backHtml={ephemeralPreview.sandboxBackHtml || ''}
+                    cssText={ephemeralPreview.sandboxCss || ''}
+                    headHtml={ephemeralPreview.sandboxHeadHtml || ''}
+                    sandboxFonts={ephemeralPreview.sandboxFonts}
+                    mediaHttpBaseUrl={
+                      ephemeralPreview.sandboxMediaBaseUrl ||
+                      envInfo.mediaHttpBaseUrl ||
+                      effectiveMediaBaseUrl
+                    }
+                    preloadScripts={ephemeralPreview.sandboxPreloadScripts}
+                    isFlipped={previewFlipped}
+                    isDark={isDark}
+                    platform={envInfo.platform}
+                  />
+                ) : isEditMode &&
                 !hasChanges &&
                 (editingCardData?.backHtml || (readOnlyImageOcclusion && editingCardData?.frontHtml)) &&
                 (readOnlyImageOcclusion || (!isCloze && clozeOrdinals.length === 0)) ? (

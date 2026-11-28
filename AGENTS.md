@@ -26,6 +26,7 @@
 5. **16 语种与 RTL**：任何新增或修改的用户可见文案必须同步更新 `frontend/src/i18n/translations.ts` 及 `frontend/src/i18n/locales/` 下全部 16 种语言；布局必须使用逻辑方向属性（`ms-/me-/ps-/pe-/start-/end-/text-start/border-s`）以适配阿拉伯语 RTL。
 6. **无障碍与动效**：可交互元素提供 `focus-visible` 焦点环；纯图标按钮必须带 `aria-label` + `<Tooltip>`；尊重 `prefers-reduced-motion: reduce` 与 `forced-colors: active`；避免 `transition-all`。
 7. **Anki 生态与 SSR 安全**：挖空序列化必须通过 `wysiwygField.ts` 保留 `innerHTML`；表格内联样式（`editorTable.ts`）不得引用 `isDark`；工具函数与浮层组件必须守卫 `window` / `document` 以通过同步 SSR 单测；涉及用户状态/外观的本地配置须按 Anki Profile 隔离（`bridge/profile_config.py`）。
+8. **伴读小猫「安扣（Anko）」视觉红线（严禁自由发挥）**：新增或修改任何小猫插画前，**必须先读取 [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) §2.6 并视觉查看基准图**（`greeting-unified-2x.png`、`celebration-unified-2x.png`）。安扣必须严格保持：**稚拙黑墨简笔手绘风（非圆润二次元/萌系矢量）、比脸更宽的超大圆框眼镜（直镜腿、禁卷曲镜腿）、极小纯黑豆豆眼、呆萌不笑的倒 V 嘴（`^`）**——**严禁画成笑脸（`ω` / `w` / 上扬微笑嘴）、严禁大三角鼻或二次元蓬松毛球造型**。产出必须经视觉人工/模型复核并转为 **4-bit 索引透明蒙版 PNG（ColorType 3）** 的 `1x`/`2x` 资源，严禁直接塞入未核验的 32-bit RGBA 大图。
 
 ## 构建与回归验收
 

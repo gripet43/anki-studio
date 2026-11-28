@@ -1122,7 +1122,10 @@ ruby rt {
 .search-empty-illustration-glyph,
 .rescue-illustration-glyph,
 .stats-empty-illustration-glyph,
-.thanks-illustration-glyph {
+.thanks-illustration-glyph,
+.whats-new-custom-study-glyph,
+.whats-new-zen-glyph,
+.whats-new-study-flow-glyph {
   inline-size: 100%;
   block-size: 100%;
   background-color: var(--brand-text);
@@ -1211,6 +1214,33 @@ ruby rt {
   opacity: 0.94;
 }
 
+.whats-new-custom-study-glyph {
+  opacity: 0.9;
+  -webkit-mask-image: url('./assets/illustrations/whats-new/custom-study-unified-2x.png');
+  mask-image: url('./assets/illustrations/whats-new/custom-study-unified-2x.png');
+}
+
+.whats-new-zen-glyph {
+  opacity: 0.9;
+  -webkit-mask-image: url('./assets/illustrations/whats-new/zen-sound-unified-2x.png');
+  mask-image: url('./assets/illustrations/whats-new/zen-sound-unified-2x.png');
+}
+
+.whats-new-study-flow-glyph {
+  opacity: 0.9;
+  -webkit-mask-image: url('./assets/illustrations/whats-new/study-flow-unified-2x.png');
+  mask-image: url('./assets/illustrations/whats-new/study-flow-unified-2x.png');
+}
+
+:root.dark .whats-new-custom-study-glyph,
+.dark .whats-new-custom-study-glyph,
+:root.dark .whats-new-zen-glyph,
+.dark .whats-new-zen-glyph,
+:root.dark .whats-new-study-flow-glyph,
+.dark .whats-new-study-flow-glyph {
+  opacity: 0.94;
+}
+
 .empty-illustration-glyph {
   opacity: 0.72;
   -webkit-mask-image: url('./assets/illustrations/empty/empty-unified-2x.png');
@@ -1229,7 +1259,10 @@ ruby rt {
 [dir='rtl'] .search-empty-illustration-glyph,
 [dir='rtl'] .rescue-illustration-glyph,
 [dir='rtl'] .stats-empty-illustration-glyph,
-[dir='rtl'] .thanks-illustration-glyph {
+[dir='rtl'] .thanks-illustration-glyph,
+[dir='rtl'] .whats-new-custom-study-glyph,
+[dir='rtl'] .whats-new-zen-glyph,
+[dir='rtl'] .whats-new-study-flow-glyph {
   transform: scaleX(-1);
 }
 
@@ -1244,7 +1277,10 @@ ruby rt {
   .search-empty-illustration-glyph,
   .rescue-illustration-glyph,
   .stats-empty-illustration-glyph,
-  .thanks-illustration-glyph {
+  .thanks-illustration-glyph,
+  .whats-new-custom-study-glyph,
+  .whats-new-zen-glyph,
+  .whats-new-study-flow-glyph {
     forced-color-adjust: none;
     background-color: CanvasText;
     opacity: 1;
@@ -1382,6 +1418,39 @@ ruby rt {
     mask-image: image-set(
       url('./assets/illustrations/thanks/thanks-unified-1x.png') 1x,
       url('./assets/illustrations/thanks/thanks-unified-2x.png') 2x
+    );
+  }
+
+  .whats-new-custom-study-glyph {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/whats-new/custom-study-unified-1x.png') 1x,
+      url('./assets/illustrations/whats-new/custom-study-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/whats-new/custom-study-unified-1x.png') 1x,
+      url('./assets/illustrations/whats-new/custom-study-unified-2x.png') 2x
+    );
+  }
+
+  .whats-new-zen-glyph {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/whats-new/zen-sound-unified-1x.png') 1x,
+      url('./assets/illustrations/whats-new/zen-sound-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/whats-new/zen-sound-unified-1x.png') 1x,
+      url('./assets/illustrations/whats-new/zen-sound-unified-2x.png') 2x
+    );
+  }
+
+  .whats-new-study-flow-glyph {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/whats-new/study-flow-unified-1x.png') 1x,
+      url('./assets/illustrations/whats-new/study-flow-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/whats-new/study-flow-unified-1x.png') 1x,
+      url('./assets/illustrations/whats-new/study-flow-unified-2x.png') 2x
     );
   }
 }
@@ -2721,6 +2790,8 @@ html.zen-vt-exiting::view-transition-new(root) {
   dialog.avatar-crop-dialog[open],
   dialog.support-dialog,
   dialog.support-dialog[open],
+  dialog.whats-new-dialog,
+  dialog.whats-new-dialog[open],
   dialog.study-goals-dialog,
   dialog.study-goals-dialog[open],
   .reviewer-popover[popover],
@@ -2749,6 +2820,8 @@ html.zen-vt-exiting::view-transition-new(root) {
   .reviewer-lightbox-stage,
   dialog.avatar-crop-dialog,
   dialog.avatar-crop-dialog::backdrop,
+  dialog.whats-new-dialog,
+  dialog.whats-new-dialog::backdrop,
   dialog.study-goals-dialog,
   dialog.study-goals-dialog::backdrop,
   .reviewer-popover[popover] {
@@ -3960,6 +4033,76 @@ html.zen-vt-exiting::view-transition-new(root) {
   box-shadow: 0 1px 2px rgba(20, 24, 32, 0.04);
 }
 
+/* Library Multi-Select Action Strip */
+.library-selection-bar {
+  transition:
+    background-color var(--dur-instant) var(--ease-std),
+    border-color var(--dur-instant) var(--ease-std);
+}
+
+.library-select-all-matching-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-block-size: 1.75rem;
+  padding-inline: 0.625rem;
+  border-radius: 9999px;
+  border: 1px solid var(--brand-border);
+  background-color: var(--brand-soft);
+  color: var(--brand-text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-instant) var(--ease-std),
+    border-color var(--dur-instant) var(--ease-std),
+    opacity var(--dur-instant) var(--ease-std);
+}
+
+.library-select-all-matching-btn:hover:not(:disabled) {
+  background-color: var(--brand-soft-strong);
+}
+
+.library-select-all-matching-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.library-select-all-matching-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .library-select-all-toggle {
+    min-block-size: 2.5rem;
+  }
+  .library-select-all-matching-btn {
+    min-block-size: 2.25rem;
+    padding-inline: 0.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .library-selection-bar,
+  .library-select-all-matching-btn {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .library-select-all-matching-btn {
+    border: 1px solid ButtonBorder;
+  }
+  .library-select-all-matching-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 /* Library Floating Batch Toolbar + Top-Layer Overflow Popover */
 .library-batch-dock {
   position: sticky;
@@ -4736,13 +4879,35 @@ dialog.study-goals-dialog[open]:where(:not([data-closing]))::backdrop {
 
 .study-goals-step-item {
   display: flex;
+  min-inline-size: 0;
+}
+
+.study-goals-step-btn {
+  display: flex;
   flex-direction: column;
   gap: 0.375rem;
+  inline-size: 100%;
   min-inline-size: 0;
+  padding: 0.125rem 0 0.25rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+
+.study-goals-step-btn:disabled {
+  cursor: default;
+}
+
+.study-goals-step-btn:focus-visible {
+  outline: 2px solid var(--brand-text);
+  outline-offset: 2px;
 }
 
 .study-goals-step-bar {
   display: block;
+  inline-size: 100%;
   block-size: 0.25rem;
   border-radius: 9999px;
   background-color: var(--border-subtle);
@@ -4780,6 +4945,15 @@ dialog.study-goals-dialog[open]:where(:not([data-closing]))::backdrop {
 .study-goals-step-item[aria-current="step"] .study-goals-step-label {
   color: var(--text-primary);
   font-weight: 600;
+}
+
+@media (hover: hover) {
+  .study-goals-step-item:not([aria-current="step"]) .study-goals-step-btn:not(:disabled):hover .study-goals-step-label {
+    color: var(--text-primary);
+  }
+  .study-goals-step-item:not([aria-current="step"]) .study-goals-step-btn:not(:disabled):hover .study-goals-step-bar {
+    background-color: color-mix(in srgb, var(--brand) 24%, var(--border-subtle));
+  }
 }
 
 .study-goal-step-q {
@@ -5011,6 +5185,24 @@ dialog.study-goals-dialog[open]:where(:not([data-closing]))::backdrop {
 .study-goal-deck-search-input::-webkit-search-cancel-button {
   -webkit-appearance: none;
   appearance: none;
+}
+
+.study-goal-deck-list {
+  padding-block: 0.25rem 0.625rem;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 6px,
+    #000 calc(100% - 10px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 6px,
+    #000 calc(100% - 10px),
+    transparent 100%
+  );
 }
 
 .study-goal-deck-row {
@@ -5381,17 +5573,31 @@ dialog.study-goals-dialog[open]:where(:not([data-closing]))::backdrop {
   display: block;
 }
 
+.study-goals-dialog-surface {
+  view-transition-scope: all;
+}
+
+.study-goal-step-viewport {
+  min-block-size: 20.5rem;
+  view-transition-scope: all;
+}
+
+.study-goal-step-content {
+  view-transition-name: study-goal-step;
+}
+
 .study-goal-created-stage {
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
+  view-transition-name: study-goal-created;
 }
 
 @keyframes study-goal-created-rise {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.96);
+    transform: translate3d(0, 10px, 0) scale(0.975);
   }
   to {
     opacity: 1;
@@ -5399,12 +5605,146 @@ dialog.study-goals-dialog[open]:where(:not([data-closing]))::backdrop {
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .study-goal-created-stage {
-    animation: study-goal-created-rise var(--dur-slow, 260ms) var(--ease-out) both;
+@keyframes study-goal-created-item-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
   }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes study-goal-step-out-left {
+  to {
+    opacity: 0;
+    transform: translate3d(-0.75rem, 0, 0);
+  }
+}
+
+@keyframes study-goal-step-out-right {
+  to {
+    opacity: 0;
+    transform: translate3d(0.75rem, 0, 0);
+  }
+}
+
+@keyframes study-goal-step-out-up {
+  to {
+    opacity: 0;
+    transform: translate3d(0, -0.5rem, 0);
+  }
+}
+
+@keyframes studyGoalStepInFwd {
+  from {
+    opacity: 0;
+    transform: translate3d(1rem, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes studyGoalStepInBack {
+  from {
+    opacity: 0;
+    transform: translate3d(-1rem, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* DESIGN_SYSTEM.md §5.3: Freeze dialog shell & backdrop during wizard step / created transitions */
+:is(html, .study-goals-dialog-surface, .study-goal-step-viewport):is(
+  :active-view-transition-type(study-goal-forward),
+  :active-view-transition-type(study-goal-backward),
+  :active-view-transition-type(study-goal-created)
+)::view-transition-old(root),
+:is(html, .study-goals-dialog-surface, .study-goal-step-viewport):is(
+  :active-view-transition-type(study-goal-forward),
+  :active-view-transition-type(study-goal-backward),
+  :active-view-transition-type(study-goal-created)
+)::view-transition-new(root) {
+  animation: none;
+}
+
+::view-transition-group(study-goal-step),
+::view-transition-group(study-goal-created) {
+  overflow: clip;
+  animation-duration: 420ms;
+  animation-timing-function: var(--ease-spring-gentle);
+  animation-fill-mode: both;
+}
+
+::view-transition-old(study-goal-step),
+::view-transition-new(study-goal-step),
+::view-transition-old(study-goal-created),
+::view-transition-new(study-goal-created) {
+  height: auto;
+  width: 100%;
+  mix-blend-mode: normal;
+  animation-fill-mode: both;
+}
+
+::view-transition-old(study-goal-step) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1);
+}
+
+::view-transition-new(study-goal-step) {
+  animation-duration: 440ms;
+  animation-delay: 90ms;
+  animation-timing-function: var(--ease-spring-gentle);
+}
+
+::view-transition-new(study-goal-created) {
+  animation-duration: 460ms;
+  animation-delay: 80ms;
+  animation-timing-function: var(--ease-spring-gentle);
+}
+
+:is(html, .study-goals-dialog-surface, .study-goal-step-viewport):active-view-transition-type(study-goal-forward)::view-transition-old(study-goal-step) {
+  animation-name: study-goal-step-out-left;
+}
+
+:is(html, .study-goals-dialog-surface, .study-goal-step-viewport):active-view-transition-type(study-goal-forward)::view-transition-new(study-goal-step) {
+  animation-name: studyGoalStepInFwd;
+}
+
+:is(html, .study-goals-dialog-surface, .study-goal-step-viewport):active-view-transition-type(study-goal-backward)::view-transition-old(study-goal-step) {
+  animation-name: study-goal-step-out-right;
+}
+
+:is(html, .study-goals-dialog-surface, .study-goal-step-viewport):active-view-transition-type(study-goal-backward)::view-transition-new(study-goal-step) {
+  animation-name: studyGoalStepInBack;
+}
+
+:is(html, .study-goals-dialog-surface, .study-goal-step-viewport):active-view-transition-type(study-goal-created)::view-transition-old(study-goal-step) {
+  animation-name: study-goal-step-out-up;
+}
+
+:is(html, .study-goals-dialog-surface, .study-goal-step-viewport):active-view-transition-type(study-goal-created)::view-transition-new(study-goal-created) {
+  animation-name: study-goal-created-rise;
+}
+
+@media (prefers-reduced-motion: no-preference) {
   .countdown-illustration-stage {
-    animation: study-goal-created-rise var(--dur-panel, 340ms) var(--ease-spring-gentle) both;
+    animation: study-goal-created-rise 460ms var(--ease-spring-gentle) both;
+  }
+  .study-goal-created-badge,
+  .study-goal-created-title {
+    animation: study-goal-created-item-in 420ms var(--ease-spring-gentle) 60ms both;
+  }
+  .study-goal-created-card {
+    animation: study-goal-created-item-in 420ms var(--ease-spring-gentle) 120ms both;
+  }
+  .study-goal-created-actions {
+    animation: study-goal-created-item-in 400ms var(--ease-spring-gentle) 150ms both;
   }
 }
 
@@ -5420,7 +5760,7 @@ dialog.study-goals-dialog[open]:where(:not([data-closing]))::backdrop {
 
 @media (prefers-reduced-motion: no-preference) {
   .study-goals-step-bar > i {
-    transition: inline-size var(--dur-slow) var(--ease-spring-gentle);
+    transition: inline-size 340ms var(--ease-spring-gentle);
   }
   .study-goal-timeline-bar {
     transition:
@@ -5437,32 +5777,21 @@ dialog.study-goals-dialog[open]:where(:not([data-closing]))::backdrop {
     transition-behavior: allow-discrete;
   }
   .study-goal-step-enter-fwd {
-    animation: studyGoalStepInFwd var(--dur-reveal) var(--ease-out) both;
+    animation: studyGoalStepInFwd 440ms var(--ease-spring-gentle) both;
   }
   .study-goal-step-enter-back {
-    animation: studyGoalStepInBack var(--dur-reveal) var(--ease-out) both;
+    animation: studyGoalStepInBack 440ms var(--ease-spring-gentle) both;
   }
 }
 
-@keyframes studyGoalStepInFwd {
-  from {
-    opacity: 0;
-    transform: translateX(14px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes studyGoalStepInBack {
-  from {
-    opacity: 0;
-    transform: translateX(-14px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(study-goal-step),
+  ::view-transition-old(study-goal-step),
+  ::view-transition-new(study-goal-step),
+  ::view-transition-group(study-goal-created),
+  ::view-transition-old(study-goal-created),
+  ::view-transition-new(study-goal-created) {
+    animation: none !important;
   }
 }
 
@@ -6165,6 +6494,599 @@ dialog.support-dialog[open]:where(:not([data-closing]))::backdrop {
     color: CanvasText;
   }
   :is(.support-dialog-icon-btn, .support-choice-card, .support-modal-btn, .support-modal-link):focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
+
+/* What's New Native Dialog — Zero Backdrop Blur */
+dialog.whats-new-dialog {
+  margin: auto;
+  padding: 0;
+  inline-size: min(calc(100% - 2rem), 33.5rem);
+  max-block-size: calc(100dvh - 2rem);
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 1.5rem;
+  background-color: var(--bg-card);
+  color: var(--text-primary);
+  box-shadow:
+    0 24px 64px -16px rgba(15, 23, 42, 0.24),
+    0 4px 16px -4px rgba(15, 23, 42, 0.08);
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: var(--dur-base), var(--dur-slow), var(--dur-base), var(--dur-base);
+  transition-timing-function: var(--ease-out), var(--ease-spring-gentle), linear, linear;
+  transition-behavior: allow-discrete;
+}
+
+.dark dialog.whats-new-dialog {
+  border-color: rgba(255, 255, 255, 0.1);
+  background-color: #1A1B21;
+  box-shadow:
+    0 28px 72px -12px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+dialog.whats-new-dialog[open] {
+  display: block;
+}
+
+dialog.whats-new-dialog[open]:where(:not([data-closing])) {
+  opacity: 1;
+}
+
+dialog.whats-new-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.whats-new-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(15, 23, 42, 0.4);
+  opacity: 0;
+  transition-property: opacity, display, overlay;
+  transition-duration: var(--dur-base);
+  transition-timing-function: var(--ease-std);
+  transition-behavior: allow-discrete;
+}
+
+.dark dialog.whats-new-dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.64);
+}
+
+dialog.whats-new-dialog[open]:where(:not([data-closing]))::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  dialog.whats-new-dialog[open]:where(:not([data-closing])) {
+    opacity: 0;
+  }
+  dialog.whats-new-dialog[open]:where(:not([data-closing]))::backdrop {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.whats-new-dialog {
+    transform: translateY(0.5rem) scale(0.98);
+  }
+  dialog.whats-new-dialog[open]:where(:not([data-closing])) {
+    transform: none;
+  }
+  @starting-style {
+    dialog.whats-new-dialog[open]:where(:not([data-closing])) {
+      transform: translateY(0.5rem) scale(0.98);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.whats-new-dialog,
+  dialog.whats-new-dialog::backdrop {
+    transition-duration: 0.08s;
+  }
+}
+
+.whats-new-dialog-surface {
+  display: flex;
+  flex-direction: column;
+}
+
+.whats-new-viewport {
+  overflow: clip;
+  view-transition-scope: all;
+}
+
+.whats-new-stage {
+  position: relative;
+  overflow: clip;
+  padding: 1rem 1.25rem 1.375rem;
+  border-bottom: 1px solid var(--border-subtle);
+  background:
+    radial-gradient(
+      ellipse 88% 72% at 50% 42%,
+      rgba(var(--brand-rgb), 0.11) 0%,
+      rgba(var(--brand-rgb), 0.03) 58%,
+      transparent 100%
+    ),
+    var(--bg-subtle);
+}
+
+.dark .whats-new-stage {
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+  background:
+    radial-gradient(
+      ellipse 88% 72% at 50% 42%,
+      rgba(var(--brand-rgb), 0.18) 0%,
+      rgba(var(--brand-rgb), 0.04) 58%,
+      transparent 100%
+    ),
+    rgba(255, 255, 255, 0.025);
+}
+
+.whats-new-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.whats-new-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.3125rem 0.75rem;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--brand-border) 68%, transparent);
+  background-color: var(--brand-soft);
+  color: var(--brand-text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.whats-new-stage-art {
+  inline-size: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-block: 0.625rem 0.25rem;
+  min-block-size: 10.125rem;
+  view-transition-name: whats-new-art;
+}
+
+.whats-new-body {
+  padding: 1.375rem 1.75rem 1.25rem;
+  min-block-size: 12.75rem;
+  overflow: clip;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
+.whats-new-copy-slide {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  view-transition-name: whats-new-copy;
+}
+
+@keyframes whats-new-art-out-left {
+  to {
+    opacity: 0;
+    transform: translate3d(-0.875rem, 0, 0) scale(0.975);
+  }
+}
+
+@keyframes whats-new-art-in-right {
+  from {
+    opacity: 0;
+    transform: translate3d(1.25rem, 0, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes whats-new-art-out-right {
+  to {
+    opacity: 0;
+    transform: translate3d(0.875rem, 0, 0) scale(0.975);
+  }
+}
+
+@keyframes whats-new-art-in-left {
+  from {
+    opacity: 0;
+    transform: translate3d(-1.25rem, 0, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes whats-new-copy-out-left {
+  to {
+    opacity: 0;
+    transform: translate3d(-0.625rem, 0, 0);
+  }
+}
+
+@keyframes whats-new-copy-in-right {
+  from {
+    opacity: 0;
+    transform: translate3d(0.875rem, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes whats-new-copy-out-right {
+  to {
+    opacity: 0;
+    transform: translate3d(0.625rem, 0, 0);
+  }
+}
+
+@keyframes whats-new-copy-in-left {
+  from {
+    opacity: 0;
+    transform: translate3d(-0.875rem, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Keep the dialog shell, backdrop, and footer rock-solid when document.startViewTransition runs */
+:is(html, .whats-new-viewport):is(
+  :active-view-transition-type(whats-new-forward),
+  :active-view-transition-type(whats-new-backward)
+)::view-transition-old(root),
+:is(html, .whats-new-viewport):is(
+  :active-view-transition-type(whats-new-forward),
+  :active-view-transition-type(whats-new-backward)
+)::view-transition-new(root) {
+  animation: none;
+}
+
+::view-transition-group(whats-new-art),
+::view-transition-group(whats-new-copy) {
+  overflow: clip;
+  animation-duration: 420ms;
+  animation-timing-function: var(--ease-spring-gentle);
+  animation-fill-mode: both;
+}
+
+::view-transition-old(whats-new-art),
+::view-transition-new(whats-new-art) {
+  mix-blend-mode: normal;
+  animation-fill-mode: both;
+}
+
+/* Prevent raster text snapshots from squashing/stretching when copy height varies across slides */
+::view-transition-old(whats-new-copy),
+::view-transition-new(whats-new-copy) {
+  height: auto;
+  width: 100%;
+  mix-blend-mode: normal;
+  animation-fill-mode: both;
+}
+
+/* Choreographed editorial rhythm: old slide exhales first (180ms), new art glides in calmly (90ms delay), copy follows (+45ms stagger) */
+::view-transition-old(whats-new-art),
+::view-transition-old(whats-new-copy) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1);
+}
+
+::view-transition-new(whats-new-art) {
+  animation-duration: 460ms;
+  animation-delay: 90ms;
+  animation-timing-function: var(--ease-spring-gentle);
+}
+
+::view-transition-new(whats-new-copy) {
+  animation-duration: 440ms;
+  animation-delay: 135ms;
+  animation-timing-function: var(--ease-spring-gentle);
+}
+
+:is(html, .whats-new-viewport):active-view-transition-type(whats-new-forward)::view-transition-old(whats-new-art) {
+  animation-name: whats-new-art-out-left;
+}
+
+:is(html, .whats-new-viewport):active-view-transition-type(whats-new-forward)::view-transition-new(whats-new-art) {
+  animation-name: whats-new-art-in-right;
+}
+
+:is(html, .whats-new-viewport):active-view-transition-type(whats-new-backward)::view-transition-old(whats-new-art) {
+  animation-name: whats-new-art-out-right;
+}
+
+:is(html, .whats-new-viewport):active-view-transition-type(whats-new-backward)::view-transition-new(whats-new-art) {
+  animation-name: whats-new-art-in-left;
+}
+
+:is(html, .whats-new-viewport):active-view-transition-type(whats-new-forward)::view-transition-old(whats-new-copy) {
+  animation-name: whats-new-copy-out-left;
+}
+
+:is(html, .whats-new-viewport):active-view-transition-type(whats-new-forward)::view-transition-new(whats-new-copy) {
+  animation-name: whats-new-copy-in-right;
+}
+
+:is(html, .whats-new-viewport):active-view-transition-type(whats-new-backward)::view-transition-old(whats-new-copy) {
+  animation-name: whats-new-copy-out-right;
+}
+
+:is(html, .whats-new-viewport):active-view-transition-type(whats-new-backward)::view-transition-new(whats-new-copy) {
+  animation-name: whats-new-copy-in-left;
+}
+
+/* Fallback compositor keyframes when View Transitions / active-view-transition-type are unavailable */
+@media (prefers-reduced-motion: no-preference) {
+  .whats-new-stage-art[data-slide-dir="forward"] {
+    animation: whats-new-art-in-right 460ms var(--ease-spring-gentle) both;
+  }
+  .whats-new-stage-art[data-slide-dir="backward"] {
+    animation: whats-new-art-in-left 460ms var(--ease-spring-gentle) both;
+  }
+  .whats-new-copy-slide[data-slide-dir="forward"] {
+    animation: whats-new-copy-in-right 440ms var(--ease-spring-gentle) 45ms both;
+  }
+  .whats-new-copy-slide[data-slide-dir="backward"] {
+    animation: whats-new-copy-in-left 440ms var(--ease-spring-gentle) 45ms both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(whats-new-art),
+  ::view-transition-old(whats-new-art),
+  ::view-transition-new(whats-new-art),
+  ::view-transition-group(whats-new-copy),
+  ::view-transition-old(whats-new-copy),
+  ::view-transition-new(whats-new-copy) {
+    animation: none !important;
+  }
+}
+
+.whats-new-title {
+  margin: 0;
+  font-size: 1.1875rem;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  text-wrap: balance;
+}
+
+.whats-new-title:focus {
+  outline: none;
+}
+
+.whats-new-desc {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+
+.whats-new-where {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-block-start: 0.25rem;
+  padding: 0.5625rem 0.75rem;
+  border-radius: 0.6875rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-subtle);
+}
+
+.dark .whats-new-where {
+  border-color: rgba(255, 255, 255, 0.08);
+  background-color: rgba(255, 255, 255, 0.035);
+}
+
+.whats-new-where-text {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+
+.whats-new-where-label {
+  font-weight: 600;
+  color: var(--brand-text);
+}
+
+.whats-new-where-path {
+  color: var(--text-primary);
+}
+
+.whats-new-chip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4375rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.whats-new-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4375rem 0.75rem;
+  border-radius: 0.625rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.dark .whats-new-chip {
+  border-color: rgba(255, 255, 255, 0.08);
+  background-color: rgba(255, 255, 255, 0.035);
+}
+
+.whats-new-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9375rem 1.75rem 1.375rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.dark .whats-new-footer {
+  border-top-color: rgba(255, 255, 255, 0.07);
+}
+
+.whats-new-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.whats-new-dot-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.375rem 0.1875rem;
+  border-radius: 9999px;
+  background-color: transparent;
+  cursor: pointer;
+}
+
+.whats-new-dot-btn:focus-visible {
+  outline: 2px solid var(--brand-text);
+  outline-offset: 2px;
+}
+
+.whats-new-dot-pill {
+  display: block;
+  inline-size: 0.4375rem;
+  block-size: 0.4375rem;
+  border-radius: 9999px;
+  background-color: var(--border-subtle);
+  transition:
+    inline-size 340ms var(--ease-spring-gentle),
+    background-color 240ms var(--ease-std);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .whats-new-dot-pill {
+    transition: none;
+  }
+}
+
+.dark .whats-new-dot-pill {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.whats-new-dot-pill.is-active {
+  inline-size: 1.25rem;
+  background-color: var(--brand);
+}
+
+.whats-new-nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.whats-new-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3125rem;
+  min-block-size: 2.3125rem;
+  padding: 0.4375rem 0.9375rem;
+  border-radius: 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-std),
+    border-color var(--dur-fast) var(--ease-std),
+    color var(--dur-fast) var(--ease-std),
+    transform var(--dur-instant) var(--ease-out);
+}
+
+.whats-new-btn:focus-visible {
+  outline: 2px solid var(--brand-text);
+  outline-offset: 2px;
+}
+
+.whats-new-btn--secondary {
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-card);
+  color: var(--text-secondary);
+}
+
+.dark .whats-new-btn--secondary {
+  border-color: rgba(255, 255, 255, 0.12);
+  background-color: rgba(255, 255, 255, 0.04);
+  color: #D2D4E0;
+}
+
+.whats-new-btn--primary {
+  border: 1px solid transparent;
+  background-color: var(--brand);
+  color: #ffffff;
+}
+
+@media (hover: hover) {
+  .whats-new-btn--secondary:hover {
+    border-color: var(--brand-border);
+    color: var(--text-primary);
+  }
+  .whats-new-btn--primary:hover {
+    background-color: var(--brand-hover);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .whats-new-btn:active {
+    transform: scale(0.985);
+  }
+}
+
+@media (forced-colors: active) {
+  dialog.whats-new-dialog,
+  .whats-new-badge,
+  .whats-new-where,
+  .whats-new-chip,
+  .whats-new-btn {
+    border: 1px solid ButtonBorder;
+  }
+  .whats-new-btn--primary {
+    background-color: Highlight;
+    color: HighlightText;
+    border-color: ButtonText;
+    forced-color-adjust: none;
+  }
+  .whats-new-dot-pill {
+    border: 1px solid ButtonBorder;
+  }
+  .whats-new-dot-pill.is-active {
+    background-color: Highlight;
+    forced-color-adjust: none;
+  }
+  :is(.whats-new-dot-btn, .whats-new-btn):focus-visible {
     outline: 2px solid Highlight;
   }
 }

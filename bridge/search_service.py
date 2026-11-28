@@ -82,11 +82,19 @@ class SearchService:
         self._candidate_cache: Dict[
             Tuple[Any, ...], Tuple[float, int, int, List[Tuple[int, List[int]]]]
         ] = {}
+        self._index_meta_cache: Dict[
+            Tuple[Any, ...], Tuple[float, Dict[str, Dict[int, Any]]]
+        ] = {}
+        self._unfiltered_facets_cache: Dict[
+            Tuple[Any, ...], Tuple[float, Dict[str, Any]]
+        ] = {}
         self._candidate_cache_ttl = 60.0
         self._candidate_cache_max = 2
 
     def invalidate_cache(self) -> None:
         self._candidate_cache.clear()
+        self._index_meta_cache.clear()
+        self._unfiltered_facets_cache.clear()
 
     @staticmethod
     def _get_collection_cache_signature(col) -> Optional[Tuple[Any, ...]]:
@@ -204,17 +212,41 @@ class SearchService:
         )
 
         now_mono = time.monotonic()
+        facets_cache_key: Optional[Tuple[Any, ...]] = (
+            (
+                col_sig,
+                raw_q,
+                status,
+                difficulty_filter,
+                flag_filter_raw,
+                str(tag or ""),
+                str(deck_id or ""),
+                bool(group_by_note),
+            )
+            if col_sig is not None
+            else None
+        )
         cached_hit = None
-        if not include_facets and cache_key is not None:
+        cached_facets_hit: Optional[Dict[str, Any]] = None
+        if cache_key is not None:
             cached = self._candidate_cache.get(cache_key)
             if cached is not None and (now_mono - cached[0]) <= self._candidate_cache_ttl:
-                cached_hit = cached
+                if not include_facets:
+                    cached_hit = cached
+                elif facets_cache_key is not None:
+                    cached_facets = self._unfiltered_facets_cache.get(facets_cache_key)
+                    if (
+                        cached_facets is not None
+                        and (now_mono - cached_facets[0]) <= self._candidate_cache_ttl
+                    ):
+                        cached_hit = cached
+                        cached_facets_hit = self._copy_facet_counts(cached_facets[1])
             elif cached is not None:
                 self._candidate_cache.pop(cache_key, None)
 
         if cached_hit is not None:
             _, total_cids_count, collection_total, candidate_entries = cached_hit
-            facet_counts = None
+            facet_counts = cached_facets_hit
         else:
             collection_total = self._get_collection_total(col, group_by_note=group_by_note)
             try:
@@ -264,6 +296,7 @@ class SearchService:
                     return_index=True,
                     lang=lang,
                     include_front_summary=need_front_summary,
+                    col_sig=col_sig,
                 )
             else:
                 facet_counts = None
@@ -276,6 +309,7 @@ class SearchService:
                     include_front_summary=need_front_summary,
                     include_tags=False,
                     include_metrics=need_metrics,
+                    col_sig=col_sig,
                 )
 
             if group_by_note:
@@ -402,11 +436,11 @@ class SearchService:
             "allTags": all_tags[:150],
         }
 
-    def resolve_filtered_cids(self, data: Dict[str, Any] = None) -> List[int]:
+    def _resolve_filtered_entries(self, data: Dict[str, Any] = None) -> List[Tuple[int, List[int]]]:
         """
-        Resolves the full ordered list of matching card IDs using the exact same
-        search, facet, difficulty, flag, note-grouping, and sort rules as `search_cards`,
-        without serializing individual card payloads.
+        Resolves the full ordered list of `(representative_cid, note_group_cids)` entries
+        using the exact same search, facet, difficulty, flag, note-grouping, and sort rules
+        as `search_cards`, without serializing individual card payloads.
         """
         data = data or {}
         col = self.col
@@ -501,6 +535,15 @@ class SearchService:
                 candidate_entries, meta_index, sort_by, group_by_note=group_by_note
             )
 
+        return candidate_entries
+
+    def resolve_filtered_cids(self, data: Dict[str, Any] = None) -> List[int]:
+        """
+        Resolves the full ordered list of matching card IDs using the exact same
+        search, facet, difficulty, flag, note-grouping, and sort rules as `search_cards`,
+        without serializing individual card payloads.
+        """
+        candidate_entries = self._resolve_filtered_entries(data)
         ordered_cids: List[int] = []
         seen = set()
         for _, grp in candidate_entries:
@@ -510,6 +553,36 @@ class SearchService:
                     seen.add(cid)
                     ordered_cids.append(cid)
         return ordered_cids
+
+    def select_filtered_card_ids(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
+        """
+        Returns all matching Library row IDs (representative card ID per note) plus expanded
+        sibling card IDs for the current Library filter scope without serializing card HTML.
+        Used by Library multi-select "Select all matching N cards" across paginated results.
+        """
+        candidate_entries = self._resolve_filtered_entries(data)
+        rep_ids: List[str] = []
+        seen_rep = set()
+        expanded_ids: List[str] = []
+        seen_expanded = set()
+
+        for rep_cid, grp in candidate_entries:
+            rep_str = str(int(rep_cid))
+            if rep_str not in seen_rep:
+                seen_rep.add(rep_str)
+                rep_ids.append(rep_str)
+            for raw_cid in grp:
+                cid_str = str(int(raw_cid))
+                if cid_str not in seen_expanded:
+                    seen_expanded.add(cid_str)
+                    expanded_ids.append(cid_str)
+
+        return {
+            "cardIds": rep_ids,
+            "expandedCardIds": expanded_ids,
+            "total": len(rep_ids),
+            "expandedTotal": len(expanded_ids),
+        }
 
     @staticmethod
     def _get_collection_total(col, group_by_note: bool = True) -> int:
@@ -850,6 +923,7 @@ class SearchService:
         include_front_summary: bool = True,
         include_tags: bool = True,
         include_metrics: bool = True,
+        col_sig: Optional[Tuple[Any, ...]] = None,
     ) -> Dict[str, Dict[int, Any]]:
         """Loads per-card index/facet/sort metadata in a single SQL scan."""
         nid_by_cid: Dict[int, int] = {}
@@ -869,6 +943,36 @@ class SearchService:
         today = int(getattr(getattr(col, "sched", None), "today", 0) or 0)
         empty_title = "未命名" if lang == "zh-CN" else "Untitled"
         empty_io_title = "图片遮挡" if lang == "zh-CN" else "Image Occlusion"
+
+        if col_sig is None:
+            col_sig = self._get_collection_cache_signature(col)
+        now_mono = time.monotonic()
+        index_cache_key: Optional[Tuple[Any, ...]] = (
+            (
+                col_sig,
+                lang if include_front_summary else "",
+                bool(include_front_summary),
+                bool(include_tags),
+                bool(include_metrics),
+            )
+            if col_sig is not None
+            else None
+        )
+        if index_cache_key is not None:
+            cached_meta = self._index_meta_cache.get(index_cache_key)
+            if cached_meta is not None and (now_mono - cached_meta[0]) <= self._candidate_cache_ttl:
+                return cached_meta[1]
+            # Reuse a richer cached snapshot for the same col_sig when a superset is already hot.
+            for k_meta, (ts_meta, meta_dict) in list(self._index_meta_cache.items()):
+                if (now_mono - ts_meta) > self._candidate_cache_ttl or k_meta[0] != col_sig:
+                    continue
+                _, k_lang, k_front, k_tags, k_metrics = k_meta
+                if (
+                    (not include_front_summary or (k_front and k_lang == lang))
+                    and (not include_tags or k_tags)
+                    and (not include_metrics or k_metrics)
+                ):
+                    return meta_dict
 
         if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
             try:
@@ -908,7 +1012,7 @@ class SearchService:
                         else:
                             st_val = "review"
                         status_by_cid[cid] = st_val
-                    return {
+                    result_light = {
                         "nid": nid_by_cid,
                         "did": did_by_cid,
                         "ord": ord_by_cid,
@@ -924,6 +1028,8 @@ class SearchService:
                         "sfld": sfld_by_cid,
                         "note_cids": note_cids_by_nid,
                     }
+                    self._store_index_meta_cache(index_cache_key, col_sig, now_mono, result_light)
+                    return result_light
 
                 if include_front_summary:
                     rows = col.db.all(
@@ -1062,7 +1168,7 @@ class SearchService:
                         elif sfld_raw:
                             front_summary = plain_text_of(str(sfld_raw))
                         sfld_by_cid[cid] = front_summary
-                return {
+                result_full = {
                     "nid": nid_by_cid,
                     "did": did_by_cid,
                     "ord": ord_by_cid,
@@ -1078,6 +1184,8 @@ class SearchService:
                     "sfld": sfld_by_cid,
                     "note_cids": note_cids_by_nid,
                 }
+                self._store_index_meta_cache(index_cache_key, col_sig, now_mono, result_full)
+                return result_full
             except Exception:
                 pass
 
@@ -1191,6 +1299,39 @@ class SearchService:
         note_tags = list(tags_map.get(int(group_cids[0]), ()))
         return note_diff, note_flag, note_tags
 
+    def _store_index_meta_cache(
+        self,
+        cache_key: Optional[Tuple[Any, ...]],
+        col_sig: Optional[Tuple[Any, ...]],
+        now_mono: float,
+        meta: Dict[str, Dict[int, Any]],
+    ) -> None:
+        if cache_key is None or col_sig is None:
+            return
+        stale_keys = [
+            k
+            for k, v in self._index_meta_cache.items()
+            if k[0] != col_sig or (now_mono - v[0]) > self._candidate_cache_ttl
+        ]
+        for k in stale_keys:
+            self._index_meta_cache.pop(k, None)
+        while len(self._index_meta_cache) >= 4:
+            oldest_key = min(self._index_meta_cache.items(), key=lambda kv: kv[1][0])[0]
+            self._index_meta_cache.pop(oldest_key, None)
+        self._index_meta_cache[cache_key] = (now_mono, meta)
+
+    @staticmethod
+    def _copy_facet_counts(raw_out: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "statusCounts": dict(raw_out.get("statusCounts") or {}),
+            "difficultyCounts": dict(raw_out.get("difficultyCounts") or {}),
+            "flagCounts": dict(raw_out.get("flagCounts") or {}),
+            "tagCounts": dict(raw_out.get("tagCounts") or {}),
+            "tagAllCount": int(raw_out.get("tagAllCount", 0)),
+            "deckCounts": dict(raw_out.get("deckCounts") or {}),
+            "deckAllCount": int(raw_out.get("deckAllCount", 0)),
+        }
+
     def _compute_facet_counts(
         self,
         col,
@@ -1205,6 +1346,7 @@ class SearchService:
         return_index: bool = False,
         lang: str = "zh-CN",
         include_front_summary: bool = True,
+        col_sig: Optional[Tuple[Any, ...]] = None,
     ) -> Any:
         """
         Computes cross-faceted dropdown counts across the entire matching Anki collection
@@ -1217,10 +1359,48 @@ class SearchService:
             and (not deck_id or deck_id == "all")
             and flag_filter_raw == "all"
         )
+        if col_sig is None:
+            col_sig = self._get_collection_cache_signature(col)
+        now_mono = time.monotonic()
+        unfiltered_cache_key: Optional[Tuple[Any, ...]] = (
+            (
+                col_sig,
+                raw_q,
+                status,
+                difficulty_filter,
+                flag_filter_raw,
+                str(tag or ""),
+                str(deck_id or ""),
+                bool(group_by_note),
+            )
+            if col_sig is not None
+            else None
+        )
+        if unfiltered_cache_key is not None:
+            cached_facets = self._unfiltered_facets_cache.get(unfiltered_cache_key)
+            if (
+                cached_facets is not None
+                and (now_mono - cached_facets[0]) <= self._candidate_cache_ttl
+            ):
+                out_copy = self._copy_facet_counts(cached_facets[1])
+                if not return_index:
+                    return out_copy
+                meta = self._load_card_index_meta(
+                    col,
+                    cids,
+                    lang=lang,
+                    include_front_summary=include_front_summary,
+                    col_sig=col_sig,
+                )
+                return out_copy, meta
 
         if is_unfiltered_base and not hasattr(col, "_cards"):
             meta = self._load_card_index_meta(
-                col, cids, lang=lang, include_front_summary=include_front_summary
+                col,
+                cids,
+                lang=lang,
+                include_front_summary=include_front_summary,
+                col_sig=col_sig,
             )
             status_map = meta["status"]
             status_cids_by_key: Dict[str, List[int]] = {
@@ -1288,39 +1468,62 @@ class SearchService:
                     fallback_pool.extend(st_cids)
 
             meta = self._load_card_index_meta(
-                col, fallback_pool, lang=lang, include_front_summary=include_front_summary
+                col,
+                fallback_pool,
+                lang=lang,
+                include_front_summary=include_front_summary,
+                col_sig=col_sig,
             )
         diff_by_cid = meta["diff"]
         flags_by_cid = meta["flags"]
         tags_by_cid = meta["tags"]
         did_by_cid = meta.get("did", {})
         has_diff = difficulty_filter in ("high", "medium", "low")
+        grouped_cache: Dict[int, List[Tuple[int, List[int]]]] = {}
+        units_cache: Dict[int, List[Tuple[str, int, List[str]]]] = {}
 
-        def iter_facet_units(unit_cids: List[int]):
+        def get_grouped(unit_cids: List[int]) -> List[Tuple[int, List[int]]]:
+            key = id(unit_cids)
+            cached_grp = grouped_cache.get(key)
+            if cached_grp is None:
+                cached_grp = self._group_cids_by_note(unit_cids, meta)
+                grouped_cache[key] = cached_grp
+            return cached_grp
+
+        def get_facet_units(unit_cids: List[int]) -> List[Tuple[str, int, List[str]]]:
+            key = id(unit_cids)
+            cached_units = units_cache.get(key)
+            if cached_units is not None:
+                return cached_units
             if not group_by_note:
-                for raw_c in unit_cids:
-                    c_int = int(raw_c)
-                    yield (
-                        diff_by_cid.get(c_int, "medium"),
-                        flags_by_cid.get(c_int, 0) & 7,
-                        tags_by_cid.get(c_int, ()),
+                cached_units = [
+                    (
+                        diff_by_cid.get(int(raw_c), "medium"),
+                        flags_by_cid.get(int(raw_c), 0) & 7,
+                        tags_by_cid.get(int(raw_c), ()),
                     )
-                return
-            for _, grp in self._group_cids_by_note(unit_cids, meta):
-                yield self._note_group_facets(grp, meta)
+                    for raw_c in unit_cids
+                ]
+            else:
+                cached_units = [
+                    self._note_group_facets(grp, meta)
+                    for _, grp in get_grouped(unit_cids)
+                ]
+            units_cache[key] = cached_units
+            return cached_units
 
         status_counts: Dict[str, int] = {}
         for st_key, st_cids in status_cids_by_key.items():
             if has_diff:
                 status_counts[st_key] = sum(
-                    1 for u_diff, _, _ in iter_facet_units(st_cids) if u_diff == difficulty_filter
+                    1 for u_diff, _, _ in get_facet_units(st_cids) if u_diff == difficulty_filter
                 )
             else:
                 status_counts[st_key] = (
-                    len(self._group_cids_by_note(st_cids, meta)) if group_by_note else len(st_cids)
+                    len(get_grouped(st_cids)) if group_by_note else len(st_cids)
                 )
 
-        current_units = list(iter_facet_units(cids))
+        current_units = get_facet_units(cids)
         difficulty_counts: Dict[str, int] = {"all": len(current_units), "high": 0, "medium": 0, "low": 0}
         for u_diff, _, _ in current_units:
             difficulty_counts[u_diff] = difficulty_counts.get(u_diff, 0) + 1
@@ -1336,7 +1539,7 @@ class SearchService:
             "6": 0,
             "7": 0,
         }
-        for u_diff, u_flag, _ in iter_facet_units(no_flag_cids):
+        for u_diff, u_flag, _ in get_facet_units(no_flag_cids):
             if has_diff and u_diff != difficulty_filter:
                 continue
             flag_counts["all"] += 1
@@ -1347,7 +1550,7 @@ class SearchService:
 
         tag_counts: Dict[str, int] = {}
         tag_all_count = 0
-        for u_diff, _, u_tags in iter_facet_units(no_tag_cids):
+        for u_diff, _, u_tags in get_facet_units(no_tag_cids):
             if has_diff and u_diff != difficulty_filter:
                 continue
             tag_all_count += 1
@@ -1367,8 +1570,9 @@ class SearchService:
                 for anc_id in deck_ancestors.get(d_int, (str(d_int),)):
                     deck_counts[anc_id] = deck_counts.get(anc_id, 0) + 1
         else:
-            for _, grp in self._group_cids_by_note(no_deck_cids, meta):
-                u_diff, _, _ = self._note_group_facets(grp, meta)
+            no_deck_groups = get_grouped(no_deck_cids)
+            no_deck_units = get_facet_units(no_deck_cids)
+            for (_, grp), (u_diff, _, _) in zip(no_deck_groups, no_deck_units):
                 if has_diff and u_diff != difficulty_filter:
                     continue
                 deck_all_count += 1
@@ -1389,6 +1593,26 @@ class SearchService:
             "deckCounts": deck_counts,
             "deckAllCount": deck_all_count,
         }
+        if unfiltered_cache_key is not None and col_sig is not None:
+            stale_facet_keys = [
+                k
+                for k, v in self._unfiltered_facets_cache.items()
+                if k[0] != col_sig or (now_mono - v[0]) > self._candidate_cache_ttl
+            ]
+            for k in stale_facet_keys:
+                self._unfiltered_facets_cache.pop(k, None)
+            while (
+                len(self._unfiltered_facets_cache) >= 4
+                and unfiltered_cache_key not in self._unfiltered_facets_cache
+            ):
+                oldest_fkey = min(
+                    self._unfiltered_facets_cache.items(), key=lambda kv: kv[1][0]
+                )[0]
+                self._unfiltered_facets_cache.pop(oldest_fkey, None)
+            self._unfiltered_facets_cache[unfiltered_cache_key] = (
+                now_mono,
+                self._copy_facet_counts(out),
+            )
         return (out, meta) if return_index else out
 
     @staticmethod

@@ -36,6 +36,16 @@ const LATEX_CMD_RE = /\\(?:frac|sqrt|pi|alpha|beta|gamma|theta|sum|int|cdot|time
 const UNSUPPORTED_LATEX_RE =
   /\\(?:ce|underset|overset|overline|underline|widehat|widetilde|vec|mathbb|mathcal|displaystyle|textstyle|substack|xrightarrow|xleftarrow|begin|end)\b/;
 const MATH_DELIM_RE = /\[\$\]|\\\(|\\\[|\$\$/;
+const ANNOTATION_BLOCK_RE = /<annotation\b[^>]*>[\s\S]*?<\/annotation\s*>/gi;
+const KATEX_ERROR_RE = /\bclass\s*=\s*["'][^"']*\b(?:katex-error|anki-math-error)\b/i;
+
+function stripHtmlAttributes(html) {
+  return String(html || '').replace(/<([a-zA-Z][a-zA-Z0-9:-]*)\b[^>]*>/g, '<$1>');
+}
+
+function stripMathAnnotations(html) {
+  return String(html || '').replace(ANNOTATION_BLOCK_RE, '');
+}
 
 function fail(list, check, detail) {
   list.push({ check, detail });
@@ -66,8 +76,8 @@ function main() {
   try {
     fs.writeFileSync(
       entryFile,
-      `import { renderMathAndRichHtml, formatCardPreviewHtml } from ${JSON.stringify(MATH_RENDERER)};\n` +
-        'export { renderMathAndRichHtml, formatCardPreviewHtml };\n',
+      `import { renderMathAndRichHtml, renderLatexInSandboxHtml, formatCardPreviewHtml } from ${JSON.stringify(MATH_RENDERER)};\n` +
+        'export { renderMathAndRichHtml, renderLatexInSandboxHtml, formatCardPreviewHtml };\n',
       'utf-8'
     );
     esbuild.buildSync({
@@ -112,7 +122,7 @@ function main() {
         fail(issues, 'frontend:render-empty', `${label}: 渲染结果为空`);
         continue;
       }
-      if (DOUBLE_ESCAPED_RE.test(html)) {
+      if (DOUBLE_ESCAPED_RE.test(stripHtmlAttributes(html))) {
         fail(issues, 'frontend:double-escaped-entity', `${label}: 出现二次转义实体（会显示成 &nbsp; 之类字面量）`);
       }
       if (TEMPLATE_PLACEHOLDER_RE.test(html)) {
@@ -127,25 +137,51 @@ function main() {
       if (NON_FINITE_RE.test(html)) {
         fail(issues, 'frontend:non-finite', `${label}: 出现 undefined/NaN/Infinity`);
       }
-      if (MATH_DELIM_RE.test(raw) && LATEX_CMD_RE.test(html)) {
+      const visibleMathCheckHtml = stripMathAnnotations(html);
+      if (KATEX_ERROR_RE.test(visibleMathCheckHtml)) {
+        fail(issues, 'frontend:katex-error', `${label}: KaTeX 渲染报错（出现 katex-error / anki-math-error）`);
+      }
+      const visibleMathTextHtml = stripHtmlAttributes(visibleMathCheckHtml);
+      const visibleRawTextHtml = stripHtmlAttributes(raw);
+      if (MATH_DELIM_RE.test(visibleRawTextHtml) && LATEX_CMD_RE.test(visibleMathTextHtml)) {
         fail(issues, 'frontend:unrendered-latex', `${label}: 含公式的输入渲染后仍残留 LaTeX 命令`);
       }
-      if (MATH_DELIM_RE.test(raw) && UNSUPPORTED_LATEX_RE.test(html)) {
+      if (MATH_DELIM_RE.test(visibleRawTextHtml) && UNSUPPORTED_LATEX_RE.test(visibleMathTextHtml)) {
         fail(issues, 'frontend:unsupported-latex', `${label}: 公式里含未支持的 LaTeX 命令（会显示裸源码）`);
       }
-      if (MATH_DELIM_RE.test(raw) && /\\(\?:\(|\)|\[|\])/.test(html)) {
+      if (MATH_DELIM_RE.test(visibleRawTextHtml) && /\\(?:\(|\)|\[|\])/.test(visibleMathTextHtml)) {
         fail(issues, 'frontend:math-delimiter-leftover', `${label}: 渲染后残留 \\( \\) 公式分隔符`);
       }
       // 卡片库/表格走的紧凑摘要同样不能出现二次转义实体
       if (side === 'frontHtml') {
         try {
           const preview = renderer.formatCardPreviewHtml(raw);
-          if (DOUBLE_ESCAPED_RE.test(preview)) {
+          if (DOUBLE_ESCAPED_RE.test(stripHtmlAttributes(preview))) {
             fail(issues, 'frontend:preview-double-escaped', `${label}: formatCardPreviewHtml 出现二次转义实体`);
           }
         } catch (error) {
           fail(issues, 'frontend:preview-crash', `${label}: ${error}`);
         }
+      }
+    }
+
+    for (const sbSide of ['sandboxFrontHtml', 'sandboxBackHtml']) {
+      const sbRaw = sample[sbSide];
+      if (!sbRaw) continue;
+      checked += 1;
+      const sbLabel = `${sample.deck} / ${sample.model} / card ${sample.card} / ${sbSide}`;
+      let sbHtml = '';
+      try {
+        sbHtml = renderer.renderLatexInSandboxHtml(sbRaw);
+      } catch (error) {
+        fail(issues, 'frontend:sandbox-render-crash', `${sbLabel}: ${error}`);
+        continue;
+      }
+      const sbVisible = stripMathAnnotations(
+        sbHtml.replace(/<(script|style|pre|code|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+      );
+      if (KATEX_ERROR_RE.test(sbVisible)) {
+        fail(issues, 'frontend:sandbox-katex-error', `${sbLabel}: 沙盒 KaTeX 渲染报错`);
       }
     }
   }

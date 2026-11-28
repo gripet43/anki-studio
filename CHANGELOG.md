@@ -6,6 +6,19 @@
 
 ---
 
+## [Unreleased]
+
+- **[Gemini] 修复「设置 → 外观与语言 → 主题色」色块悬停提示仍残留旧版分主题插画流派名的问题**（改 [`frontend/src/components/settings/SettingsModal.tsx`](frontend/src/components/settings/SettingsModal.tsx) 与 [`tests/frontend/specs/render.spec.tsx`](tests/frontend/specs/render.spec.tsx)）：
+  - 将 8 个主题色块的 `<Tooltip>` 与 `aria-label` 由已废弃的 `accentAtmoName_*`（如「京都和纸」「纯净默认 · 无插画」「橘猫伴读」等 v1.6.0 分主题插画流派名）切换为 16 语种已就绪的纸感画布词条 `accentAtmoPaper_*`（如「北欧青碧 · 清岚淡青和纸」「Linear 靛蓝 · 净白默认画布」），与 v1.8.1 统一伴读小猫插画及 `themeTokens.ts` 保持一致；同步补充 SSR 回归断言防止旧文案回流。
+
+- **[Gemini] 原生顶部菜单栏 `Anki Studio` 入口移除旧版 `🌟` 并升级为官方双面棱镜 SVG `QIcon`**（改 [`__init__.py`](__init__.py) 与 [`tests/test_bridge.py`](tests/test_bridge.py)）：
+  - **统一品牌视觉**：新增 `_NATIVE_MENUBAR_LOGO_SVG`（复用 [`AnkiStudioLogo.tsx`](frontend/src/components/common/AnkiStudioLogo.tsx) 经典蓝 `#A1C1E4` / `#3076C3` 双面棱镜几何，在 Windows/Linux 浅色与深色原生菜单栏下均具清晰对比度）与 `_build_menubar_logo_icon()`，将 `mw.form.menubar` 的一级 `QAction` 由 `🌟 Anki Studio` 改为 `QIcon` + 纯文字 `Anki Studio` 并显式启用 `setIconVisibleInMenu(True)`。
+  - **无 `QtSvg` 环境优雅降级**：优先通过 `QSvgRenderer` 以 2× HiDPI 光栅化生成 `QIcon`，缺失 `QtSvg` 绑定时自动回退至 `QPixmap.loadFromData(..., "SVG")`，若 SVG 插件亦不可用则静默退回纯文字 `Anki Studio` 不抛异常；同步补齐 `test_native_menubar_action_uses_prism_svg_qicon_with_qtsvg_fallback` 单测。
+
+- **[Antigravity] 匿名日活快照新增「主题配色、明暗模式、插画开关与控制栏布局」统计并升级看板展示**（改 [`bridge/analytics_service.py`](bridge/analytics_service.py)、[`tests/test_analytics_service.py`](tests/test_analytics_service.py)、[`scripts/analytics-worker/worker.js`](scripts/analytics-worker/worker.js) 与 [`tests/test_analytics_worker.mjs`](tests/test_analytics_worker.mjs)）：
+  - **无新增请求、零改表结构**：[`AnalyticsService.start`](bridge/analytics_service.py) 在每日 `daily_active` 事件的 `props` 中附带当前界面偏好快照（`accent_color`、`theme`、`show_illustrations`、`review_dock_position`，含 `oled → dark` 与白名单回退校验），完全复用现有 `props` 列且不含任何个人或卡片隐私。
+  - **看板新增偏好洞察**：[`worker.js`](scripts/analytics-worker/worker.js) 按所选时段内每台设备最新一条快照去重聚合，新增「主题配色排行（8 套带色块圆点与中文主题名）」与「插画开关 & 界面偏好」双卡区，同步区分全部设备插画关闭率与剔除无插画默认靛蓝后的 7 套插画主题真实关闭率，并展示明暗模式与复习控制栏位置分布。
+
 ## [v1.8.3] - 2026-11-28
 
 - **[Antigravity] 修复 `AnkiQt.onPrefs()` 崩溃、Compat Mode 无限拉高死循环、深层子牌组选中重置与复习队列误报完成（GitHub #9）**（改 [`__init__.py`](__init__.py)、[`bridge/deck_service.py`](bridge/deck_service.py)、[`bridge/review_service.py`](bridge/review_service.py)、[`frontend/src/bridge/pycmd.ts`](frontend/src/bridge/pycmd.ts)、[`frontend/src/App.tsx`](frontend/src/App.tsx)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/components/reviewer/SandboxCardFrame.tsx`](frontend/src/components/reviewer/SandboxCardFrame.tsx)、[`frontend/src/components/reviewer/ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`frontend/src/components/zen/ZenReviewView.tsx`](frontend/src/components/zen/ZenReviewView.tsx)、[`frontend/src/components/layout/Sidebar.tsx`](frontend/src/components/layout/Sidebar.tsx)、全量 16 语种词典、[`tests/frontend/specs/sandboxCardFrame.spec.ts`](tests/frontend/specs/sandboxCardFrame.spec.ts)；新增 [`tests/test_issue9_fixes.py`](tests/test_issue9_fixes.py)、[`tests/test_issue9_store.mjs`](tests/test_issue9_store.mjs) 与 [`tests/frontend/specs/issue9ReviewStates.spec.tsx`](tests/frontend/specs/issue9ReviewStates.spec.tsx)）：

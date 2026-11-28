@@ -448,3 +448,47 @@ export const ThanksHeartIllustration: React.FC<IllustrationProps> = ({
     </div>
   );
 };
+
+export type WhatsNewIllustrationVariant =
+  | 'countdown'
+  | 'custom_study'
+  | 'zen'
+  | 'study_flow';
+
+export interface WhatsNewSlideIllustrationProps extends IllustrationProps {
+  variant: WhatsNewIllustrationVariant;
+}
+
+/**
+ * 位点 D9 · 新版亮点（What's New）开屏引导主插画：统一伴读小猫单色 Alpha 蒙版。
+ * 作为功能导览弹窗的核心视觉区，默认始终展示（不受边角伴读装饰开关隐藏）。
+ */
+export const WhatsNewSlideIllustration: React.FC<WhatsNewSlideIllustrationProps> = ({
+  variant,
+  accentColor,
+  enabled = true,
+}) => {
+  if (!enabled) return null;
+
+  const glyphClass =
+    variant === 'countdown'
+      ? 'countdown-illustration-glyph'
+      : variant === 'custom_study'
+      ? 'whats-new-custom-study-glyph'
+      : variant === 'zen'
+      ? 'whats-new-zen-glyph'
+      : 'whats-new-study-flow-glyph';
+
+  return (
+    <div
+      className="whats-new-illustration-stage w-[236px] h-[148px] max-w-full mx-auto flex items-center justify-center"
+      aria-hidden="true"
+    >
+      <div
+        className={glyphClass}
+        data-accent={accentColor}
+        data-whats-new-variant={variant}
+      />
+    </div>
+  );
+};

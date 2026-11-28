@@ -107,7 +107,7 @@ test('ZenReviewView renders loading and error states instead of Zen completion c
   }
 });
 
-test('Sidebar caps indentation on 6-level deep sub-decks and highlights activeDeckId', () => {
+test('Sidebar caps indentation on 6-level deep sub-decks and only highlights deck when filtered in Library', () => {
   const prev = getAppState();
   try {
     const deepDecks = [
@@ -144,20 +144,38 @@ test('Sidebar caps indentation on 6-level deep sub-decks and highlights activeDe
     ];
     setAppState({
       resolvedLang: 'en',
+      activeTab: 'dashboard',
       decks: deepDecks,
       activeDeckId: '15',
+      filterDeckId: 'all',
       collapsedDeckIds: [],
       sidebarCollapsed: false,
     });
-    const html = renderToStaticMarkup(React.createElement(Sidebar));
+    const dashboardHtml = renderToStaticMarkup(React.createElement(Sidebar));
     // depth 5 => Math.min(5,4)*12 + 1*6 + 10 = 64px (instead of 5*14 = 70px without base padding)
-    assert.ok(html.includes('padding-inline-start:64px'), 'deep sub-deck indent should be softly capped');
-    assert.ok(html.includes('N4'), 'deep sub-deck name must render');
+    assert.ok(dashboardHtml.includes('padding-inline-start:64px'), 'deep sub-deck indent should be softly capped');
+    assert.ok(dashboardHtml.includes('N4'), 'deep sub-deck name must render');
+    assert.ok(
+      !dashboardHtml.includes('group/deck w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors bg-[var(--brand-soft)]'),
+      'deck row must not stay highlighted on Dashboard even when activeDeckId is set'
+    );
+
+    setAppState({
+      activeTab: 'library',
+      filterDeckId: '15',
+    });
+    const libraryHtml = renderToStaticMarkup(React.createElement(Sidebar));
+    assert.ok(
+      libraryHtml.includes('group/deck w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors bg-[var(--brand-soft)]'),
+      'filtered deck row should highlight when viewing that deck in Library'
+    );
   } finally {
     setAppState({
       resolvedLang: prev.resolvedLang,
+      activeTab: prev.activeTab,
       decks: prev.decks,
       activeDeckId: prev.activeDeckId,
+      filterDeckId: prev.filterDeckId,
       collapsedDeckIds: prev.collapsedDeckIds,
       sidebarCollapsed: prev.sidebarCollapsed,
     });

@@ -410,13 +410,32 @@ def check_review_card(col, service, cid: int, model_css: str, issues: Issues) ->
         return None
     label = f"card {cid}"
     front = item.get("frontHtml") or ""
+    front_answer = item.get("frontAnswerHtml") or ""
     back = item.get("backHtml") or ""
     if not front.strip():
         issues.fail("front:empty", f"{label} 的 frontHtml 为空")
-    if not back.strip():
+    if not back.strip() and "anki-io-wrap" not in front_answer:
         issues.fail("back:empty", f"{label} 的 backHtml 为空")
     check_html(issues, label, front, model_css, "front")
     check_html(issues, label, back, model_css, "back")
+    sb_front = item.get("sandboxFrontHtml") or ""
+    sb_back = item.get("sandboxBackHtml") or ""
+    for sb_name, sb_html in (("sandboxFront", sb_front), ("sandboxBack", sb_back)):
+        if not sb_html:
+            continue
+        sb_visible = _visible_html(sb_html)
+        if SOUND_TAG_RE.search(sb_visible):
+            issues.fail(f"{sb_name}:sound-tag", f"{label} 的 {sb_name} 仍残留 [sound:] 标记")
+        for tag in IMG_TAG_RE.findall(sb_visible):
+            src_match = IMG_SRC_RE.search(tag)
+            if not src_match:
+                continue
+            src = (src_match.group(1) or src_match.group(2) or src_match.group(3) or "").strip()
+            if src and not src.lower().startswith(("file://", "data:", "http://", "https://", "blob:", "/")):
+                issues.fail(
+                    f"{sb_name}:relative-img-src",
+                    f"{label} 的 {sb_name} 相对图片未重写：src={src[:80]}",
+                )
     if not isinstance(item.get("replaceFrontOnFlip"), bool):
         issues.fail("flip:flag", f"{label} 缺少 replaceFrontOnFlip 标识")
     return item
@@ -546,6 +565,8 @@ def test_deck(package_path: Path, args) -> dict:
                             "card": int(cid),
                             "frontHtml": item.get("frontHtml") or "",
                             "backHtml": item.get("backHtml") or "",
+                            "sandboxFrontHtml": item.get("sandboxFrontHtml") or "",
+                            "sandboxBackHtml": item.get("sandboxBackHtml") or "",
                         }
                     )
                 if not tested_library:
@@ -564,6 +585,29 @@ def test_deck(package_path: Path, args) -> dict:
                 issues.fail(issue.get("check", "frontend"), issue.get("detail", ""))
 
         known = load_known_issues()
+        try:
+            q_res = review.start_review_session(
+                {
+                    "limit": 100,
+                    "initialBatchSize": 8,
+                    "includePreviewWhenEmpty": True,
+                }
+            )
+            payload_bytes = len(json.dumps(q_res, ensure_ascii=False).encode("utf-8"))
+            cards_n = len(q_res.get("cards") or [])
+            if payload_bytes > 1_500_000:
+                issues.fail(
+                    "review:payload_budget",
+                    f"首屏复习队列载荷超限：{payload_bytes / 1024:.1f} KB (> 1500 KB, cards={cards_n})",
+                )
+            elif cards_n > 0 and (payload_bytes / cards_n) > 250_000:
+                issues.fail(
+                    "review:payload_budget",
+                    f"单卡平均载荷超限：{(payload_bytes / cards_n) / 1024:.1f} KB/card (> 250 KB/card, cards={cards_n})",
+                )
+        except Exception as exc:  # noqa: BLE001
+            issues.fail("review:payload_budget", f"首屏队列载荷门禁异常：{exc}")
+
         for issue in issues.items:
             if issue["severity"] != "fail":
                 continue

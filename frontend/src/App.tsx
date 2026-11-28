@@ -14,6 +14,7 @@ import { CustomStudyModal } from './components/study/CustomStudyModal';
 import { VacationModal } from './components/vacation/VacationModal';
 import { IcuRescueModal } from './components/vacation/IcuRescueModal';
 import { SupportPromptModal } from './components/common/SupportPromptModal';
+import { WhatsNewModal } from './components/common/WhatsNewModal';
 import { ZenHomeView } from './components/zen/ZenHomeView';
 import { ZenReviewView } from './components/zen/ZenReviewView';
 import { ZenThresholdOverlay } from './components/zen/ZenThresholdOverlay';
@@ -26,6 +27,11 @@ import {
   shouldTriggerWorkspaceSupportPrompt,
   SUPPORT_PROMPT_WORKSPACE_SETTLE_MS,
 } from './utils/supportPrompt';
+import {
+  CURRENT_WHATS_NEW_ID,
+  shouldAutoOpenWhatsNew,
+  WHATS_NEW_SETTLE_MS,
+} from './utils/whatsNew';
 import { isThemeViewTransitionActive } from './utils/viewTransition';
 import { isZenBlockedGlobalShortcut } from './utils/zenMode';
 
@@ -48,6 +54,10 @@ export const App: React.FC = () => {
     icuModalOpen,
     customStudyModalOpen,
     supportPromptModalOpen,
+    whatsNewModalOpen,
+    whatsNewHydrated,
+    whatsNewShownThisSession,
+    lastSeenWhatsNewId,
     studyGoalsModalOpen,
     inlineEditing,
     supportPrompt,
@@ -63,6 +73,7 @@ export const App: React.FC = () => {
   } = useAppStore();
 
   const workspacePromptTriggeredRef = useRef(false);
+  const whatsNewAutoTriggeredRef = useRef(false);
 
   const resolvedTheme = resolveThemeMode(theme, systemDark);
   const themeVars = useMemo(
@@ -287,10 +298,104 @@ export const App: React.FC = () => {
     };
   }, [dayBoundary?.available, dayBoundary?.dayCutoff, dayBoundary?.schedToday]);
 
+  // What's New feature showcase: waits until initial sync settles cleanly on Dashboard
+  // with no active dialogs/overlays or typing focus, then opens once per release highlight ID.
+  useEffect(() => {
+    if (whatsNewAutoTriggeredRef.current) return;
+    const isBusyOrOverlayOpen =
+      inlineEditing ||
+      cmdKOpen ||
+      quickAddOpen ||
+      Boolean(editingCardData) ||
+      settingsOpen ||
+      vacationModalOpen ||
+      icuModalOpen ||
+      customStudyModalOpen ||
+      supportPromptModalOpen ||
+      whatsNewModalOpen ||
+      studyGoalsModalOpen;
+    const eligible = shouldAutoOpenWhatsNew({
+      lastSeenId: lastSeenWhatsNewId,
+      currentId: CURRENT_WHATS_NEW_ID,
+      hydrated: whatsNewHydrated,
+      isInitialSyncing,
+      syncing,
+      activeTab,
+      inReviewMode,
+      zenMode,
+      isBusyOrOverlayOpen,
+      hasShownThisSession: whatsNewShownThisSession,
+    });
+    if (!eligible) return;
+
+    const timer = window.setTimeout(() => {
+      const live = getAppState();
+      const hasNativeDialogOpen =
+        typeof document !== 'undefined' && Boolean(document.querySelector('dialog[open]'));
+      const typingNow =
+        typeof document !== 'undefined' && isTypingTarget(document.activeElement);
+      const stillBusy =
+        live.inlineEditing ||
+        live.cmdKOpen ||
+        live.quickAddOpen ||
+        Boolean(live.editingCardData) ||
+        live.settingsOpen ||
+        live.vacationModalOpen ||
+        live.icuModalOpen ||
+        live.customStudyModalOpen ||
+        live.supportPromptModalOpen ||
+        live.whatsNewModalOpen ||
+        live.studyGoalsModalOpen ||
+        hasNativeDialogOpen ||
+        typingNow;
+      if (
+        !shouldAutoOpenWhatsNew({
+          lastSeenId: live.lastSeenWhatsNewId,
+          currentId: CURRENT_WHATS_NEW_ID,
+          hydrated: live.whatsNewHydrated,
+          isInitialSyncing: live.isInitialSyncing,
+          syncing: live.syncing,
+          activeTab: live.activeTab,
+          inReviewMode: live.inReviewMode,
+          zenMode: live.zenMode,
+          isBusyOrOverlayOpen: stillBusy,
+          hasShownThisSession: live.whatsNewShownThisSession,
+        })
+      ) {
+        return;
+      }
+      whatsNewAutoTriggeredRef.current = true;
+      appActions.openWhatsNewModal(false);
+    }, WHATS_NEW_SETTLE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    activeTab,
+    isInitialSyncing,
+    syncing,
+    inReviewMode,
+    zenMode,
+    inlineEditing,
+    cmdKOpen,
+    quickAddOpen,
+    editingCardData,
+    settingsOpen,
+    vacationModalOpen,
+    icuModalOpen,
+    customStudyModalOpen,
+    supportPromptModalOpen,
+    whatsNewModalOpen,
+    whatsNewHydrated,
+    whatsNewShownThisSession,
+    lastSeenWhatsNewId,
+    studyGoalsModalOpen,
+  ]);
+
   // Calm Dashboard support prompt trigger for search, creation, organization, and partial-review users:
   // waits until user settles back onto Dashboard with zero open dialogs/overlays/typing targets.
   useEffect(() => {
     if (workspacePromptTriggeredRef.current) return;
+    if (whatsNewModalOpen || whatsNewShownThisSession) return;
     if (activeTab !== 'dashboard' || inReviewMode || zenMode) return;
     const isBusyOrOverlayOpen =
       isInitialSyncing ||
@@ -304,6 +409,8 @@ export const App: React.FC = () => {
       icuModalOpen ||
       customStudyModalOpen ||
       supportPromptModalOpen ||
+      whatsNewModalOpen ||
+      whatsNewShownThisSession ||
       studyGoalsModalOpen;
     const eligible = shouldTriggerWorkspaceSupportPrompt({
       state: supportPrompt,
@@ -334,6 +441,8 @@ export const App: React.FC = () => {
         live.icuModalOpen ||
         live.customStudyModalOpen ||
         live.supportPromptModalOpen ||
+        live.whatsNewModalOpen ||
+        live.whatsNewShownThisSession ||
         live.studyGoalsModalOpen ||
         hasNativeDialogOpen ||
         typingNow;
@@ -361,6 +470,8 @@ export const App: React.FC = () => {
     icuModalOpen,
     customStudyModalOpen,
     supportPromptModalOpen,
+    whatsNewModalOpen,
+    whatsNewShownThisSession,
     studyGoalsModalOpen,
     supportPrompt,
     supportPromptTaskCompleted,
@@ -404,6 +515,7 @@ export const App: React.FC = () => {
           !icuModalOpen &&
           !customStudyModalOpen &&
           !supportPromptModalOpen &&
+          !whatsNewModalOpen &&
           !studyGoalsModalOpen
         ) {
           e.preventDefault();
@@ -437,6 +549,7 @@ export const App: React.FC = () => {
         icuModalOpen ||
         customStudyModalOpen ||
         supportPromptModalOpen ||
+        whatsNewModalOpen ||
         studyGoalsModalOpen;
 
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
@@ -543,6 +656,7 @@ export const App: React.FC = () => {
     icuModalOpen,
     customStudyModalOpen,
     supportPromptModalOpen,
+    whatsNewModalOpen,
     studyGoalsModalOpen,
   ]);
 
@@ -608,6 +722,9 @@ export const App: React.FC = () => {
 
           {/* Celebratory AnkiWeb Support & Feedback Modal */}
           <SupportPromptModal />
+
+          {/* What's New Feature Showcase Modal */}
+          <WhatsNewModal />
 
           {/* Study Countdowns & Exam Pacing Modal */}
           <StudyGoalsModal />

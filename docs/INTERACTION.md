@@ -73,7 +73,9 @@
 | **头像裁切**（`AvatarCropModal`） | 拖拽 / 滚轮 / `方向键`（`Shift` 微调 3px） | 平移与缩放（1×–3×） |
 | | `+` / `-`、`R` / `Shift+R`、`0`、`Esc` | 步进缩放 / 顺逆时针旋转 90° / 重置位置与角度 / 关闭 |
 | **命令面板**（`CommandPaletteModal`） | `ArrowUp` / `ArrowDown`、`Enter`、`Esc` | 上下选择命令、执行、关闭 |
+| **新版亮点引导**（`WhatsNewModal`） | `ArrowLeft` / `ArrowRight` | 前后翻页浏览新功能亮点（RTL 下左右方向自动反转）；屏蔽右上角关闭与 `Esc` 提前退出（`closedby="none"` + 拦截 `cancel`），唯一出口为第 4 页主按钮关闭并持久化全局 `last_seen_whats_new_id`；同会话内与 `SupportPromptModal` 严格互斥，避免连续弹窗打扰 |
 | **侧栏底栏 & 设置标签栏** | `ArrowLeft/Right` 或 `ArrowUp/Down`、`Home` / `End` | Roving tabindex 焦点移动（RTL 下左右方向自动反转） |
+| **卡片库多选模式**（`LibraryView`） | `Cmd/Ctrl+A`、`Esc` | 非输入态下全选当前页卡片（若已全选当前页且存在未加载分页，再按一次升级为全选全部筛选结果）；`Esc` 按「下拉菜单 → 批量子面板 → 清空已选 → 退出多选模式」分层退出 |
 | **极简禅模式**（`ZenThresholdOverlay` / `ZenHomeView` / `ZenReviewView`） | `Space` / `Enter`、`1`–`4`（`Alt` 临时四键）、`Tab`、`R`、`Backspace` / `Cmd+Z`、`Esc` | 仅保留极简两页复习闭环；焚香入静仪式每次从庭院进入时完整触发（未点香前按 `Esc` 直接退出，点香后二次点击/按空格可柔切快进，复习中途切入直达）；禅首页支持 `Space`/`Enter` 直接「开卷」与 `Esc` 退出；背诵页 `Esc` 逐层关闭（声景浮层 → 一炷香尽弹窗 → 灯箱 → 返回禅首页），屏蔽 `E` / `Cmd+I` / `Cmd+1~7` / `Cmd+K` / `Cmd+,` / `N`；从普通复习中途切入且未完赛时退出无缝落回当前卡片的普通复习页；进入背诵页前 3 秒默认展示顶栏引导按键（返回禅首页、撤销、声景、出定），随后柔和淡隐，悬停/键盘 `:focus-within`/展开声景浮层时随时唤出；纯键盘连续刷卡 2.5s 自动隐藏鼠标指针、移动即恢复 |
 
 ---
