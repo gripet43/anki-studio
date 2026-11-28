@@ -62,28 +62,36 @@ def set_cocoa_traffic_lights_hidden(win_id: int, hidden: bool) -> bool:
 
 
 _COCOA_HAPTIC_CACHE: Optional[Any] = None
+_COCOA_HAPTIC_GENERATION: int = 0
+
+# Pulse schedules: tuple of (NSHapticFeedbackPattern code, delay_ms).
+# AppKit NSHapticFeedbackPattern: 0 = Generic (heaviest), 1 = Alignment, 2 = LevelChange.
+# Delays >= 45ms stay outside macOS Taptic Engine's ~30ms damping/coalescing window so each
+# stroke lands crisply under two moving fingers instead of blurring into a single weak tap.
+_HAPTIC_PULSE_SCHEDULES: Dict[str, Tuple[Tuple[int, int], ...]] = {
+    "generic": ((0, 0),),
+    "alignment": ((1, 0),),
+    "level_change": ((2, 0),),
+    "firm": ((0, 0), (0, 48)),
+    "strong": ((0, 0), (0, 45), (0, 90)),
+}
 
 
 def trigger_cocoa_haptic_feedback(pattern: str = "alignment") -> bool:
-    """Triggers a macOS Taptic Engine haptic pulse via NSHapticFeedbackManager.
+    """Triggers macOS Taptic Engine haptic pulses via NSHapticFeedbackManager.
 
     Safe no-op on non-macOS platforms or machines without AppKit haptics.
     Uses explicit ARM64-safe `ctypes.CFUNCTYPE` signatures for `objc_msgSend`,
     firing immediately via `NSHapticFeedbackPerformanceTimeNow` (= 1).
-    `"strong"` adds a tight non-blocking 26ms generic follow-up pulse for firmer feedback.
+    `"firm"` fires a crisp 2-pulse cadence (0ms / 48ms) for pull-down flip;
+    `"strong"` fires a punchy 3-pulse cadence (0ms / 45ms / 90ms) for left/right rating.
     """
-    global _COCOA_HAPTIC_CACHE
+    global _COCOA_HAPTIC_CACHE, _COCOA_HAPTIC_GENERATION
     if not sys.platform.startswith("darwin"):
         return False
 
     raw = str(pattern or "alignment").strip().lower()
-    pattern_map = {
-        "generic": 0,
-        "alignment": 1,
-        "level_change": 2,
-        "strong": 0,
-    }
-    pattern_code = pattern_map.get(raw, 1)
+    schedule = _HAPTIC_PULSE_SCHEDULES.get(raw, _HAPTIC_PULSE_SCHEDULES["alignment"])
 
     try:
         import ctypes
@@ -132,6 +140,8 @@ def trigger_cocoa_haptic_feedback(pattern: str = "alignment") -> bool:
             }
 
         cache = _COCOA_HAPTIC_CACHE
+        _COCOA_HAPTIC_GENERATION += 1
+        gen = _COCOA_HAPTIC_GENERATION
 
         def _fire_once(code: int) -> bool:
             performer = cache["msg_id"](cache["mgr_cls"], cache["sel_default"])
@@ -141,20 +151,24 @@ def trigger_cocoa_haptic_feedback(pattern: str = "alignment") -> bool:
             cache["msg_perform"](performer, cache["sel_perform"], code, 1)
             return True
 
-        if not _fire_once(pattern_code):
+        first_code, _ = schedule[0]
+        if not _fire_once(first_code):
             return False
 
-        if raw == "strong":
+        if len(schedule) > 1:
             try:
                 from aqt.qt import QTimer
 
-                def _reinforce() -> None:
-                    try:
-                        _fire_once(0)
-                    except Exception:
-                        pass
+                for follow_code, delay_ms in schedule[1:]:
+                    def _reinforce(c: int = follow_code, expected_gen: int = gen) -> None:
+                        if _COCOA_HAPTIC_GENERATION != expected_gen:
+                            return
+                        try:
+                            _fire_once(c)
+                        except Exception:
+                            pass
 
-                QTimer.singleShot(26, _reinforce)
+                    QTimer.singleShot(int(delay_ms), _reinforce)
             except Exception:
                 pass
         return True
@@ -1331,7 +1345,7 @@ class BridgeRouter:
     def action_trigger_haptic(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Triggers a macOS Taptic Engine feedback pulse when supported."""
         raw_pattern = str(data.get("pattern", "alignment") or "alignment").strip().lower()
-        if raw_pattern not in {"alignment", "generic", "level_change", "strong"}:
+        if raw_pattern not in {"alignment", "generic", "level_change", "firm", "strong"}:
             raw_pattern = "alignment"
         applied = trigger_cocoa_haptic_feedback(raw_pattern)
         return {"pattern": raw_pattern, "applied": bool(applied)}

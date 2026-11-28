@@ -71,11 +71,11 @@ test('unflipped two-finger pull-down flips at threshold when at top of card', ()
     });
     assert.equal(res.handled, true);
     assert.equal(res.pose.axis, 'pull_flip');
-    if (res.hapticPattern === 'generic') hapticCount += 1;
+    if (res.hapticPattern === 'firm') hapticCount += 1;
   }
 
   assert.ok(state.rawY >= PULL_FLIP_THRESHOLD_PX);
-  assert.equal(hapticCount, 1, 'should fire firm generic haptic once at pull-flip threshold');
+  assert.equal(hapticCount, 1, 'should fire firm double-pulse haptic once at pull-flip threshold');
 
   const flipDecision = stepSwipeRelease(state, false, 2120, true);
   assert.equal(flipDecision.kind, 'flip');

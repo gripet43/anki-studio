@@ -119,7 +119,7 @@ export interface SwipeWheelStepInput {
   hasHorizontalScrollableAncestor?: boolean;
 }
 
-export type SwipeHapticPattern = 'generic' | 'strong' | 'alignment';
+export type SwipeHapticPattern = 'generic' | 'firm' | 'strong' | 'alignment';
 
 export interface SwipeWheelStepResult {
   handled: boolean;
@@ -431,7 +431,7 @@ export function stepSwipeWheel(
     if (state.rawY >= PULL_FLIP_THRESHOLD_PX) {
       if (state.hapticFiredForSide !== 'pull') {
         state.hapticFiredForSide = 'pull';
-        hapticPattern = 'generic';
+        hapticPattern = 'firm';
       }
     } else if (state.rawY < PULL_FLIP_THRESHOLD_PX * SWIPE_HAPTIC_HYSTERESIS_RATIO) {
       state.hapticFiredForSide = null;
@@ -505,7 +505,7 @@ export function stepSwipeRelease(
         state.cooldownUntilTs = timestampMs + 180;
       }
       state.commitGuardUntilTs = Math.max(state.commitGuardUntilTs, timestampMs + 140);
-      return { kind: 'flip', pose, hapticPattern: prevHapticSide === 'pull' ? null : 'generic' };
+      return { kind: 'flip', pose, hapticPattern: prevHapticSide === 'pull' ? null : 'firm' };
     }
     return { kind: 'spring', pose };
   }

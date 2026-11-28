@@ -981,7 +981,7 @@ export async function callAnki<T = any>(
   });
 }
 
-export type NativeHapticPattern = 'alignment' | 'generic' | 'level_change' | 'strong';
+export type NativeHapticPattern = 'alignment' | 'generic' | 'level_change' | 'firm' | 'strong';
 
 /**
  * Fires a subtle native macOS Taptic Engine pulse (no-op on Web / Linux / Windows).

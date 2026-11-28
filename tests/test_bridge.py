@@ -926,6 +926,11 @@ class BridgeRouterAuditTest(unittest.TestCase):
             self.assertTrue(res_hap["data"]["applied"])
             mocked_haptic.assert_called_once_with("alignment")
 
+            res_hap_firm = self._call("trigger_haptic", {"pattern": "firm"})
+            self.assertEqual(res_hap_firm["status"], "success")
+            self.assertEqual(res_hap_firm["data"]["pattern"], "firm")
+            self.assertTrue(res_hap_firm["data"]["applied"])
+
             res_hap_strong = self._call("trigger_haptic", {"pattern": "strong"})
             self.assertEqual(res_hap_strong["status"], "success")
             self.assertEqual(res_hap_strong["data"]["pattern"], "strong")
@@ -939,6 +944,52 @@ class BridgeRouterAuditTest(unittest.TestCase):
             res_hap_bad = self._call("trigger_haptic", {"pattern": "invalid_xyz"})
             self.assertEqual(res_hap_bad["status"], "success")
             self.assertEqual(res_hap_bad["data"]["pattern"], "alignment")
+
+        # Verify pulse schedule spacing (>=45ms to clear Taptic Engine ~30ms coalescing) & generation cancellation
+        import anki_modern_os.bridge.router as router_mod
+
+        fired_codes = []
+        scheduled_timers = []
+        fake_cache = {
+            "msg_id": lambda cls, sel: 1,
+            "msg_perform": lambda perf, sel, code, perf_time: fired_codes.append((code, perf_time)),
+            "mgr_cls": 1,
+            "sel_default": 1,
+            "sel_perform": 1,
+        }
+        fake_qt_timer = SimpleNamespace(
+            QTimer=SimpleNamespace(
+                singleShot=lambda delay, cb: scheduled_timers.append((delay, cb))
+            )
+        )
+        orig_cache = router_mod._COCOA_HAPTIC_CACHE
+        try:
+            router_mod._COCOA_HAPTIC_CACHE = fake_cache
+            with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(
+                sys.modules, {"aqt.qt": fake_qt_timer}
+            ):
+                # 1. strong -> immediate Generic(0) + 45ms + 90ms
+                self.assertTrue(router_mod.trigger_cocoa_haptic_feedback("strong"))
+                self.assertEqual(fired_codes, [(0, 1)])
+                self.assertEqual([d for d, _ in scheduled_timers], [45, 90])
+                for _, cb in scheduled_timers:
+                    cb()
+                self.assertEqual(fired_codes, [(0, 1), (0, 1), (0, 1)])
+
+                # 2. firm -> immediate Generic(0) + 48ms; newer gesture cancels stale timer
+                fired_codes.clear()
+                scheduled_timers.clear()
+                self.assertTrue(router_mod.trigger_cocoa_haptic_feedback("firm"))
+                self.assertEqual(fired_codes, [(0, 1)])
+                self.assertEqual([d for d, _ in scheduled_timers], [48])
+                stale_cb = scheduled_timers[0][1]
+                # Trigger newer haptic before stale timer fires
+                self.assertTrue(router_mod.trigger_cocoa_haptic_feedback("generic"))
+                self.assertEqual(len(fired_codes), 2)
+                stale_cb()
+                self.assertEqual(len(fired_codes), 2)
+        finally:
+            router_mod._COCOA_HAPTIC_CACHE = orig_cache
 
         from anki_modern_os import (
             _is_qt_discrete_mouse_wheel,
