@@ -132,6 +132,7 @@ class ReviewService:
         col = self.col
         if col is None:
             return {"cards": [], "totalDue": 0, "isPreviewOnly": False}
+        self._last_serialize_error = ""
         refresh_scheduler_if_needed(col)
 
         deck_id = data.get("deckId")
@@ -154,6 +155,7 @@ class ReviewService:
         lang = data.get("language") or self._get_lang()
         if col is None:
             return {"cards": [], "totalDue": 0, "isPreviewOnly": False}
+        self._last_serialize_error = ""
         refresh_scheduler_if_needed(col)
 
         deck_id = data.get("deckId")
@@ -206,12 +208,18 @@ class ReviewService:
                 )
                 if c is not None
             ]
-            return {
+            res_explicit: Dict[str, Any] = {
                 "deckId": str(deck_id) if deck_id else "all",
                 "totalDue": len(cards_out),
                 "isPreviewOnly": False,
                 "cards": cards_out,
             }
+            if selected_cids and not cards_out:
+                res_explicit["error"] = (
+                    getattr(self, "_last_serialize_error", "")
+                    or "Failed to serialize review cards"
+                )
+            return res_explicit
 
         # Anki 原生 v3 调度器才是「下一张卡是哪张」的唯一真实源：它决定 gather /
         # sort order、每日新卡与复习上限、相邻卡埋没与筛选牌组顺序。过去这里用
@@ -221,14 +229,25 @@ class ReviewService:
         native_cids = self._native_queued_cids(col, deck_id, limit)
         if native_cids is not None and (native_cids or not include_preview):
             native_cards = [
-                self._serialize_review_card(col, cid, lang, False) for cid in native_cids
+                c
+                for c in (
+                    self._serialize_review_card(col, cid, lang, False)
+                    for cid in native_cids
+                )
+                if c is not None
             ]
-            return {
+            res_native: Dict[str, Any] = {
                 "deckId": str(deck_id) if deck_id else "all",
                 "totalDue": len(native_cids),
                 "isPreviewOnly": False,
-                "cards": [c for c in native_cards if c is not None],
+                "cards": native_cards,
             }
+            if native_cids and not native_cards:
+                res_native["error"] = (
+                    getattr(self, "_last_serialize_error", "")
+                    or "Failed to serialize review cards"
+                )
+            return res_native
 
         deck_clause = ""
         if deck_id and str(deck_id).isdigit():
@@ -254,14 +273,27 @@ class ReviewService:
 
         total_in_session = len(combined_cids)
         selected_cids = combined_cids[:limit]
-        cards_out = [self._serialize_review_card(col, cid, lang, is_preview_only) for cid in selected_cids]
+        cards_out = [
+            c
+            for c in (
+                self._serialize_review_card(col, cid, lang, is_preview_only)
+                for cid in selected_cids
+            )
+            if c is not None
+        ]
 
-        return {
+        res_fallback: Dict[str, Any] = {
             "deckId": str(deck_id) if deck_id else "all",
             "totalDue": total_in_session,
             "isPreviewOnly": is_preview_only,
-            "cards": [c for c in cards_out if c is not None],
+            "cards": cards_out,
         }
+        if selected_cids and not cards_out:
+            res_fallback["error"] = (
+                getattr(self, "_last_serialize_error", "")
+                or "Failed to serialize review cards"
+            )
+        return res_fallback
 
     def _native_queued_cids_all_decks(self, col, limit: int) -> Optional[List[int]]:
         """跨顶层牌组合并 Anki 原生队列（首页「开始今日学习」使用）。
@@ -1667,10 +1699,22 @@ class ReviewService:
                 )
             )
 
+            script_renders_empty_front = bool(
+                "<script" in raw_q_text.lower()
+                and not plain_text_of(native.question)
+                and not re.search(
+                    r"<(?:img|svg|canvas|video|audio|iframe|object|math)\b",
+                    native.question or "",
+                    flags=re.I,
+                )
+                and any(plain_text_of(v) for v in fields_dict.values())
+            )
+
             needs_sandbox = bool(
                 (
                     self._template_needs_script_shim(model)
                     or self._question_hides_body_without_script(raw_q_text)
+                    or script_renders_empty_front
                     or bool(sandbox_render.head_html)
                     or has_opaque_ciphertext_field
                 )
@@ -1780,7 +1824,8 @@ class ReviewService:
                 "predictions": predictions,
                 "history": history,
             }
-        except Exception:
+        except Exception as exc:
+            self._last_serialize_error = f"{type(exc).__name__}: {exc}"
             return None
 
     def _extract_structured_fields(

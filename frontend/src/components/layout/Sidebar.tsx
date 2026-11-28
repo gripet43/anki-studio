@@ -12,6 +12,7 @@ export const Sidebar: React.FC = () => {
   const {
     activeTab,
     decks,
+    activeDeckId,
     collapsedDeckIds,
     sidebarCollapsed,
     dashboard,
@@ -663,12 +664,17 @@ export const Sidebar: React.FC = () => {
                 const hasChildren = decksWithChildren.has(deck.id);
                 const isCollapsed = collapsedDeckIds.includes(deck.id);
                 const dotColor = getDeckColorByHash(deck.id || deck.name);
+                const indentPx =
+                  Math.min(deck.depth, 4) * 12 + Math.max(0, deck.depth - 4) * 6;
+                const isActiveDeck = Boolean(activeDeckId && deck.id === activeDeckId);
 
                 return (
                   <div
                     key={deck.id}
-                    style={{ paddingInlineStart: `${deck.depth * 14}px` }}
-                    className={`group/deck w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${navHoverBg}`}
+                    style={deck.depth > 0 ? { paddingInlineStart: `${indentPx + 10}px` } : undefined}
+                    className={`group/deck w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${
+                      isActiveDeck ? navActiveBg : navHoverBg
+                    }`}
                   >
                     <div className="flex items-center gap-2 min-w-0 flex-1">
                       {hasChildren ? (
@@ -703,13 +709,20 @@ export const Sidebar: React.FC = () => {
                           />
                         </span>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => appActions.startReview(deck.id)}
-                        className="truncate text-start flex-1 min-w-0 cursor-pointer"
+                      <Tooltip
+                        variant="compact"
+                        content={deck.fullName}
+                        side="right"
+                        onlyWhenTruncated={!deck.isChild}
                       >
-                        {deck.name}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => appActions.startReview(deck.id)}
+                          className="truncate text-start flex-1 min-w-0 cursor-pointer"
+                        >
+                          {deck.name}
+                        </button>
+                      </Tooltip>
                     </div>
                     {(deck.dueReview + deck.dueNew) > 0 && (
                       <span

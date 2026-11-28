@@ -710,6 +710,14 @@ class DeckService:
             zen_sound_enabled, zen_sfx_volume, zen_ambience_volume, zen_ambience = (
                 self._normalize_zen_audio_prefs(cfg)
             )
+            current_deck_id: Optional[str] = None
+            try:
+                if hasattr(col, "decks") and hasattr(col.decks, "current"):
+                    curr_deck = col.decks.current()
+                    if isinstance(curr_deck, dict) and curr_deck.get("id") is not None:
+                        current_deck_id = str(curr_deck["id"])
+            except Exception:
+                current_deck_id = None
 
             return {
                 "userName": profile_name,
@@ -789,6 +797,7 @@ class DeckService:
                 },
                 "streak": heatmap_data["streak"],
                 "decks": decks_list,
+                "currentDeckId": current_deck_id,
                 "heatmap": heatmap_data["heatmap"],
                 "weeklyRhythm": weekly_rhythm,
                 "advancedStats": advanced_stats,
@@ -3110,6 +3119,7 @@ class DeckService:
                 "weekTotalDays": 7,
             },
             "decks": [],
+            "currentDeckId": None,
             "heatmap": {
                 "totalYearReviews": 0,
                 "weekTotalCards": 0,

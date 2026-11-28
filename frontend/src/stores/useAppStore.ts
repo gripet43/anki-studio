@@ -207,6 +207,8 @@ export interface AppState {
   activeTab: NavTab;
   inReviewMode: boolean;
   isSessionComplete: boolean;
+  reviewLoading: boolean;
+  reviewLoadError: string | null;
   isPreviewSession: boolean;
   /** 本次复习会话的范围：具体 deckId 或 'all'（首页「开始今日学习」）。 */
   reviewScopeDeckId: string;
@@ -400,6 +402,8 @@ const initialLang = detectBrowserLanguage();
 export const DEFAULT_LIBRARY_SORT: LibrarySortOption = 'newest';
 export const LIBRARY_VISIBLE_STEP = 24;
 export const LIBRARY_PAGE_SIZE = 48;
+/** Heavy custom-template decks can take >8s to serialize 100 cards synchronously on Windows. */
+export const REVIEW_QUEUE_TIMEOUT_MS = 30000;
 
 /** Build a fresh default Library state slice (used for initial load & profile switches). */
 export function createEmptyLibraryState() {
@@ -437,6 +441,8 @@ const initialState: AppState = {
   activeTab: 'dashboard',
   inReviewMode: false,
   isSessionComplete: false,
+  reviewLoading: false,
+  reviewLoadError: null,
   isPreviewSession: false,
   reviewScopeDeckId: '',
   activeDeckId: null,
@@ -1111,7 +1117,10 @@ function buildReviewUndoSnapshot(
 }
 
 export const appActions = {
-  async initFromAnki(silent = false, options?: { skipReviewQueueRefresh?: boolean }) {
+  async initFromAnki(
+    silent = false,
+    options?: { skipReviewQueueRefresh?: boolean; syncNativeActiveDeck?: boolean }
+  ) {
     if (!isAnkiNativeEnv()) {
       setAppState({ isLoading: false, isInitialSyncing: false });
       return;
@@ -1221,14 +1230,46 @@ export const appActions = {
           ? null
           : state.pendingDayRollover;
 
+      const nativeDeckId =
+        dash?.currentDeckId && orderedDecks.some((d) => d.id === String(dash.currentDeckId))
+          ? String(dash.currentDeckId)
+          : null;
+      const nextActiveDeckId =
+        (options?.syncNativeActiveDeck || !state.activeDeckId) && nativeDeckId
+          ? nativeDeckId
+          : orderedDecks.some((d) => d.id === state.activeDeckId)
+          ? state.activeDeckId
+          : nativeDeckId || orderedDecks[0]?.id || null;
+      const nativeDeckChangedInReview = Boolean(
+        options?.syncNativeActiveDeck &&
+          nativeDeckId &&
+          state.inReviewMode &&
+          !state.isPreviewSession &&
+          !state.scopedSessionCardIds &&
+          state.reviewScopeDeckId !== 'all' &&
+          state.reviewScopeDeckId !== nativeDeckId
+      );
+
       setAppState({
         isLoading: false,
         isInitialSyncing: false,
         syncJustFinished: silent ? state.syncJustFinished : false,
         decks: orderedDecks,
-        activeDeckId: orderedDecks.some((d) => d.id === state.activeDeckId)
-          ? state.activeDeckId
-          : orderedDecks[0]?.id || null,
+        activeDeckId: nextActiveDeckId,
+        ...(nativeDeckChangedInReview
+          ? {
+              reviewScopeDeckId: nativeDeckId!,
+              isSessionComplete: false,
+              reviewLoading: true,
+              reviewLoadError: null,
+              reviewQueue: [],
+              currentCardIndex: 0,
+              isCardFlipped: false,
+              inlineEditing: false,
+              editingField: null,
+              slashMenuOpen: false,
+            }
+          : {}),
         advancedStats: hasPopulatedStats
           ? incomingStats!
           : dashValid
@@ -1383,11 +1424,13 @@ export const appActions = {
         notifyDayRolloverOnce(nextBoundary.schedToday);
       }
 
-      const reviewScope = state.reviewScopeDeckId || state.activeDeckId || '';
+      const reviewScope = nativeDeckChangedInReview
+        ? nativeDeckId!
+        : state.reviewScopeDeckId || nextActiveDeckId || '';
       const shouldRefreshActiveQueue =
         !options?.skipReviewQueueRefresh &&
         state.inReviewMode &&
-        !state.isSessionComplete &&
+        (!state.isSessionComplete || nativeDeckChangedInReview) &&
         !state.isPreviewSession &&
         !state.scopedSessionCardIds &&
         !rolledOver &&
@@ -1396,10 +1439,18 @@ export const appActions = {
 
       if (shouldRefreshActiveQueue) {
         try {
-          const freshReviewRes = await callAnki<{ cards: ReviewCardItem[]; totalDue: number }>('start_review', {
-            deckId: reviewScope,
-            includePreviewWhenEmpty: false,
-          });
+          const freshReviewRes = await callAnki<{
+            cards: ReviewCardItem[];
+            totalDue: number;
+            error?: string;
+          }>(
+            'start_review',
+            {
+              deckId: reviewScope,
+              includePreviewWhenEmpty: false,
+            },
+            { timeoutMs: REVIEW_QUEUE_TIMEOUT_MS }
+          );
           if (reqGen !== state.profileGeneration) {
             return;
           }
@@ -1413,10 +1464,24 @@ export const appActions = {
             const filteredFreshCards = freshReviewRes.cards.filter(
               (c) => !isCardActivelySnoozed(c.id, getAppState().snoozedCards, nowMs)
             );
-            if (filteredFreshCards.length === 0) {
+            if (freshReviewRes.error && filteredFreshCards.length === 0) {
               setAppState({
                 reviewQueue: [],
                 currentCardIndex: 0,
+                reviewLoading: false,
+                reviewLoadError: freshReviewRes.error,
+                isSessionComplete: false,
+                isCardFlipped: false,
+                inlineEditing: false,
+                editingField: null,
+                slashMenuOpen: false,
+              });
+            } else if (filteredFreshCards.length === 0) {
+              setAppState({
+                reviewQueue: [],
+                currentCardIndex: 0,
+                reviewLoading: false,
+                reviewLoadError: null,
                 isSessionComplete: true,
                 isCardFlipped: false,
                 inlineEditing: false,
@@ -1435,6 +1500,8 @@ export const appActions = {
                 return {
                   reviewQueue: newQueue,
                   currentCardIndex: stayedOnSameCard ? matchedIdx : 0,
+                  reviewLoading: false,
+                  reviewLoadError: null,
                   isSessionComplete: false,
                   ...(stayedOnSameCard
                     ? {}
@@ -1449,7 +1516,17 @@ export const appActions = {
               });
             }
           }
-        } catch {}
+        } catch (err: any) {
+          if (reqGen === state.profileGeneration && nativeDeckChangedInReview && getAppState().inReviewMode) {
+            setAppState({
+              reviewQueue: [],
+              currentCardIndex: 0,
+              reviewLoading: false,
+              reviewLoadError: String(err?.message || tState('reviewLoadFailedTitle')),
+              isSessionComplete: false,
+            });
+          }
+        }
       }
 
       const safetyWarning = dash?.safetyWarning;
@@ -2806,6 +2883,8 @@ export const appActions = {
           snoozedCards: clearedSnoozed,
           inReviewMode: true,
           isSessionComplete: false,
+          reviewLoading: false,
+          reviewLoadError: null,
           isPreviewSession: Boolean(res.isPreviewOnly ?? isPreview),
           pendingDayRollover: null,
           reviewSessionDayKey: state.dayBoundary?.available ? state.dayBoundary.schedToday : null,
@@ -3584,14 +3663,15 @@ export const appActions = {
     if (!isAnkiNativeEnv()) return null;
     const targetDeckId = deckId || state.activeDeckId || state.decks[0]?.id || '';
     try {
-      const res = await callAnki<{ cards: ReviewCardItem[]; isPreviewOnly?: boolean }>(
+      const res = await callAnki<{ cards: ReviewCardItem[]; isPreviewOnly?: boolean; error?: string }>(
         'start_review',
         {
           deckId: targetDeckId,
           includePreviewWhenEmpty: includePreview,
-        }
+        },
+        { timeoutMs: REVIEW_QUEUE_TIMEOUT_MS }
       );
-      if (res && Array.isArray(res.cards)) {
+      if (res && !res.error && Array.isArray(res.cards)) {
         return { cards: res.cards, isPreviewOnly: res.isPreviewOnly };
       }
       return null;
@@ -3636,6 +3716,8 @@ export const appActions = {
         snoozedCards: prunedSnoozed,
         inReviewMode: true,
         isSessionComplete: cards.length === 0,
+        reviewLoading: false,
+        reviewLoadError: null,
         isPreviewSession: Boolean(options.preloadedIsPreview || includePreview),
         pendingDayRollover: null,
         reviewSessionDayKey: state.dayBoundary?.available ? state.dayBoundary.schedToday : null,
@@ -3659,12 +3741,16 @@ export const appActions = {
       return;
     }
 
+    const isNative = isAnkiNativeEnv();
     setAppState({
       activeDeckId: targetDeckId,
       reviewScopeDeckId: targetDeckId || 'all',
       scopedSessionCardIds: nextScopedIds,
       inReviewMode: true,
       isSessionComplete: false,
+      reviewLoading: isNative,
+      reviewLoadError: null,
+      ...(isNative ? { reviewQueue: [] } : {}),
       isPreviewSession: includePreview,
       pendingDayRollover: null,
       reviewSessionDayKey: state.dayBoundary?.available ? state.dayBoundary.schedToday : null,
@@ -3681,16 +3767,21 @@ export const appActions = {
       slashMenuOpen: false,
     });
 
-    if (isAnkiNativeEnv()) {
+    if (isNative) {
       try {
-        const res = await callAnki<{ cards: ReviewCardItem[]; isPreviewOnly?: boolean }>(
+        const res = await callAnki<{
+          cards: ReviewCardItem[];
+          isPreviewOnly?: boolean;
+          error?: string;
+        }>(
           'start_review',
           {
             deckId: targetDeckId,
             includePreviewWhenEmpty: includePreview,
             ...(options?.limit ? { limit: options.limit } : {}),
             ...(options?.cardIds ? { cardIds: options.cardIds } : {}),
-          }
+          },
+          { timeoutMs: REVIEW_QUEUE_TIMEOUT_MS }
         );
         if (epoch !== reviewTransitionEpoch || !state.inReviewMode) {
           return;
@@ -3700,6 +3791,17 @@ export const appActions = {
         const cards = rawCards.filter(
           (c) => !isCardActivelySnoozed(c.id, state.snoozedCards, nowMs)
         );
+        if (res?.error && cards.length === 0) {
+          setAppState({
+            reviewQueue: [],
+            currentCardIndex: 0,
+            reviewLoading: false,
+            reviewLoadError: res.error,
+            isPreviewSession: Boolean(res?.isPreviewOnly || includePreview),
+            isSessionComplete: false,
+          });
+          return;
+        }
         const returnedIds = new Set(cards.map((c) => c.id));
         const prunedSnoozed = removeCardsFromSnoozed(
           state.snoozedCards,
@@ -3709,6 +3811,8 @@ export const appActions = {
           reviewQueue: cards,
           snoozedCards: prunedSnoozed,
           currentCardIndex: 0,
+          reviewLoading: false,
+          reviewLoadError: null,
           isPreviewSession: Boolean(res?.isPreviewOnly || includePreview),
           isSessionComplete: cards.length === 0,
           cardShownAtMs: nowMs,
@@ -3718,14 +3822,16 @@ export const appActions = {
           autoPlayCardSide(cards[0], startOnAnswerSide ? 'back' : 'front');
         }
         return;
-      } catch {
+      } catch (err: any) {
         if (epoch !== reviewTransitionEpoch || !state.inReviewMode) {
           return;
         }
         setAppState({
           reviewQueue: [],
           currentCardIndex: 0,
-          isSessionComplete: true,
+          reviewLoading: false,
+          reviewLoadError: String(err?.message || tState('reviewLoadFailedTitle')),
+          isSessionComplete: false,
         });
         scheduleNextSnoozeWakeTimer();
         return;
@@ -3792,6 +3898,8 @@ export const appActions = {
     setAppState({
       reviewQueue: synthesizedQueue,
       currentCardIndex: 0,
+      reviewLoading: false,
+      reviewLoadError: null,
       isPreviewSession: includePreview,
       isSessionComplete: synthesizedQueue.length === 0,
       cardShownAtMs: Date.now(),
@@ -3894,6 +4002,8 @@ export const appActions = {
     setAppState({
       inReviewMode: false,
       isSessionComplete: false,
+      reviewLoading: false,
+      reviewLoadError: null,
       isPreviewSession: false,
       scopedSessionCardIds: null,
       zenEnteredFromReview: false,
@@ -4226,7 +4336,8 @@ export const appActions = {
           : {
               deckId: scope,
               includePreviewWhenEmpty: false,
-            }
+            },
+        { timeoutMs: REVIEW_QUEUE_TIMEOUT_MS }
       );
       const nowMs = Date.now();
       const snoozed = getAppState().snoozedCards;
@@ -4251,7 +4362,8 @@ export const appActions = {
           {
             deckId: scope,
             includePreviewWhenEmpty: false,
-          }
+          },
+          { timeoutMs: REVIEW_QUEUE_TIMEOUT_MS }
         );
         if (epoch !== reviewTransitionEpoch || !state.inReviewMode) return;
         const cards = res?.cards || [];
@@ -5930,6 +6042,8 @@ export const appActions = {
       activeTab: 'dashboard',
       inReviewMode: false,
       isSessionComplete: false,
+      reviewLoading: false,
+      reviewLoadError: null,
       isPreviewSession: false,
       reviewScopeDeckId: '',
       scopedSessionCardIds: null,

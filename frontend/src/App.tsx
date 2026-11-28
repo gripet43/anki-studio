@@ -152,7 +152,9 @@ export const App: React.FC = () => {
       // skip the paired duplicate `collection-updated` event emitted by `_on_sync_did_finish`.
       const detail = (e as CustomEvent)?.detail;
       if (detail?.source === 'sync') return;
-      appActions.initFromAnki(true);
+      appActions.initFromAnki(true, {
+        syncNativeActiveDeck: detail?.source === 'show_modern_ui',
+      });
     };
 
     const onAnkiToast = (e: Event) => {

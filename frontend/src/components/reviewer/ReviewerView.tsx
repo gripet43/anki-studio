@@ -229,6 +229,8 @@ export const ReviewerView: React.FC = () => {
     reviewQueue,
     currentCardIndex,
     isSessionComplete,
+    reviewLoading,
+    reviewLoadError,
     isPreviewSession,
     isCardFlipped,
     sessionTotalTimeMs,
@@ -1514,11 +1516,16 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
-      if (isSessionComplete || !currentCard) {
+      if (reviewLoading || reviewLoadError || isSessionComplete || !currentCard) {
         if (e.key === 'Escape') {
           e.preventDefault();
           appActions.exitReview();
-        } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        } else if (
+          !reviewLoading &&
+          !reviewLoadError &&
+          (e.metaKey || e.ctrlKey) &&
+          e.key.toLowerCase() === 'z'
+        ) {
           e.preventDefault();
           appActions.undoLastReview();
         }
@@ -1759,6 +1766,8 @@ export const ReviewerView: React.FC = () => {
     answerButtonMode,
     isCardFlipped,
     isSessionComplete,
+    reviewLoading,
+    reviewLoadError,
     currentCard,
     resolvedLang,
     lightboxTarget,
@@ -1914,6 +1923,153 @@ export const ReviewerView: React.FC = () => {
     }, 15000);
     return () => clearInterval(timer);
   }, [isSessionComplete, currentCard, activeSnoozedEntries.length]);
+
+  // ============== REVIEW QUEUE LOADING / ERROR STATES (Never fake Session Complete) ==============
+  if (reviewLoading) {
+    return (
+      <div className={`fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ${screenBg}`}>
+        <header
+          onMouseDown={startWindowDrag}
+          onDoubleClick={handleWindowDoubleClick}
+          className={`reviewer-header relative ${
+            isMac ? 'ps-[82px] pe-7' : 'px-7'
+          } flex items-center justify-between gap-4 border-b select-none cursor-default ${
+            isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
+          }`}
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => appActions.exitReview()}
+              aria-label={t('backBtn')}
+              className={`reviewer-toolbar-btn w-8 h-8 rounded-xl border flex items-center justify-center cursor-pointer ${headerBtnSurface}`}
+            >
+              <ChevronLeftIcon className="w-4 h-4 rtl:rotate-180" strokeWidth={2.1} />
+            </button>
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold truncate">
+                {effectiveTargetDeck?.name || t('navStudy')}
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+                {t('reviewLoadingCards')}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <main className="reviewer-complete-main">
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-col items-center gap-3.5 text-center px-6"
+          >
+            <div
+              aria-hidden="true"
+              className="w-8 h-8 rounded-full border-2 border-[var(--border-subtle)] border-t-[var(--brand)] motion-safe:animate-spin"
+            />
+            <p className="text-[13.5px] font-medium text-[var(--text-secondary)]">
+              {t('reviewLoadingCards')}
+            </p>
+          </div>
+        </main>
+        <div className="h-11 shrink-0" />
+      </div>
+    );
+  }
+
+  if (reviewLoadError) {
+    return (
+      <div className={`fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ${screenBg}`}>
+        <header
+          onMouseDown={startWindowDrag}
+          onDoubleClick={handleWindowDoubleClick}
+          className={`reviewer-header relative ${
+            isMac ? 'ps-[82px] pe-7' : 'px-7'
+          } flex items-center justify-between gap-4 border-b select-none cursor-default ${
+            isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
+          }`}
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => appActions.exitReview()}
+              aria-label={t('backBtn')}
+              className={`reviewer-toolbar-btn w-8 h-8 rounded-xl border flex items-center justify-center cursor-pointer ${headerBtnSurface}`}
+            >
+              <ChevronLeftIcon className="w-4 h-4 rtl:rotate-180" strokeWidth={2.1} />
+            </button>
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold truncate">
+                {effectiveTargetDeck?.name || t('navStudy')}
+              </div>
+              <div className="text-[11px] text-[var(--status-danger-text)] mt-0.5 truncate">
+                {t('reviewLoadFailedTitle')}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <main className="reviewer-complete-main">
+          <article
+            role="alert"
+            className={`reviewer-card-shell reviewer-complete-card ui-card-enter rounded-[24px] border ${cardContainerSurface}`}
+          >
+            <div
+              aria-hidden="true"
+              className="w-14 h-14 rounded-2xl bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[var(--status-danger-text)] flex items-center justify-center"
+            >
+              <svg
+                className="w-6 h-6"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            </div>
+            <header className="reviewer-complete-header">
+              <h2 className="reviewer-complete-title">{t('reviewLoadFailedTitle')}</h2>
+              <p className="reviewer-complete-sub selectable-text break-words">
+                {reviewLoadError}
+              </p>
+            </header>
+            <footer className="reviewer-complete-actions">
+              <button
+                type="button"
+                onClick={() =>
+                  appActions.startReview(
+                    reviewScopeDeckId || activeDeckId || undefined,
+                    false,
+                    isPreviewSession
+                  )
+                }
+                style={{ backgroundColor: brandHex }}
+                className="reviewer-complete-btn reviewer-complete-btn--primary"
+              >
+                {t('retryBtn')}
+              </button>
+              <button
+                type="button"
+                onClick={() => appActions.exitReview()}
+                className="reviewer-complete-btn reviewer-complete-btn--secondary"
+              >
+                {t('backToDashboard')}
+              </button>
+            </footer>
+          </article>
+        </main>
+        <div className="h-11 shrink-0" />
+      </div>
+    );
+  }
 
   // ============== SESSION COMPLETE CELEBRATION SCREEN (Light & Dark Adapted) ==============
   if (isSessionComplete || !currentCard) {

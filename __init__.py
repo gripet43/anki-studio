@@ -361,6 +361,38 @@ def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
         raise
 
 
+def _callable_accepts_positional_args(fn: Any) -> bool:
+    """Returns True if `fn` accepts at least one positional argument."""
+    try:
+        import inspect
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.VAR_POSITIONAL,
+        )
+        for p in sig.parameters.values()
+    )
+
+
+def _make_modern_on_prefs(orig_on_prefs: Any, host: Any):
+    """Wraps AnkiQt.onPrefs safely without forwarding Qt's QAction.triggered(bool) arg."""
+    orig_accepts_positional = _callable_accepts_positional_args(orig_on_prefs)
+
+    def modern_on_prefs(*args, **kwargs):
+        if host.is_modern_visible:
+            host._emit_js_event("anki:open-settings", {})
+            return None
+        if args and not kwargs and not orig_accepts_positional:
+            return orig_on_prefs()
+        return orig_on_prefs(*args, **kwargs)
+
+    return modern_on_prefs
+
+
 class AnkiModernHost:
     """Manages the full-screen modern Anki WebEngine overlay, preferences persistence, and 3-layer native switch."""
 
@@ -643,12 +675,7 @@ class AnkiModernHost:
                     pass
             if hasattr(mw, "onPrefs") and not getattr(mw, "_anki_modern_prefs_patched", False):
                 orig_on_prefs = mw.onPrefs
-
-                def modern_on_prefs(*args, **kwargs):
-                    if host.is_modern_visible:
-                        host._emit_js_event("anki:open-settings", {})
-                        return None
-                    return orig_on_prefs(*args, **kwargs)
+                modern_on_prefs = _make_modern_on_prefs(orig_on_prefs, host)
 
                 mw.onPrefs = modern_on_prefs
                 if pref_action is not None:
@@ -656,7 +683,7 @@ class AnkiModernHost:
                         pref_action.triggered.disconnect()
                     except Exception:
                         pass
-                    pref_action.triggered.connect(modern_on_prefs)
+                    pref_action.triggered.connect(lambda _checked=False: modern_on_prefs())
                 mw._anki_modern_prefs_patched = True
         except Exception:
             pass

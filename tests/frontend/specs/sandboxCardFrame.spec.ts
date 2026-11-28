@@ -3,8 +3,11 @@ import vm from 'node:vm';
 import { section, test } from '../harness';
 import {
   buildSandboxSrcDoc,
+  computeSandboxVhPx,
   normalizeSandboxHttpBaseUrl,
   sanitizeSandboxPreloadScripts,
+  stabilizeSandboxInlineStyles,
+  stabilizeSandboxViewportUnits,
 } from '../../../frontend/src/components/reviewer/SandboxCardFrame';
 
 section('SandboxCardFrame — relative script resolution & on-demand preload');
@@ -524,4 +527,221 @@ test('buildSandboxSrcDoc injects CSS-extracted headHtml in <head> before #qa bod
   vm.runInContext(headMatch[1], ctx);
   vm.runInContext(bodyMatch[1], ctx);
   assert.equal(qEl.textContent, 'decrypted question');
+});
+
+test('stabilizeSandboxViewportUnits and stabilizeSandboxInlineStyles decouple vh units safely (GitHub #9)', () => {
+  const rawCss = `
+    /* 100vh inside comment must remain untouched */
+    .card { min-height: 100vh; height: 100dvh; max-height: calc(100svh - 40px); padding-top: .5lvh; margin-top: -2.5vh; }
+    .h-100vh { --my-100vh: 10px; content: "100vh"; background: url(bg100vh.png); width: 80vw; }
+  `;
+  const outCss = stabilizeSandboxViewportUnits(rawCss);
+  assert.ok(outCss.includes('min-height: calc(100 * var(--anki-studio-vh, 5.4px))'));
+  assert.ok(outCss.includes('height: calc(100 * var(--anki-studio-vh, 5.4px))'));
+  assert.ok(outCss.includes('max-height: calc(calc(100 * var(--anki-studio-vh, 5.4px)) - 40px)'));
+  assert.ok(outCss.includes('padding-top: calc(.5 * var(--anki-studio-vh, 5.4px))'));
+  assert.ok(outCss.includes('margin-top: calc(-2.5 * var(--anki-studio-vh, 5.4px))'));
+  assert.ok(outCss.includes('/* 100vh inside comment must remain untouched */'));
+  assert.ok(outCss.includes('.h-100vh'));
+  assert.ok(outCss.includes('--my-100vh: 10px'));
+  assert.ok(outCss.includes('content: "100vh"'));
+  assert.ok(outCss.includes('url(bg100vh.png)'));
+  assert.ok(outCss.includes('width: 80vw'));
+
+  const rawHtml =
+    '<style>.wrap { min-height: 100vh; }</style>' +
+    '<div style="height: 95vh; display: flex">訓</div>' +
+    '<script>var x = "<div style=\\"height: 100vh\\"></div>";</script>';
+  const outHtml = stabilizeSandboxInlineStyles(rawHtml);
+  assert.ok(outHtml.includes('.wrap { min-height: calc(100 * var(--anki-studio-vh, 5.4px)); }'));
+  assert.ok(outHtml.includes('style="height: calc(95 * var(--anki-studio-vh, 5.4px)); display: flex"'));
+  assert.ok(
+    outHtml.includes('<script>var x = "<div style=\\"height: 100vh\\"></div>";</script>'),
+    'inline <script> strings must not be modified'
+  );
+
+  assert.equal(computeSandboxVhPx(1034), 7.6);
+  assert.equal(computeSandboxVhPx(780), 5.4);
+  assert.equal(computeSandboxVhPx(400), 3.6);
+});
+
+test('buildSandboxSrcDoc breaks ResizeObserver feedback loops and respects unflipped/handled 1-4 shortcuts (GitHub #9)', () => {
+  const docFront = buildSandboxSrcDoc({
+    cardId: 'gh9-front',
+    initialBody: '<div>訓</div>',
+    cssText: '.card { min-height: 100vh; }',
+    isDark: false,
+    initialZoom: 1,
+    initialIsFlipped: false,
+    initialVhPx: 6,
+  });
+  assert.ok(docFront.includes('--anki-studio-vh: 6px;'));
+  assert.ok(docFront.includes('height: auto !important;'));
+  assert.ok(docFront.includes('min-height: calc(100 * var(--anki-studio-vh, 5.4px));'));
+
+  const scripts = Array.from(docFront.matchAll(/<script>([\s\S]*?)<\/script>/g)).map((m) => m[1]);
+  const mainScript = scripts.find((s) => s.includes('function reportHeight('));
+  assert.ok(mainScript, 'must find main sandbox runtime script');
+
+  const posted: Array<Record<string, unknown>> = [];
+  const winListeners: Record<string, Array<(ev: any) => void>> = {};
+  const docListeners: Record<string, Array<(ev: any) => void>> = {};
+  let roCallback: (() => void) | null = null;
+  let simInnerHeight = 280;
+
+  const fakeWindow: Record<string, unknown> = {
+    get innerHeight() {
+      return simInnerHeight;
+    },
+    addEventListener: (ev: string, fn: (e: any) => void) => {
+      (winListeners[ev] ||= []).push(fn);
+    },
+    getComputedStyle: () => ({
+      marginTop: '0px',
+      marginBottom: '0px',
+      paddingTop: '0px',
+      paddingBottom: '0px',
+      borderTopWidth: '0px',
+      borderBottomWidth: '0px',
+    }),
+  };
+
+  // Simulate pathological JS-set min-height: 100vh + 40px extra padding so contentH = winH + 40 every tick
+  const fakeQa = {
+    style: {},
+    get scrollHeight() {
+      return simInnerHeight + 40;
+    },
+    get offsetHeight() {
+      return simInnerHeight + 40;
+    },
+    getBoundingClientRect: () => ({ height: simInnerHeight + 40 }),
+    querySelectorAll: () => [],
+  };
+  const fakeBody = {
+    get scrollHeight() {
+      return simInnerHeight + 40;
+    },
+    get offsetHeight() {
+      return simInnerHeight + 40;
+    },
+  };
+  const fakeDoc = {
+    body: fakeBody,
+    documentElement: {
+      style: { setProperty: () => {} },
+      get scrollHeight() {
+        return simInnerHeight + 40;
+      },
+    },
+    getElementById: (id: string) => (id === 'qa' ? fakeQa : null),
+    addEventListener: (ev: string, fn: (e: any) => void) => {
+      (docListeners[ev] ||= []).push(fn);
+    },
+  };
+
+  class FakeResizeObserver {
+    constructor(cb: () => void) {
+      roCallback = cb;
+    }
+    observe() {}
+  }
+
+  const ctx = vm.createContext({
+    window: fakeWindow,
+    document: fakeDoc,
+    ResizeObserver: FakeResizeObserver,
+    parent: {
+      postMessage: (msg: Record<string, unknown>) => {
+        posted.push(msg);
+        if (msg.type === 'anki-sandbox-height' && typeof msg.height === 'number') {
+          simInnerHeight = msg.height;
+        }
+      },
+    },
+    requestAnimationFrame: (fn: () => void) => fn(),
+    setTimeout: () => 0,
+    Array,
+    Object,
+    String,
+    Number,
+    Math,
+    Boolean,
+    Date,
+    RegExp,
+    parseFloat,
+    parseInt,
+    isNaN,
+    isFinite,
+  });
+
+  vm.runInContext(mainScript, ctx);
+  for (const fn of docListeners['DOMContentLoaded'] || []) fn({});
+  assert.ok(roCallback, 'ResizeObserver should be attached');
+
+  // Fire 12 ResizeObserver feedback ticks — circuit breaker must halt growth well before 4200px
+  for (let i = 0; i < 12; i += 1) {
+    roCallback!();
+  }
+  const heightPosts = posted.filter((m) => m.type === 'anki-sandbox-height');
+  assert.ok(heightPosts.length <= 4, `expected growth loop to stop quickly, got ${heightPosts.length} updates`);
+  assert.ok(simInnerHeight < 600, `expected bounded height < 600px, got ${simInnerHeight}px`);
+
+  // Verify unflipped front does NOT intercept or preventDefault keys '1'..'4'
+  const keyListeners = winListeners['keydown'] || [];
+  assert.equal(keyListeners.length, 1);
+  let prevented = false;
+  const frontDigitEv = {
+    key: '1',
+    code: 'Digit1',
+    defaultPrevented: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    target: { tagName: 'BODY' },
+    preventDefault: () => {
+      prevented = true;
+    },
+  };
+  keyListeners[0](frontDigitEv);
+  assert.equal(prevented, false, 'front side must not steal digit 1 from card template');
+  assert.equal(posted.filter((m) => m.type === 'anki-sandbox-key').length, 0);
+
+  // Flip via postMessage -> back side respects defaultPrevented, forwards unhandled '1'
+  for (const fn of winListeners['message'] || []) {
+    fn({ data: { type: 'anki-sandbox-flip', cardId: 'gh9-front', isFlipped: true, html: '<div>back</div>' } });
+  }
+  const alreadyHandledEv = {
+    key: '1',
+    code: 'Digit1',
+    defaultPrevented: true,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    target: { tagName: 'BODY' },
+    preventDefault: () => {
+      prevented = true;
+    },
+  };
+  keyListeners[0](alreadyHandledEv);
+  assert.equal(posted.filter((m) => m.type === 'anki-sandbox-key').length, 0, 'must not override defaultPrevented card shortcuts');
+
+  const unhandledBackDigitEv = {
+    key: '1',
+    code: 'Digit1',
+    defaultPrevented: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    target: { tagName: 'BODY' },
+    preventDefault: () => {
+      prevented = true;
+    },
+  };
+  keyListeners[0](unhandledBackDigitEv);
+  assert.equal(prevented, true);
+  assert.equal(posted.filter((m) => m.type === 'anki-sandbox-key').length, 1);
 });

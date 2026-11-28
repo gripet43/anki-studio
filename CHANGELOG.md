@@ -6,6 +6,16 @@
 
 ---
 
+## [v1.8.3] - 2026-11-28
+
+- **[Antigravity] 修复 `AnkiQt.onPrefs()` 崩溃、Compat Mode 无限拉高死循环、深层子牌组选中重置与复习队列误报完成（GitHub #9）**（改 [`__init__.py`](__init__.py)、[`bridge/deck_service.py`](bridge/deck_service.py)、[`bridge/review_service.py`](bridge/review_service.py)、[`frontend/src/bridge/pycmd.ts`](frontend/src/bridge/pycmd.ts)、[`frontend/src/App.tsx`](frontend/src/App.tsx)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/components/reviewer/SandboxCardFrame.tsx`](frontend/src/components/reviewer/SandboxCardFrame.tsx)、[`frontend/src/components/reviewer/ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`frontend/src/components/zen/ZenReviewView.tsx`](frontend/src/components/zen/ZenReviewView.tsx)、[`frontend/src/components/layout/Sidebar.tsx`](frontend/src/components/layout/Sidebar.tsx)、全量 16 语种词典、[`tests/frontend/specs/sandboxCardFrame.spec.ts`](tests/frontend/specs/sandboxCardFrame.spec.ts)；新增 [`tests/test_issue9_fixes.py`](tests/test_issue9_fixes.py)、[`tests/test_issue9_store.mjs`](tests/test_issue9_store.mjs) 与 [`tests/frontend/specs/issue9ReviewStates.spec.tsx`](tests/frontend/specs/issue9ReviewStates.spec.tsx)）：
+  - **修复切回原生界面 `Ctrl+P` / 偏好设置崩溃**：新增 `_make_modern_on_prefs` 签名探测并将 `actionPreferences.triggered` 包装为 `lambda _checked=False: modern_on_prefs()`，杜绝 PyQt6 将 `QAction.triggered(bool)` 布尔参数透传给 0 参数原生 `AnkiQt.onPrefs(self)` 引发 `TypeError`。
+  - **修复 Compat Mode 卡片高度无限拉升至 4200px 上限并优化沙盒快捷键**：新增 `stabilizeSandboxViewportUnits` / `stabilizeSandboxInlineStyles` 将模板 CSS 与内联样式中的 `vh`/`dvh`/`svh`/`lvh` 改写为外层窗口驱动的固定变量 `--anki-studio-vh`（窗口 resize 同步更新，永不随 iframe 自身高度联动），解除 `html { height: 100% }` 循环撑高；修正 `reportHeight()` 去除视口贴合态 `+8px` 棘轮递增并加入 `ResizeObserver` 连续自增熔断器，同时切卡自动复位 iframe 高度；沙盒 `keydown` 延后至 `DOMContentLoaded` 注册、尊重卡片已处理的 `e.defaultPrevented` 且未翻面不再拦截 `1–4` 数字键；`review_service.py` 新增 `script_renders_empty_front` 自动将脚本填充型空白正面模板路由至 Compat Mode。
+  - **修复原生 ↔ Studio 深层子牌组选中重置与反向覆盖**：`get_dashboard` 下发原生当前选中牌组 `currentDeckId`，切回 Studio 时主动同步原生选中的深层子牌组（如 6 层嵌套 `Language Learning::JLPT::N1::N2::N3::N4`）而不再用旧父牌组反写 `col.decks.select`；侧边栏新增激活牌组高亮、深层嵌套缩进柔和封顶与完整路径 `<Tooltip>`。
+  - **消除活跃牌组误跳「本轮复习已完成（0 张）」**：普通复习与禅模式新增独立加载态（`reviewLoading`）与错误重试态（`reviewLoadError`，覆盖 16 语种）；`start_review` IPC 超时放宽至 `30000ms` 并在后端全部单卡序列化失败时显式回报 `error`，不再将加载中、超时或异常静默误判为完成页。
+
+---
+
 ## [v1.8.2] - 2026-11-27
 
 - **[Antigravity] 修复多牌组共用预设时修改每日限额互相串台的 Bug，全面升级 Anki 原生单牌组独立限额与休假守护覆盖**（改 [`bridge/deck_service.py`](bridge/deck_service.py)、[`bridge/vacation_service.py`](bridge/vacation_service.py)、[`frontend/src/bridge/pycmd.ts`](frontend/src/bridge/pycmd.ts)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/components/decks/DecksView.tsx`](frontend/src/components/decks/DecksView.tsx)、[`frontend/src/components/dashboard/StudyGoalsModal.tsx`](frontend/src/components/dashboard/StudyGoalsModal.tsx)、全量 16 语种词典、[`tests/test_audit_fixes.py`](tests/test_audit_fixes.py) 与 [`tests/frontend/specs/studyGoals.spec.ts`](tests/frontend/specs/studyGoals.spec.ts)）：

@@ -613,6 +613,8 @@ export interface DashboardData {
     weekTotalDays: number;
   };
   decks: DeckItem[];
+  /** 原生 Anki 当前选中的牌组 ID（`col.decks.current()["id"]`），用于在切回 Studio 时保持同步。 */
+  currentDeckId?: string | null;
   heatmap: {
     totalYearReviews: number;
     weekTotalCards: number;

@@ -44,6 +44,8 @@ export const ZenReviewView: React.FC = () => {
     currentCardIndex,
     isCardFlipped,
     isSessionComplete,
+    reviewLoading,
+    reviewLoadError,
     isPreviewSession,
     sessionStudiedCount,
     reviewScopeDeckId,
@@ -355,6 +357,8 @@ export const ZenReviewView: React.FC = () => {
         return;
       }
 
+      if (reviewLoading || reviewLoadError) return;
+
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         appActions.undoLastReview();
@@ -460,6 +464,8 @@ export const ZenReviewView: React.FC = () => {
     };
   }, [
     isSessionComplete,
+    reviewLoading,
+    reviewLoadError,
     currentCard,
     cardInstanceKey,
     isCardFlipped,
@@ -490,6 +496,96 @@ export const ZenReviewView: React.FC = () => {
   const isNewDayReady = sessionCrossedDay && newDayPendingCount > 0;
   const hasOtherPendingToday =
     (dashboard?.todayStats?.totalPending ?? 0) > 0 && reviewScopeDeckId !== 'all';
+
+  // ============== ZEN LOADING / ERROR STATES ==============
+  if (reviewLoading || reviewLoadError) {
+    return (
+      <div
+        data-zen-view={reviewLoading ? 'loading' : 'error'}
+        data-zen-period={timePeriod}
+        className="zen-sanctuary-bg zen-review-shell fixed inset-0 z-30 flex flex-col select-none overflow-hidden"
+      >
+        <nav
+          aria-label={t('zenHoverBarAria')}
+          onMouseDown={startWindowDrag}
+          onDoubleClick={handleWindowDoubleClick}
+          className="zen-review-hoverbar relative z-20 shrink-0 h-14 px-7 flex items-center justify-between gap-4"
+        >
+          <button
+            type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={() => appActions.exitReview()}
+            className="zen-edge-btn"
+          >
+            <svg
+              className="w-3.5 h-3.5 shrink-0 rtl:rotate-180"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+            <span>{t('zenReturnHomeBtn')}</span>
+          </button>
+        </nav>
+
+        <main className="relative z-10 flex-1 min-h-0 overflow-y-auto px-6 pb-16 flex flex-col items-center">
+          <div
+            role={reviewLoading ? 'status' : 'alert'}
+            aria-live="polite"
+            className="zen-complete-stage ui-view-enter my-auto w-full max-w-[420px] flex flex-col items-center text-center"
+          >
+            {reviewLoading ? (
+              <>
+                <div
+                  aria-hidden="true"
+                  className="w-8 h-8 rounded-full border-2 border-[var(--border-subtle)] border-t-[var(--brand)] motion-safe:animate-spin mb-5"
+                />
+                <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                  {t('reviewLoadingCards')}
+                </p>
+              </>
+            ) : (
+              <>
+                <h1 className="zen-home-title zen-serif settings-heading">
+                  {t('reviewLoadFailedTitle')}
+                </h1>
+                <p className="mt-3.5 text-[13px] leading-relaxed text-[var(--text-secondary)] selectable-text break-words max-w-[340px]">
+                  {reviewLoadError}
+                </p>
+                <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      appActions.startReview(
+                        reviewScopeDeckId || activeDeckId || 'all',
+                        false,
+                        isPreviewSession
+                      )
+                    }
+                    className="zen-start-btn zen-ink-btn"
+                  >
+                    {t('retryBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => appActions.exitReview()}
+                    className="zen-secondary-btn zen-ink-ghost-btn"
+                  >
+                    {t('zenReturnHomeBtn')}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   // ============== ZEN CLOSURE CEREMONY (Ensō Sealed + Carved Vermilion Stamp) ==============
   if (isSessionComplete || !currentCard) {

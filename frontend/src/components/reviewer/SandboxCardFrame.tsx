@@ -76,6 +76,59 @@ function escapeHtmlAttr(val: string): string {
     .replace(/>/g, '&gt;');
 }
 
+const CSS_TOKEN_OR_VH_RE =
+  /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|url\(\s*(?:[^)"']|\\[\s\S])*\s*\)|(?<![a-zA-Z0-9_-])(-?(?:\d+(?:\.\d+)?|\.\d+))(?:d|s|l)?vh(?![a-zA-Z0-9_-])/gi;
+
+/**
+ * Rewrites CSS viewport-height units (`vh`/`dvh`/`svh`/`lvh`) into a fixed parent-derived
+ * CSS variable (`--anki-studio-vh`) so templates with `min-height: 100vh` cannot create an
+ * auto-resize feedback loop inside the height-synced sandbox iframe.
+ */
+export function stabilizeSandboxViewportUnits(cssText: string): string {
+  if (!cssText || !/vh/i.test(cssText)) return cssText || '';
+  return cssText.replace(CSS_TOKEN_OR_VH_RE, (match, num?: string) => {
+    if (num === undefined) return match;
+    return `calc(${num} * var(--anki-studio-vh, 5.4px))`;
+  });
+}
+
+/**
+ * Applies `stabilizeSandboxViewportUnits` to `<style>` blocks and inline `style="..."`
+ * attributes inside card HTML while leaving `<script>` code untouched.
+ */
+export function stabilizeSandboxInlineStyles(html: string): string {
+  if (!html || !/vh/i.test(html)) return html || '';
+  const parts = html.split(/(<script\b[^>]*>[\s\S]*?<\/script>)/gi);
+  for (let i = 0; i < parts.length; i += 2) {
+    let chunk = parts[i];
+    if (!chunk || !/vh/i.test(chunk)) continue;
+    chunk = chunk.replace(
+      /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
+      (_m, open: string, body: string, close: string) =>
+        `${open}${stabilizeSandboxViewportUnits(body)}${close}`
+    );
+    chunk = chunk.replace(
+      /(<[a-zA-Z][^>]*?\bstyle\s*=\s*)(["'])([\s\S]*?)\2/gi,
+      (_m, prefix: string, quote: string, val: string) =>
+        `${prefix}${quote}${stabilizeSandboxViewportUnits(val)}${quote}`
+    );
+    parts[i] = chunk;
+  }
+  return parts.join('');
+}
+
+/** Derives 1vh (in px) from the outer Anki window height rather than the iframe's own height. */
+export function computeSandboxVhPx(viewportHeight?: number): number {
+  const vh =
+    typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0
+      ? viewportHeight
+      : typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0
+      ? window.innerHeight
+      : 780;
+  const stageH = Math.max(360, Math.min(760, vh - 240));
+  return Math.round((stageH / 100) * 100) / 100;
+}
+
 export interface BuildSandboxSrcDocParams {
   cardId: string;
   cardOrd?: number;
@@ -85,6 +138,7 @@ export interface BuildSandboxSrcDocParams {
   isDark: boolean;
   initialZoom: number;
   initialIsFlipped?: boolean;
+  initialVhPx?: number;
   mediaHttpBaseUrl?: string;
   preloadScripts?: string[];
   katexFontCss?: string;
@@ -99,6 +153,7 @@ export function buildSandboxSrcDoc({
   isDark,
   initialZoom,
   initialIsFlipped = false,
+  initialVhPx,
   mediaHttpBaseUrl,
   preloadScripts,
   katexFontCss,
@@ -107,11 +162,20 @@ export function buildSandboxSrcDoc({
     typeof cardOrd === 'number' && Number.isFinite(cardOrd) && cardOrd >= 1
       ? Math.floor(cardOrd)
       : 1;
+  const safeVhPx =
+    typeof initialVhPx === 'number' && Number.isFinite(initialVhPx) && initialVhPx > 0
+      ? Math.round(initialVhPx * 100) / 100
+      : 5.4;
   const themeClass = isDark ? 'nightMode night_mode' : '';
   const bodyClass = [`card`, `card${safeCardOrd}`, themeClass].filter(Boolean).join(' ');
   const textColor = isDark ? '#EFEFF5' : '#1D1D1F';
   const normalizedBase = normalizeSandboxHttpBaseUrl(mediaHttpBaseUrl);
   const safePreloadScripts = sanitizeSandboxPreloadScripts(preloadScripts);
+  const stabilizedCssText = stabilizeSandboxViewportUnits(cssText || '');
+  const stabilizedHeadHtml = stabilizeSandboxInlineStyles(headHtml || '');
+  const stabilizedInitialBody = stabilizeSandboxInlineStyles(
+    renderLatexInSandboxHtml(initialBody)
+  );
   const strippedCss = (cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
   const templateDefinesClozeStyle = /(?:^|[^a-zA-Z0-9_-])\.cloze(?![a-zA-Z0-9_-])/.test(strippedCss);
   const needsDarkClozeRescue =
@@ -310,9 +374,14 @@ export function buildSandboxSrcDoc({
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
+  :root {
+    --anki-studio-vh: ${safeVhPx}px;
+  }
   html {
     margin: 0;
     padding: 0;
+    height: auto !important;
+    min-height: 0 !important;
     background: transparent;
     overflow-x: hidden;
     overflow-y: hidden;
@@ -413,7 +482,7 @@ export function buildSandboxSrcDoc({
 <style id="anki-katex-fonts">${katexFontCss || ''}</style>
 <style id="anki-katex-layout">${KATEX_SANDBOX_LAYOUT_CSS}</style>
 <style id="anki-model-css">
-${cssText || ''}
+${stabilizedCssText}
 </style>
 ${storageShimTag}
 ${relativeScriptResolverTag}
@@ -817,35 +886,77 @@ ${preloadScriptTags}
   }
 
   var lastReportedHeight = 0;
-  function reportHeight() {
+  var lastReportTs = 0;
+  var roGrowthStreak = 0;
+  var roGrowthLocked = false;
+  function reportHeight(source) {
+    var src = typeof source === 'string' ? source : 'other';
     var qa = document.getElementById('qa');
     var body = document.body;
     var docEl = document.documentElement;
     if (!body || !docEl) return;
+    if (src !== 'resize-observer') {
+      roGrowthStreak = 0;
+      roGrowthLocked = false;
+    }
     var bodyMarginY = 0;
+    var bodyPadBorderY = 0;
     try {
       var bodyCs = window.getComputedStyle(body);
       bodyMarginY =
         Math.max(0, parseFloat(bodyCs.marginTop) || 0) +
         Math.max(0, parseFloat(bodyCs.marginBottom) || 0);
+      bodyPadBorderY =
+        Math.max(0, parseFloat(bodyCs.paddingTop) || 0) +
+        Math.max(0, parseFloat(bodyCs.paddingBottom) || 0) +
+        Math.max(0, parseFloat(bodyCs.borderTopWidth) || 0) +
+        Math.max(0, parseFloat(bodyCs.borderBottomWidth) || 0);
     } catch (e) {}
-    var rawH = Math.max(
-      qa ? qa.scrollHeight + bodyMarginY : 0,
-      qa ? qa.offsetHeight + bodyMarginY : 0,
-      body.scrollHeight + bodyMarginY,
-      body.offsetHeight + bodyMarginY
-    );
-    var currentZoom = parseFloat((qa && qa.style && qa.style.zoom) || '${initialZoom}') || 1;
-    var h = rawH * (currentZoom > 1 ? 1 : 1);
+    var qaH = 0;
     if (qa) {
-      var rect = qa.getBoundingClientRect();
-      if (rect && rect.height) {
-        h = Math.max(h, rect.height + bodyMarginY);
+      var rect = qa.getBoundingClientRect ? qa.getBoundingClientRect() : null;
+      qaH = Math.max(
+        qa.scrollHeight || 0,
+        qa.offsetHeight || 0,
+        rect && rect.height ? rect.height : 0
+      );
+    }
+    var contentH = qa
+      ? Math.max(qaH + bodyMarginY + bodyPadBorderY, (body.scrollHeight || 0) + bodyMarginY)
+      : Math.max((body.scrollHeight || 0) + bodyMarginY, (body.offsetHeight || 0) + bodyMarginY);
+    var winH = (typeof window !== 'undefined' && Number(window.innerHeight)) || 0;
+    var fitsViewportCleanly =
+      winH > 0 &&
+      Math.abs(contentH - winH) <= 2 &&
+      (docEl.scrollHeight || 0) <= winH + 1;
+    var targetH = fitsViewportCleanly ? winH : Math.ceil(contentH + 4);
+    var clamped = Math.max(120, Math.min(4200, targetH));
+
+    if (src === 'resize-observer') {
+      if (roGrowthLocked && clamped > lastReportedHeight) {
+        return;
+      }
+      var nowTs = Date.now();
+      if (
+        lastReportedHeight > 0 &&
+        clamped > lastReportedHeight + 1 &&
+        winH > 0 &&
+        Math.abs(winH - lastReportedHeight) <= 12 &&
+        nowTs - lastReportTs < 500
+      ) {
+        roGrowthStreak += 1;
+        if (roGrowthStreak >= 3) {
+          roGrowthLocked = true;
+          return;
+        }
+      } else if (clamped <= lastReportedHeight) {
+        roGrowthStreak = 0;
       }
     }
-    var clamped = Math.max(120, Math.min(4200, Math.ceil(h + 8)));
+
     if (Math.abs(clamped - lastReportedHeight) >= 2) {
       lastReportedHeight = clamped;
+      lastReportTs = Date.now();
       parent.postMessage({
         type: 'anki-sandbox-height',
         cardId: ${JSON.stringify(cardId)},
@@ -858,8 +969,8 @@ ${preloadScriptTags}
     if (!root) return;
     Array.prototype.slice.call(root.querySelectorAll('img')).forEach(function(img) {
       if (!img.complete) {
-        img.addEventListener('load', reportHeight, { once: true });
-        img.addEventListener('error', reportHeight, { once: true });
+        img.addEventListener('load', function() { reportHeight('media'); }, { once: true });
+        img.addEventListener('error', function() { reportHeight('media'); }, { once: true });
       }
     });
   }
@@ -869,17 +980,25 @@ ${preloadScriptTags}
   window.addEventListener('message', function(ev) {
     var data = ev.data;
     if (!data || data.cardId !== ${JSON.stringify(cardId)}) return;
+    if (data.type === 'anki-sandbox-vh') {
+      var vhNum = Number(data.vhPx);
+      if (vhNum > 0 && isFinite(vhNum) && document.documentElement && document.documentElement.style) {
+        document.documentElement.style.setProperty('--anki-studio-vh', vhNum + 'px');
+        requestAnimationFrame(function() { reportHeight('vh'); });
+      }
+      return;
+    }
     if (data.type === 'anki-sandbox-katex-fonts') {
       var fontsEl = document.getElementById('anki-katex-fonts');
       if (fontsEl && typeof data.css === 'string' && fontsEl.textContent !== data.css) {
         fontsEl.textContent = data.css;
         if (document.fonts && document.fonts.ready) {
           document.fonts.ready.then(function() {
-            reportHeight();
-            setTimeout(reportHeight, 40);
+            reportHeight('fonts');
+            setTimeout(function() { reportHeight('fonts'); }, 40);
           }).catch(function() {});
         } else {
-          requestAnimationFrame(reportHeight);
+          requestAnimationFrame(function() { reportHeight('fonts'); });
         }
       }
       return;
@@ -889,8 +1008,8 @@ ${preloadScriptTags}
       if (qaEl) {
         qaEl.style.zoom = String(data.scale || 1);
         requestAnimationFrame(function() {
-          reportHeight();
-          setTimeout(reportHeight, 60);
+          reportHeight('scale');
+          setTimeout(function() { reportHeight('scale'); }, 60);
         });
       }
       return;
@@ -903,8 +1022,8 @@ ${preloadScriptTags}
     runScriptsIn(qa);
     bindMediaLoadEvents(qa);
     requestAnimationFrame(function() {
-      reportHeight();
-      setTimeout(reportHeight, 60);
+      reportHeight('flip');
+      setTimeout(function() { reportHeight('flip'); }, 60);
     });
   });
 
@@ -995,22 +1114,27 @@ ${preloadScriptTags}
     }, '*');
   }, { passive: false });
 
-  window.addEventListener('keydown', function(e) {
+  function handleSandboxKeydown(e) {
+    if (e.defaultPrevented) {
+      return;
+    }
     var t = e.target;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) {
       return;
     }
     var k = e.key;
     var c = e.code || '';
+    var isRatingDigit =
+      sandboxIsFlipped &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      (k === '1' || k === '2' || k === '3' || k === '4');
     if (
       k === ' ' ||
       k === 'Enter' ||
       k === 'Escape' ||
       k === 'Tab' ||
-      k === '1' ||
-      k === '2' ||
-      k === '3' ||
-      k === '4' ||
+      isRatingDigit ||
       k.toLowerCase() === 'r' ||
       k.toLowerCase() === 'e' ||
       (!e.metaKey && !e.ctrlKey && !e.altKey && k.toLowerCase() === 's') ||
@@ -1038,21 +1162,22 @@ ${preloadScriptTags}
         shiftKey: Boolean(e.shiftKey)
       }, '*');
     }
-  });
+  }
 
   document.addEventListener('DOMContentLoaded', function() {
+    window.addEventListener('keydown', handleSandboxKeydown);
     var qa = document.getElementById('qa');
     bindMediaLoadEvents(qa);
     if (typeof ResizeObserver !== 'undefined' && qa) {
       var ro = new ResizeObserver(function() {
-        reportHeight();
+        reportHeight('resize-observer');
       });
       ro.observe(qa);
       ro.observe(document.body);
     }
     if (typeof MutationObserver !== 'undefined' && qa) {
       var mo = new MutationObserver(function() {
-        reportHeight();
+        reportHeight('mutation');
       });
       mo.observe(qa, { childList: true, subtree: true, attributes: true });
     }
@@ -1085,21 +1210,21 @@ ${preloadScriptTags}
           return;
         }
       }
-      setTimeout(reportHeight, 30);
-      setTimeout(reportHeight, 150);
+      setTimeout(function() { reportHeight('click'); }, 30);
+      setTimeout(function() { reportHeight('click'); }, 150);
     });
     if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(reportHeight).catch(function() {});
+      document.fonts.ready.then(function() { reportHeight('fonts'); }).catch(function() {});
     }
-    reportHeight();
-    setTimeout(reportHeight, 80);
-    setTimeout(reportHeight, 250);
+    reportHeight('init');
+    setTimeout(function() { reportHeight('init'); }, 80);
+    setTimeout(function() { reportHeight('init'); }, 250);
   });
 })();
 </script>
-${headHtml ? `${headHtml}\n` : ''}</head>
+${stabilizedHeadHtml ? `${stabilizedHeadHtml}\n` : ''}</head>
 <body class="${bodyClass}">
-  <div id="qa">${renderLatexInSandboxHtml(initialBody)}</div>
+  <div id="qa">${stabilizedInitialBody}</div>
 </body>
 </html>`;
 }
@@ -1164,12 +1289,30 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
       isDark,
       initialZoom: latestScaleRef.current || 1,
       initialIsFlipped: latestFlippedRef.current,
+      initialVhPx: computeSandboxVhPx(),
       mediaHttpBaseUrl,
       preloadScripts,
       katexFontCss: bakedKatexFontsRef.current,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cardId, cardOrd, cssText, headHtml, isDark, mediaHttpBaseUrl, preloadKey]);
+
+  // Reset iframe height cleanly when advancing to a different card so a tall card never stretches the next one
+  useEffect(() => {
+    setFrameHeight(280);
+  }, [cardId]);
+
+  // Keep --anki-studio-vh synchronized with the outer Anki window height (never the iframe's own height)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncVh = () => {
+      const win = iframeRef.current?.contentWindow;
+      if (!win) return;
+      win.postMessage({ type: 'anki-sandbox-vh', cardId, vhPx: computeSandboxVhPx() }, '*');
+    };
+    window.addEventListener('resize', syncVh);
+    return () => window.removeEventListener('resize', syncVh);
+  }, [cardId]);
 
   const handleIframeLoad = () => {
     const win = iframeRef.current?.contentWindow;
@@ -1196,7 +1339,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
           type: 'anki-sandbox-flip',
           cardId,
           isFlipped: latestFlippedRef.current,
-          html: renderLatexInSandboxHtml(latestSideHtmlRef.current),
+          html: stabilizeSandboxInlineStyles(renderLatexInSandboxHtml(latestSideHtmlRef.current)),
         },
         '*'
       );
@@ -1228,7 +1371,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
         type: 'anki-sandbox-flip',
         cardId,
         isFlipped,
-        html: renderLatexInSandboxHtml(currentSideHtml),
+        html: stabilizeSandboxInlineStyles(renderLatexInSandboxHtml(currentSideHtml)),
       },
       '*'
     );
