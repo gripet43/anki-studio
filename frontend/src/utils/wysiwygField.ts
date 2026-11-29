@@ -7,7 +7,76 @@
 //   2. 它只依赖 DOM，不依赖 React，可以脱离组件单独跑。
 // ============================================================================
 
+import { getClosestFromTarget } from './domTarget';
+
 const ZWSP = '\u200B';
+
+const PURE_BOLD_SPAN_RE =
+  /<span\b\s+style=(["'])\s*font-weight\s*:\s*(?:bold|bolder|[6-9]00)\s*;?\s*\1\s*>([\s\S]*?)<\/span>/gi;
+const SAME_TAG_BOLD_SPLIT_RE =
+  /<\/(strong|b)>\s*<span\b\s+style=(["'])\s*font-weight\s*:\s*(?:bold|bolder|[6-9]00)\s*;?\s*\2\s*>([\s\S]*?)<\/span>\s*<\1>/gi;
+
+function isBoldWeightValue(weight: string): boolean {
+  const w = weight.trim().toLowerCase();
+  if (w === 'bold' || w === 'bolder') return true;
+  const num = Number.parseInt(w, 10);
+  return Number.isFinite(num) && num >= 600;
+}
+
+function unwrapDomElement(el: Element): void {
+  const parent = el.parentNode;
+  if (!parent) return;
+  while (el.firstChild) {
+    parent.insertBefore(el.firstChild, el);
+  }
+  parent.removeChild(el);
+}
+
+/**
+ * Normalizes Blink/Chromium `contentEditable` bold splits such as
+ * `</strong><span style="font-weight: bolder;">\mathbb R^n</span><strong>`
+ * back into unified `<strong>` elements and strips accidental inline formatting
+ * tags inside `\(...\)` / `\[...\]` while preserving surrounding bold formatting
+ * and TeX backslashes verbatim.
+ */
+export function repairSplitHtmlInsideMath(html: string): string {
+  if (!html) return html;
+  let out = html;
+
+  // 0. Unwrap Blink bold splits directly framed by matching `</strong>...<strong>` or `</b>...<b>`
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out.replace(SAME_TAG_BOLD_SPLIT_RE, '$3');
+    if (next === out) break;
+    out = next;
+  }
+
+  // 1. Convert Chromium's pure bold `<span style="font-weight: bolder;">...</span>` into `<strong>...</strong>`
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out.replace(PURE_BOLD_SPAN_RE, '<strong>$2</strong>');
+    if (next === out) break;
+    out = next;
+  }
+
+  // 2. Merge adjacent identical attribute-less bold boundaries (`</strong><strong>`, `</b><b>`)
+  out = out
+    .replace(/<\/strong>\s*<strong>/gi, '')
+    .replace(/<\/b>\s*<b>/gi, '');
+
+  // 3. Strip any residual inline formatting spans/bold tags that still sit inside `\(...\)` or `\[...\]`
+  const stripResidualInsideMath = (_full: string, openDelim: string, inner: string, closeDelim: string) => {
+    if (!inner.includes('<')) return _full;
+    const cleanedInner = inner
+      .replace(/<\/?(?:strong|font|mark|em|span)\b[^>]*>/gi, '')
+      .replace(/<(?:b|i|u|s)(?:\s+[^>]*)?>([\s\S]*?)<\/(?:b|i|u|s)\s*>/gi, '$1')
+      .replace(/<\/(?:b|i|u|s)\s*>/gi, '');
+    return `${openDelim}${cleanedInner}${closeDelim}`;
+  };
+  out = out
+    .replace(/(\\\()([\s\S]*?)(\\\))/g, stripResidualInsideMath)
+    .replace(/(\\\[)([\s\S]*?)(\\\])/g, stripResidualInsideMath);
+
+  return out;
+}
 
 /**
  * 把编辑器 DOM 序列化成标准 Anki 字段内容。
@@ -82,7 +151,46 @@ export function serializeFromWysiwyg(container: HTMLElement | null): string {
     }
   });
 
+  // 清理 Chromium contentEditable 在加粗块内删改/粘贴时分裂出的 `<span style="font-weight: bolder;">`
+  clone.querySelectorAll('span').forEach((span) => {
+    if (
+      span.classList.contains('anki-cloze-pill') ||
+      span.classList.contains('anki-cloze-prefix') ||
+      span.classList.contains('anki-cloze-body')
+    ) {
+      return;
+    }
+    const fw = span.style?.fontWeight || '';
+    if (!fw || !isBoldWeightValue(fw)) return;
+
+    const inBoldAncestor = Boolean(
+      getClosestFromTarget(span.parentElement, 'strong, b, h1, h2, h3, h4, h5, h6')
+    );
+    if (inBoldAncestor) {
+      span.style.removeProperty('font-weight');
+      if (!span.getAttribute('style')?.trim()) {
+        span.removeAttribute('style');
+      }
+      if (span.attributes.length === 0) {
+        unwrapDomElement(span);
+      }
+      return;
+    }
+
+    if (span.attributes.length === 1 && span.hasAttribute('style')) {
+      span.style.removeProperty('font-weight');
+      if (!span.getAttribute('style')?.trim()) {
+        const strongEl = document.createElement('strong');
+        while (span.firstChild) {
+          strongEl.appendChild(span.firstChild);
+        }
+        span.parentNode?.replaceChild(strongEl, span);
+      }
+    }
+  });
+
   let serialized = clone.innerHTML.replace(/\u200B/g, '');
+  serialized = repairSplitHtmlInsideMath(serialized);
   if (pending.length > 0) {
     serialized = serialized.replace(/\u0001ANKI_CLOZE_(\d+)\u0001/g, (_m, i: string) => pending[Number(i)] ?? '');
   }

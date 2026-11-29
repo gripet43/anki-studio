@@ -277,6 +277,22 @@ test('simplified dashboard omits redundant chrome labels and zero-card placehold
       accent: 'indigo',
       childrenCount: 0,
     },
+    {
+      id: 'deck-c',
+      name: 'Empty',
+      fullName: 'Empty',
+      depth: 0,
+      isChild: false,
+      totalCards: 0,
+      dueReview: 0,
+      dueNew: 0,
+      learnCount: 0,
+      reviewCount: 0,
+      mastery: 0,
+      icon: 'folder',
+      accent: 'amber',
+      childrenCount: 0,
+    },
   ];
   const html = renderDashboardWithStats({
     completed: 2,
@@ -287,12 +303,14 @@ test('simplified dashboard omits redundant chrome labels and zero-card placehold
   });
   ok(!html.includes('>今日学习进度<'), 'Hero Zone 2 should omit redundant 今日学习进度 eyebrow');
   ok(!html.includes('<circle cx="8" cy="8" r="6.5"'), 'Streak area should omit standalone info circle icon');
-  ok(!html.includes('共 2 个牌组'), 'Section header should omit redundant deck total when no subdecks are collapsed');
+  ok(!html.includes('共 3 个牌组'), 'Section header should omit redundant deck total when no subdecks are collapsed');
   ok(html.includes('group/tip'), 'Dashboard header should keep inline learning tips line');
   ok(!html.includes('>熟记度<'), 'Deck card should omit visible 熟记度 label under percentage');
   ok(!html.includes('无新卡'), 'Deck card should omit zero-value 无新卡 indicator');
   ok(html.includes('待复习 6'), 'Deck card with due reviews keeps due review count');
-  ok(html.includes('今日暂无到期卡片'), 'Completed 0/0 deck card displays single caught-up indicator');
+  ok(html.includes('今日已学完'), 'Completed non-empty 0/0 deck card displays 今日已学完 indicator');
+  ok(html.includes('暂无卡片'), 'Empty 0-card deck card displays 暂无卡片 instead of 今日已学完');
+  ok(!html.includes('今日暂无到期卡片'), 'Deck cards should not reuse passive 今日暂无到期卡片 copy');
   ok(!html.includes('最近 7 天 · 单位：张'), 'Weekly rhythm card should omit redundant subtitle');
 });
 
@@ -310,7 +328,8 @@ test('weekly rhythm bars, avg line, and analytics pills share unified dashboard 
         vacation: { ...prev.dashboard.vacation, isActive: false },
         heatmap: {
           ...prev.dashboard.heatmap,
-          wowChange: '较上周 +39%',
+          wowChange: '较前 7 天 +39%',
+          wowDeltaPct: 39,
         },
         weeklyRhythm: {
           avgSecondsPerCard: 12,
@@ -328,7 +347,44 @@ test('weekly rhythm bars, avg line, and analytics pills share unified dashboard 
     ok(html.includes('dashboard-rhythm-avg-line'), 'Weekly average line must use .dashboard-rhythm-avg-line');
     ok(html.includes('dashboard-chart-pill'), 'Today pill must use .dashboard-chart-pill');
     ok(html.includes('dashboard-chart-pill--success'), 'Positive WoW pill must use .dashboard-chart-pill--success');
+    ok(html.includes('近 7 天已学'), 'Heatmap footer must label rolling 7-day total as 近 7 天已学');
+    ok(!html.includes('本周已学'), 'Heatmap footer must not mislabel rolling 7-day total as 本周已学');
+    ok(html.includes('较前 7 天 +39%'), 'Heatmap footer must format wowDeltaPct with localized vsPrev7Days');
+    ok(html.includes('本周复习节奏'), 'Weekly rhythm card keeps calendar week title 本周复习节奏');
     ok(!html.includes('background-color:#247A4F') && !html.includes('background-color:#BBE2CD'), 'Weekly rhythm bars must not hardcode inline sRGB hexes');
+
+    // Negative delta & non-zh locale must render via frontend i18n instead of backend English fallback
+    setAppState({
+      resolvedLang: 'en',
+      dashboard: {
+        ...getAppState().dashboard,
+        heatmap: {
+          ...getAppState().dashboard.heatmap,
+          wowChange: '较前 7 天 -12%',
+          wowDeltaPct: -12,
+        },
+      },
+    });
+    const htmlEn = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(htmlEn.includes('Last 7 Days'), 'English heatmap footer must display Last 7 Days');
+    ok(htmlEn.includes('vs prev 7d -12%'), 'English WoW pill must format negative wowDeltaPct via i18n');
+    ok(!htmlEn.includes('dashboard-chart-pill--success'), 'Negative wowDeltaPct must not use positive success pill');
+
+    // Null wowDeltaPct falls back cleanly to raw wowChange ('+100%' / '--')
+    setAppState({
+      resolvedLang: 'zh-CN',
+      dashboard: {
+        ...getAppState().dashboard,
+        heatmap: {
+          ...getAppState().dashboard.heatmap,
+          wowChange: '+100%',
+          wowDeltaPct: null,
+        },
+      },
+    });
+    const htmlFallback = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(htmlFallback.includes('+100%'), 'Null wowDeltaPct must fall back to raw wowChange string');
+    ok(htmlFallback.includes('dashboard-chart-pill--success'), '+100% fallback must keep positive tone');
   } finally {
     setAppState({
       isLoading: prev.isLoading,
@@ -336,6 +392,74 @@ test('weekly rhythm bars, avg line, and analytics pills share unified dashboard 
       syncing: prev.syncing,
       resolvedLang: prev.resolvedLang,
       accentColor: prev.accentColor,
+      dashboard: prev.dashboard,
+    });
+  }
+});
+
+test('dashboard greeting subtitle keeps date-row stacked in flow during sync so GreetingVignette never shifts', () => {
+  const prev = getAppState();
+  try {
+    const baseDashboard = {
+      ...prev.dashboard,
+      greeting: '晚上好',
+      userName: '张耀',
+      dateDisplay: '11 月 26 日 星期四',
+      vacation: { ...prev.dashboard.vacation, isActive: false },
+    };
+
+    setAppState({
+      isLoading: false,
+      isInitialSyncing: false,
+      syncing: true,
+      syncJustFinished: false,
+      showIllustrations: true,
+      resolvedLang: 'zh-CN',
+      dashboard: baseDashboard,
+    });
+    const syncingHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      syncingHtml.includes('col-start-1 row-start-1 dashboard-date-row') &&
+        syncingHtml.includes('invisible pointer-events-none select-none') &&
+        syncingHtml.includes('aria-hidden="true"') &&
+        (syncingHtml.includes('tabIndex="-1"') || syncingHtml.includes('tabindex="-1"')),
+      'Syncing state must keep dashboard-date-row stacked invisibly in the same grid track with tabIndex=-1'
+    );
+    ok(
+      syncingHtml.includes('正在与 AnkiWeb 云端同步') && syncingHtml.includes('greeting-watermark-stage'),
+      'Syncing state displays sync status alongside stable greeting watermark'
+    );
+
+    setAppState({
+      syncing: false,
+      syncJustFinished: true,
+    });
+    const doneHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      doneHtml.includes('col-start-1 row-start-1 dashboard-date-row') &&
+        doneHtml.includes('invisible pointer-events-none select-none') &&
+        doneHtml.includes('同步完成'),
+      'syncJustFinished state must keep dashboard-date-row reserved while showing syncCompleted'
+    );
+
+    setAppState({
+      syncing: false,
+      syncJustFinished: false,
+    });
+    const idleHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      idleHtml.includes('col-start-1 row-start-1 dashboard-date-row') &&
+        !idleHtml.includes('invisible pointer-events-none select-none'),
+      'Idle state reveals dashboard-date-row in the exact same grid cell'
+    );
+  } finally {
+    setAppState({
+      isLoading: prev.isLoading,
+      isInitialSyncing: prev.isInitialSyncing,
+      syncing: prev.syncing,
+      syncJustFinished: prev.syncJustFinished,
+      showIllustrations: prev.showIllustrations,
+      resolvedLang: prev.resolvedLang,
       dashboard: prev.dashboard,
     });
   }

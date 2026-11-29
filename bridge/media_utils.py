@@ -8,8 +8,12 @@ Anki relative filenames (`src="foo.png"`) before saving notes to SQLite.
 
 from __future__ import annotations
 
+import base64
+import difflib
 import html
+from html.parser import HTMLParser
 from functools import lru_cache
+import mimetypes
 from pathlib import Path
 import re
 import urllib.parse
@@ -933,45 +937,265 @@ def _apply_jlpt_script_transforms(raw_html: str) -> str:
     return text
 
 
-def sanitize_rendered_card_html(raw_html: str, reveal_hints: bool = True) -> str:
-    """把 Anki 模板渲出的 HTML 清理成能安全塞进 React innerHTML 的形态。
+_TRACK_A_DROP_WITH_CONTENT_TAGS = frozenset({
+    "script",
+    "style",
+    "iframe",
+    "frame",
+    "frameset",
+    "object",
+    "embed",
+    "applet",
+    "noscript",
+    "template",
+    "noframes",
+    "noembed",
+    "foreignobject",
+    "title",
+    "textarea",
+    "animate",
+    "animatetransform",
+    "animatemotion",
+    "set",
+    "handler",
+    "listener",
+})
+_TRACK_A_DROP_TAG_ONLY = frozenset({
+    "meta",
+    "link",
+    "base",
+    "form",
+    "html",
+    "head",
+    "body",
+})
+_TRACK_A_VOID_TAGS = frozenset({
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+})
+_TRACK_A_URL_ATTRS = frozenset({
+    "href",
+    "xlink:href",
+    "src",
+    "action",
+    "data",
+    "poster",
+    "background",
+})
+_TRACK_A_BLOCKED_ATTRS = frozenset({
+    "srcdoc",
+    "formaction",
+    "dynsrc",
+    "lowsrc",
+    "ping",
+})
+_SAFE_ATTR_NAME_RE = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_.:-]*$")
+_SAFE_DATA_IMAGE_RE = re.compile(
+    r"^data:image/(?:png|jpeg|jpg|gif|webp|bmp|avif)(?:;[a-z0-9=_-]+)*,",
+    flags=re.I,
+)
+_CSS_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+_UNSAFE_STYLE_RE = re.compile(
+    r"(?:expression\s*\(|javascript\s*:|vbscript\s*:|@import\b|behavior\s*:|-moz-binding\s*:|"
+    r"url\s*\(\s*[\"']?\s*(?:javascript|vbscript|data\s*:\s*(?:text/html|image/svg|application/)))",
+    flags=re.I,
+)
 
-    三类必须清掉的东西，都是模板写给 Anki 桌面复习界面用的：
 
-    1. ``<script>``：卡片脚本。``dangerouslySetInnerHTML`` 本来就不执行它，留着只是脏
-       HTML；而真要执行，等于让第三方卡包在本插件的特权 WebView 里跑任意 JS，
-       那个 WebView 手里握着 pycmd 桥。
-    2. ``<style>``：正文内联样式一律清掉。模板自己的样式表由
-       :func:`extract_model_css_text` 单独抽取、作用域化后注入，跟正文分两路走。
-    3. ``{{hint:字段}}`` 脚手架：``<a class=hint>标签</a>`` 加一个
-       ``<div class=hint style="display:none">内容</div>``，原本靠上面那段脚本点开。
-       ``reveal_hints=True``（默认，供**背面**使用）直接把内容露出来、丢掉标签，
-       否则内容永远不可达；``reveal_hints=False``（**正面**）保留 ``display:none``，
-       让正面和原生一样只显示入口提示，不提前剧透答案。
+def _is_safe_track_a_url(raw_val: str) -> bool:
+    """Allows safe relative, http(s), file, mailto, tel, and raster image data URIs."""
+    if not raw_val:
+        return True
+    cleaned = re.sub(r"[\x00-\x20\x7f]+", "", str(raw_val))
+    if not cleaned:
+        return True
+    lower = cleaned.lower()
+    if lower.startswith("#") or lower.startswith("/"):
+        return True
+    colon_idx = lower.find(":")
+    if colon_idx < 0:
+        return True
+    # Relative path containing a colon after '/', '?', or '#'
+    for sep in ("/", "?", "#"):
+        sep_idx = lower.find(sep)
+        if 0 <= sep_idx < colon_idx:
+            return True
+    scheme = lower[:colon_idx]
+    if scheme in ("http", "https", "file", "mailto", "tel"):
+        return True
+    if scheme == "data":
+        return bool(_SAFE_DATA_IMAGE_RE.match(cleaned))
+    return False
 
-    顺带清掉 ``onclick`` 之类内联事件属性，免得用户一点就抛 ReferenceError，以及
-    ``[anki:play:a:0]`` 这类重播按钮占位符。最后交给
-    :func:`normalize_rendered_whitespace` 压平模板缩进。
+
+def _is_unsafe_inline_style(raw_style: str) -> bool:
+    if not raw_style:
+        return False
+    # Strip CSS comments and backslash escapes that could split keywords like `java\script:`
+    deobfuscated = _CSS_COMMENT_RE.sub("", str(raw_style)).replace("\\", "")
+    return bool(_UNSAFE_STYLE_RE.search(deobfuscated))
+
+
+class _TrackAHtmlSanitizer(HTMLParser):
+    """HTMLParser-based sanitizer for Track A card HTML rendered in the privileged WebView."""
+
+    def __init__(self, reveal_hints: bool = True) -> None:
+        super().__init__(convert_charrefs=False)
+        self._reveal_hints = reveal_hints
+        self._drop_stack: List[str] = []
+        self._parts: List[str] = []
+
+    def _emit_start(self, tag: str, attrs: List[Tuple[str, Any]], self_closing: bool) -> None:
+        tag_lower = tag.lower()
+        is_void = tag_lower in _TRACK_A_VOID_TAGS
+        if self._drop_stack:
+            if not self_closing and not is_void and tag_lower == self._drop_stack[-1]:
+                self._drop_stack.append(tag_lower)
+            return
+
+        if tag_lower in _TRACK_A_DROP_WITH_CONTENT_TAGS:
+            if not self_closing and not is_void:
+                self._drop_stack.append(tag_lower)
+            return
+
+        if tag_lower in _TRACK_A_DROP_TAG_ONLY:
+            return
+
+        attr_map = {str(k or "").lower(): ("" if v is None else str(v)) for k, v in attrs}
+        class_tokens = set(attr_map.get("class", "").lower().split())
+        id_val = attr_map.get("id", "").strip().lower()
+        is_hint_el = "hint" in class_tokens
+
+        if tag_lower == "a" and is_hint_el:
+            if not self_closing:
+                self._drop_stack.append("a")
+            return
+        if tag_lower == "span" and id_val == "timer":
+            if not self_closing:
+                self._drop_stack.append("span")
+            return
+        if tag_lower == "input" and id_val == "typeans":
+            return
+        if tag_lower == "use":
+            use_href = (attr_map.get("href") or attr_map.get("xlink:href") or "").strip()
+            if not use_href.startswith("#"):
+                if not self_closing:
+                    self._drop_stack.append("use")
+                return
+
+        cleaned_attrs: List[str] = []
+        for raw_name, raw_val in attrs:
+            if not raw_name:
+                continue
+            name_lower = raw_name.lower()
+            if not _SAFE_ATTR_NAME_RE.match(name_lower):
+                continue
+            if name_lower.startswith("on") or name_lower in _TRACK_A_BLOCKED_ATTRS:
+                continue
+            if raw_val is None:
+                cleaned_attrs.append(f" {name_lower}")
+                continue
+            val_str = str(raw_val)
+            if name_lower in _TRACK_A_URL_ATTRS and not _is_safe_track_a_url(val_str):
+                continue
+            if name_lower == "style":
+                if self._reveal_hints and is_hint_el and DISPLAY_NONE_RE.search(val_str):
+                    continue
+                if _is_unsafe_inline_style(val_str):
+                    continue
+            escaped_val = html.escape(val_str, quote=True)
+            cleaned_attrs.append(f' {name_lower}="{escaped_val}"')
+
+        suffix = " /" if self_closing else ""
+        self._parts.append(f"<{tag_lower}{''.join(cleaned_attrs)}{suffix}>")
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Any]]) -> None:
+        self._emit_start(tag, attrs, self_closing=False)
+
+    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Any]]) -> None:
+        self._emit_start(tag, attrs, self_closing=True)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_lower = tag.lower()
+        if self._drop_stack:
+            if tag_lower == self._drop_stack[-1]:
+                self._drop_stack.pop()
+            return
+        if (
+            tag_lower in _TRACK_A_DROP_WITH_CONTENT_TAGS
+            or tag_lower in _TRACK_A_DROP_TAG_ONLY
+            or tag_lower in _TRACK_A_VOID_TAGS
+        ):
+            return
+        self._parts.append(f"</{tag_lower}>")
+
+    def handle_data(self, data: str) -> None:
+        if not self._drop_stack:
+            self._parts.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        if not self._drop_stack:
+            self._parts.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if not self._drop_stack:
+            self._parts.append(f"&#{name};")
+
+    def handle_comment(self, data: str) -> None:
+        return
+
+    def handle_decl(self, decl: str) -> None:
+        return
+
+    def handle_pi(self, data: str) -> None:
+        return
+
+    def unknown_decl(self, data: str) -> None:
+        return
+
+    def get_html(self) -> str:
+        return "".join(self._parts)
+
+
+def sanitize_rendered_card_html(
+    raw_html: str,
+    reveal_hints: bool = True,
+    *,
+    normalize_whitespace: bool = True,
+) -> str:
+    """把 Anki 模板或原始字段 HTML 清理成能安全塞进特权 React innerHTML 的形态。
+
+    基于标准库 :class:`html.parser.HTMLParser` 逐标签/逐属性重建，防止正则清洗被
+    HTML5 斜杠分隔属性（``<img src=x/onerror=...>``）、属性值内 ``>``、同源
+    ``<iframe srcdoc>``、SVG ``<animate onbegin>`` 或 ``javascript:`` 链接绕过。
     """
     if not raw_html:
         return ""
 
-    text = _apply_jlpt_script_transforms(raw_html)
-    text = SCRIPT_BLOCK_RE.sub("", text)
-    text = STYLE_BLOCK_RE.sub("", text)
-    text = TIMER_SPAN_RE.sub("", text)
-    text = HINT_ANCHOR_RE.sub("", text)
+    text = _apply_jlpt_script_transforms(str(raw_html))
     text = MEDIA_PLACEHOLDER_RE.sub("", text)
     text = MDX_INDEX_MARKER_RE.sub("", text)
-    text = re.sub(r'<input\b[^>]*\bid\s*=\s*["\']?typeans["\']?[^>]*>', "", text, flags=re.I)
 
-    def _fix_tag(tag_match):
-        tag = tag_match.group(0)
-        if reveal_hints and HINT_ELEMENT_RE.search(tag) and DISPLAY_NONE_RE.search(tag):
-            tag = STYLE_ATTR_RE.sub("", tag, count=1)
-        return INLINE_HANDLER_RE.sub("", tag)
+    parser = _TrackAHtmlSanitizer(reveal_hints=reveal_hints)
+    parser.feed(text)
+    parser.close()
+    cleaned = parser.get_html()
 
-    cleaned = normalize_rendered_whitespace(ANY_TAG_RE.sub(_fix_tag, text))
+    if normalize_whitespace:
+        cleaned = normalize_rendered_whitespace(cleaned)
+
     if "<ruby" in cleaned:
         cleaned = re.sub(
             r"(?<=[\u3040-\u30ff\u4e00-\u9fff\u3400-\u4dbf</>])\s+(?=<ruby\b|<b\b[^>]*>\s*<ruby\b)",
@@ -980,6 +1204,15 @@ def sanitize_rendered_card_html(raw_html: str, reveal_hints: bool = True) -> str
         )
         cleaned = re.sub(r"(<b\b[^>]*>)\s+(?=<ruby\b)", r"\1", cleaned)
     return cleaned
+
+
+def sanitize_card_fragment_html(raw_html: str, reveal_hints: bool = True) -> str:
+    """清洗非沙盒卡片原始字段/摘要 HTML，保留纯文本换行同时剥离所有可执行载体。"""
+    return sanitize_rendered_card_html(
+        raw_html,
+        reveal_hints=reveal_hints,
+        normalize_whitespace=False,
+    )
 
 
 def strip_front_side_from_answer(answer_html: str, question_html: str = "") -> str:
@@ -1044,20 +1277,25 @@ def strip_front_side_from_answer(answer_html: str, question_html: str = "") -> s
 
 NEWLINE_RUN_RE = re.compile(r"\s*\n\s*")
 MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
+_PRE_PROTECT_RE = re.compile(r"<(pre|textarea)\b[^>]*>[\s\S]*?</\1\s*>", flags=re.I)
 
 
 def normalize_rendered_whitespace(raw_html: str) -> str:
-    """把模板缩进压平。
-
-    模板排版留下的成片换行，在普通 HTML 里会被折叠成空白，但本插件的正文容器用
-    ``white-space: pre-wrap``（为了保留纯文本卡里的手动换行）。两者一凑，模板里
-    ``\\n\\n\\n`` 的缩进就变成背面上好几行空行。这里把换行统一压成一个空格：
-    不会把相邻的行内元素粘成 ``foobar``，也不影响 ``pre-wrap`` 之下的正常排版。
-    """
+    """把模板缩进压平，同时完整保留 ``<pre>`` 与 ``<textarea>`` 块内的原始换行与缩进。"""
     if not raw_html:
         return ""
-    text = NEWLINE_RUN_RE.sub(" ", raw_html)
-    return MULTI_SPACE_RE.sub(" ", text).strip()
+    pre_blocks: List[str] = []
+
+    def _stash_pre(match: re.Match) -> str:
+        pre_blocks.append(match.group(0))
+        return f"\x00ANKI_PRE_{len(pre_blocks) - 1}\x00"
+
+    masked = _PRE_PROTECT_RE.sub(_stash_pre, raw_html) if "<pre" in raw_html.lower() or "<textarea" in raw_html.lower() else raw_html
+    text = NEWLINE_RUN_RE.sub(" ", masked)
+    text = MULTI_SPACE_RE.sub(" ", text).strip()
+    for idx, block in enumerate(pre_blocks):
+        text = text.replace(f"\x00ANKI_PRE_{idx}\x00", block)
+    return text
 
 
 CSS_IMPORT_RE = re.compile(
@@ -1084,27 +1322,252 @@ CARD_ROOT_CLASS = "anki-native-card"
 CARD_FRONT_ROOT_CLASS = "anki-native-card-front"
 
 
+_HTML_COMMENT_OR_SCRIPT_RE = re.compile(
+    r"<!--[\s\S]*?-->|(<script\b[^>]*>[\s\S]*?</script\s*>)",
+    flags=re.I,
+)
+_OPAQUE_BASE64_RE = re.compile(r"^[A-Za-z0-9+/=_-]{64,}$")
+_OPAQUE_HEX_RE = re.compile(r"^(?:[0-9a-f]{64,}|[0-9A-F]{64,})$")
+_OPAQUE_TOKEN_SCAN_RE = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
+_URL_PREFIX_RE = re.compile(r"^(?:https?://|ftp://|mailto:|data:|file://|www\.)", flags=re.I)
+
+
+def extract_model_css_script_html(
+    raw_css: str, media_dir: str = "", http_base_url: str = ""
+) -> str:
+    """从模板 ``css`` 字段里抽出通过 ``</style><script>...</script><style>`` 注入的头部脚本。
+
+    部分第三方卡包（如加密题库把 CryptoJS 打进卡型 CSS 末尾）依赖 Anki 原生将 ``css`` 包进
+    ``<style>...</style>`` 的行为，借 ``</style><script>...`` 跳出样式表在 ``<head>`` 中提前执行。
+    这里采用单遍扫描跳过外部 HTML 注释、保留脚本内部字面 ``<!--``，并改写相对路径脚本 ``src``。
+    """
+    if not raw_css or "<script" not in raw_css.lower():
+        return ""
+    blocks = [
+        m.group(1).strip()
+        for m in _HTML_COMMENT_OR_SCRIPT_RE.finditer(raw_css)
+        if m.group(1)
+    ]
+    if not blocks:
+        return ""
+    joined = "\n".join(blocks)
+    if media_dir or http_base_url:
+        joined = resolve_media_script_src_for_sandbox(
+            joined, media_dir, http_base_url=http_base_url
+        )
+    return joined.strip()
+
+
+def has_model_css_script(raw_css: str) -> bool:
+    """判断模板 ``css`` 字段是否包含可执行（非注释）的 ``<script>`` 块。"""
+    return bool(extract_model_css_script_html(raw_css))
+
+
+def model_has_script_code(model: Any) -> bool:
+    """判断卡型模板（CSS 或任一正/反面模板）是否包含可执行 ``<script>`` 代码。"""
+    if not isinstance(model, dict):
+        return False
+    if has_model_css_script(str(model.get("css") or "")):
+        return True
+    try:
+        for tmpl in (model.get("tmpls") or []):
+            if not isinstance(tmpl, dict):
+                continue
+            qfmt = str(tmpl.get("qfmt") or "").lower()
+            afmt = str(tmpl.get("afmt") or "").lower()
+            if "<script" in qfmt or "<script" in afmt:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _is_opaque_cipher_token(token: str) -> bool:
+    if len(token) < 64:
+        return False
+    if _URL_PREFIX_RE.match(token):
+        return False
+    if _OPAQUE_HEX_RE.match(token) and len(token) % 2 == 0:
+        if re.search(r"[0-9]", token) and re.search(r"[a-fA-F]", token):
+            return len(set(token.lower())) >= 10
+        return False
+    if _OPAQUE_BASE64_RE.match(token):
+        if (
+            re.search(r"[A-Z]", token)
+            and re.search(r"[a-z]", token)
+            and re.search(r"[0-9]", token)
+            and len(set(token)) >= 16
+        ):
+            return True
+    return False
+
+
+def looks_like_opaque_ciphertext(raw_text: str) -> bool:
+    """判断文本是否主要是长段 Base64 / Hex 密文（如脚本运行时解密的题库字段）。
+
+    刻意要求同时满足字符集、长度（>= 64）与高字符多样性，并排除 URL，
+    仅用于配合脚本卡型避免把整屏密文乱码直接展示给用户。
+    """
+    if not raw_text or not isinstance(raw_text, str):
+        return False
+    plain = plain_text_of(raw_text) if "<" in raw_text else raw_text.strip()
+    if len(plain) < 64:
+        return False
+    if _URL_PREFIX_RE.match(plain):
+        return False
+    tokens = plain.split()
+    if not tokens:
+        return False
+    if len(tokens) == 1:
+        if _is_opaque_cipher_token(tokens[0]):
+            return True
+    elif all(len(t) >= 32 for t in tokens[:-1]):
+        # 兼容按固定列宽（如 64/76 字符）换行的多行 Base64/Hex 密文
+        joined = "".join(tokens)
+        if len(joined) >= 80 and _is_opaque_cipher_token(joined):
+            return True
+    # 兼容密文外层包了简短 JSON/分隔符前缀（密文占比 >= 70%）的场景
+    non_ws_len = sum(len(t) for t in tokens)
+    if non_ws_len >= 64:
+        cipher_chars = 0
+        for m in _OPAQUE_TOKEN_SCAN_RE.finditer(plain):
+            start = m.start()
+            prefix = plain[max(0, start - 10) : start].lower()
+            if "://" in prefix or "data:" in prefix:
+                continue
+            cand = m.group(0)
+            if _is_opaque_cipher_token(cand):
+                cipher_chars += len(cand)
+        if cipher_chars >= 64 and (cipher_chars / non_ws_len) >= 0.7:
+            return True
+    return False
+
+
+def encrypted_card_placeholder(lang: str = "zh-CN") -> str:
+    """加密/脚本动态生成卡片在纯文本回退区与卡片库列表中的简短友好占位文案。"""
+    return (
+        "加密卡片 · 由卡组脚本动态渲染"
+        if lang == "zh-CN"
+        else "Encrypted card · rendered by deck script"
+    )
+
+
 def extract_model_css_text(raw_css: str) -> str:
     """从模板 ``css`` 字段里抽出纯 CSS 文本。
 
-    第三方卡包（尤其 2016 年前后那批）把整段 HTML 写进 css 字段里：``</style>``、
-    ``<style>``、``<!-- 注释 -->``、甚至一段 ``<script>``。原样插进 ``<style>`` 会让
-    样式表在第一个 ``</style>`` 处提前闭合，后面的片段变成页面上的可见乱码。
-    这里按 ``<style>`` 块取内容；没有标签时按纯 CSS 处理。
+    第三方卡包（尤其 2016 年前后与脚本加密题库）会把整段 HTML/JS 写进 css 字段里：
+    ``</style>``、``<style>``、``<!-- 注释 -->``、甚至一段 ``<script>``。原样插进
+    ``<style>`` 会让样式表在第一个 ``</style>`` 处提前闭合，后面的片段变成页面上的可见乱码。
+    这里先单遍剥离注释与 ``<script>``，再模拟 Anki 原生外包 ``<style>...</style>`` 抽取所有样式块。
     """
     if not raw_css:
         return ""
-    text = re.sub(r"<!--[\s\S]*?-->", "", raw_css)
-    blocks = re.findall(r"<style\b[^>]*>([\s\S]*?)</style\s*>", text, flags=re.I)
-    if blocks:
-        text = "\n".join(blocks)
+    stripped = _HTML_COMMENT_OR_SCRIPT_RE.sub("", raw_css)
+    wrapped = f"<style>{stripped}</style>"
+    blocks = re.findall(r"<style\b[^>]*>([\s\S]*?)</style\s*>", wrapped, flags=re.I)
+    text = "\n".join(blocks) if blocks else stripped
     text = SCRIPT_BLOCK_RE.sub("", text)
     text = CSS_TAG_RE.sub("", text)
     return CSS_COMMENT_RE.sub("", text).strip()
 
 
+_FONT_EXT_MIME: Dict[str, str] = {
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".eot": "application/vnd.ms-fontobject",
+}
+_MAX_INLINE_FONT_BYTES = 32 * 1024 * 1024
+_MEDIA_FONT_DATA_URI_CACHE: Dict[Tuple[str, int, int], str] = {}
+_MEDIA_FONT_RAW_B64_CACHE: Dict[Tuple[str, int, int], Tuple[str, str]] = {}
+
+
+def read_sandbox_font_base64(media_dir: str, rel_name: str) -> Optional[Dict[str, str]]:
+    """按需读取 ``collection.media`` 中的单个字体文件并返回 ``{file, mime, base64}``（受路径越界与 32MB 上限保护）。"""
+    candidate = _resolve_media_subpath(media_dir, rel_name)
+    if candidate is None:
+        return None
+    mime = _FONT_EXT_MIME.get(candidate.suffix.lower())
+    if not mime:
+        return None
+    clean_rel = str(rel_name or "").split("?")[0].split("#")[0].strip().strip("'\"")
+    clean_rel = urllib.parse.unquote(clean_rel).replace("\\", "/")
+    if clean_rel.startswith("./"):
+        clean_rel = clean_rel[2:]
+    clean_rel = clean_rel.lstrip("/")
+    try:
+        st = candidate.stat()
+        if st.st_size <= 0 or st.st_size > _MAX_INLINE_FONT_BYTES:
+            return None
+        cache_key = (str(candidate), int(st.st_mtime_ns), int(st.st_size))
+        cached = _MEDIA_FONT_RAW_B64_CACHE.get(cache_key)
+        if cached is not None:
+            cached_mime, b64_str = cached
+            return {"file": clean_rel, "mime": cached_mime, "base64": b64_str}
+        b64_str = base64.b64encode(candidate.read_bytes()).decode("ascii")
+        if len(_MEDIA_FONT_RAW_B64_CACHE) >= 16:
+            oldest_key = next(iter(_MEDIA_FONT_RAW_B64_CACHE))
+            _MEDIA_FONT_RAW_B64_CACHE.pop(oldest_key, None)
+        _MEDIA_FONT_RAW_B64_CACHE[cache_key] = (mime, b64_str)
+        return {"file": clean_rel, "mime": mime, "base64": b64_str}
+    except Exception:
+        return None
+
+
+def _resolve_media_subpath(media_dir: str, rel_name: str) -> Path | None:
+    if not media_dir or not rel_name:
+        return None
+    raw = str(rel_name).split("?")[0].split("#")[0].strip().strip("'\"")
+    if not raw or "\x00" in raw:
+        return None
+    decoded = urllib.parse.unquote(raw).replace("\\", "/")
+    clean = decoded[2:] if decoded.startswith("./") else decoded
+    clean = clean.lstrip("/")
+    if not clean or ":" in clean:
+        return None
+    try:
+        root = Path(media_dir).resolve()
+        candidate = (root / clean).resolve()
+        candidate.relative_to(root)
+        if not candidate.is_file():
+            return None
+        return candidate
+    except Exception:
+        return None
+
+
+def _inline_media_font_data_uri(media_dir: str, rel_name: str) -> str:
+    """将 ``collection.media`` 内的自定义字体转为 Data URI（供显式请求内联的场景复用）。"""
+    candidate = _resolve_media_subpath(media_dir, rel_name)
+    if candidate is None:
+        return ""
+    mime = _FONT_EXT_MIME.get(candidate.suffix.lower())
+    if not mime:
+        return ""
+    try:
+        st = candidate.stat()
+        if st.st_size <= 0 or st.st_size > _MAX_INLINE_FONT_BYTES:
+            return ""
+        cache_key = (str(candidate), int(st.st_mtime_ns), int(st.st_size))
+        cached = _MEDIA_FONT_DATA_URI_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        raw_info = read_sandbox_font_base64(media_dir, rel_name)
+        if not raw_info:
+            return ""
+        uri = f"data:{raw_info['mime']};base64,{raw_info['base64']}"
+        if len(_MEDIA_FONT_DATA_URI_CACHE) >= 32:
+            oldest_key = next(iter(_MEDIA_FONT_DATA_URI_CACHE))
+            _MEDIA_FONT_DATA_URI_CACHE.pop(oldest_key, None)
+        _MEDIA_FONT_DATA_URI_CACHE[cache_key] = uri
+        return uri
+    except Exception:
+        return ""
+
+
 def _read_media_css(media_dir: str, rel_name: str, cap: int = 262_144) -> str:
-    """读取 ``collection.media`` 里的样式表（``@import`` 目标），只展开一层。"""
+    """读取 ``collection.media`` 里的样式表（``@import`` 目标或 ``<link>``）。"""
     if not media_dir or not rel_name:
         return ""
     clean = rel_name.split("?")[0].split("#")[0].strip().strip("'\"")
@@ -1112,25 +1575,44 @@ def _read_media_css(media_dir: str, rel_name: str, cap: int = 262_144) -> str:
     if not clean or clean.lower().startswith(("http://", "https://", "//", "data:")):
         return ""
     try:
-        path = Path(media_dir) / clean
-        if not path.is_file() or path.stat().st_size > cap:
+        path = _resolve_media_subpath(media_dir, clean)
+        if path is None or path.stat().st_size > cap:
             return ""
         return path.read_text(encoding="utf-8", errors="replace")
     except Exception:
         return ""
 
 
-def _rewrite_css_urls(css_text: str, media_dir: str, http_base_url: str = "") -> str:
-    """把 ``url('_vocab_logo.png')`` 或 ``@font-face`` 的相对路径改成本地 HTTP 或 ``file://``。"""
+def _rewrite_css_urls(
+    css_text: str,
+    media_dir: str,
+    http_base_url: str = "",
+    *,
+    inline_fonts_for_sandbox: bool = False,
+) -> str:
+    """把 CSS 里的相对 ``url(...)`` 改成本地 HTTP / ``file://``，沙盒模式下自动将本地字体转为 Data URI。"""
     if not css_text or (not media_dir and not http_base_url):
         return css_text
 
     def _repl(match):
         quote, raw = match.group(1), match.group(2).strip()
-        if not raw or raw.lower().startswith(("data:", "http://", "https://", "file://", "//")):
+        if not raw or raw.startswith(("#", "/")) or raw.lower().startswith(
+            ("data:", "http://", "https://", "file://", "//", "blob:")
+        ):
             return match.group(0)
         q = quote or '"'
-        uri = _to_http_uri(http_base_url, raw) if http_base_url else _to_file_uri(media_dir, raw)
+        if inline_fonts_for_sandbox and media_dir:
+            suffix = Path(raw.split("?")[0].split("#")[0]).suffix.lower()
+            if suffix in _FONT_EXT_MIME:
+                font_uri = _inline_media_font_data_uri(media_dir, raw)
+                if font_uri:
+                    return f"url({q}{font_uri}{q})"
+        decoded_raw = urllib.parse.unquote(raw)
+        uri = (
+            _to_http_uri(http_base_url, decoded_raw)
+            if http_base_url
+            else _to_file_uri(media_dir, decoded_raw)
+        )
         return f"url({q}{uri}{q})"
 
     return CSS_URL_RE.sub(_repl, css_text)
@@ -1277,27 +1759,196 @@ def build_card_css(
     return scope_card_css(merged, scope, reveal_hidden=reveal_hidden)
 
 
-@lru_cache(maxsize=32)
-def build_sandbox_card_css(
-    raw_css: str, media_dir: str, http_base_url: str = ""
+_FONT_FACE_BLOCK_RE = re.compile(r"@font-face\s*\{([^}]*)\}", flags=re.I)
+_FONT_FACE_FAMILY_RE = re.compile(r"\bfont-family\s*:\s*([^;\n]+)", flags=re.I)
+_FONT_FACE_STYLE_RE = re.compile(r"\bfont-style\s*:\s*([^;\n]+)", flags=re.I)
+_FONT_FACE_WEIGHT_RE = re.compile(r"\bfont-weight\s*:\s*([^;\n]+)", flags=re.I)
+_FONT_FACE_STRETCH_RE = re.compile(r"\bfont-stretch\s*:\s*([^;\n]+)", flags=re.I)
+_FONT_FACE_UNICODE_RANGE_RE = re.compile(r"\bunicode-range\s*:\s*([^;\n]+)", flags=re.I)
+_FONT_FACE_SRC_URL_RE = re.compile(
+    r"""url\(\s*(?:(['"])([^'"]+)\1|([^)"'\s]+))\s*\)""",
+    flags=re.I,
+)
+
+
+def _strip_css_quotes(val: str) -> str:
+    clean = str(val or "").strip()
+    if len(clean) >= 2 and clean[0] == clean[-1] and clean[0] in ("'", '"'):
+        clean = clean[1:-1].strip()
+    return clean
+
+
+def _dedupe_font_specs(items: List[Dict[str, str]]) -> Tuple[Dict[str, str], ...]:
+    seen: set[Tuple[str, str, str, str, str]] = set()
+    out: List[Dict[str, str]] = []
+    for item in items:
+        key = (
+            item.get("family", ""),
+            item.get("file", ""),
+            item.get("style", ""),
+            item.get("weight", ""),
+            item.get("unicodeRange", ""),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(dict(item))
+    return tuple(out)
+
+
+@lru_cache(maxsize=128)
+def extract_sandbox_font_faces(
+    css_text: str, media_dir: str
+) -> Tuple[str, Tuple[Dict[str, str], ...]]:
+    """提取 CSS 内引用本地媒体字体文件的 ``@font-face`` 声明并从 CSS 文本中剔除，避免每卡重复内联 MB 级 Base64 字体或触发沙盒 403 请求。"""
+    if not css_text or "@font-face" not in css_text.lower() or not media_dir:
+        return css_text or "", ()
+
+    collected: List[Dict[str, str]] = []
+
+    def _replace_font_face(match: re.Match) -> str:
+        body = match.group(1) or ""
+        fam_m = _FONT_FACE_FAMILY_RE.search(body)
+        if not fam_m:
+            return match.group(0)
+        family_raw = fam_m.group(1).split(",")[0]
+        family = _strip_css_quotes(family_raw)
+        if not family:
+            return match.group(0)
+
+        local_file: str = ""
+        for url_m in _FONT_FACE_SRC_URL_RE.finditer(body):
+            raw_url = (url_m.group(2) or url_m.group(3) or "").strip()
+            if not raw_url:
+                continue
+            low = raw_url.lower()
+            if low.startswith(("data:", "http://", "https://", "file://", "blob:", "//", "/")):
+                continue
+            clean_url = raw_url.split("?")[0].split("#")[0].strip()
+            decoded = urllib.parse.unquote(clean_url).replace("\\", "/")
+            if decoded.startswith("./"):
+                decoded = decoded[2:]
+            decoded = decoded.lstrip("/")
+            if Path(decoded).suffix.lower() not in _FONT_EXT_MIME:
+                continue
+            candidate = _resolve_media_subpath(media_dir, decoded)
+            if candidate is None:
+                continue
+            try:
+                st = candidate.stat()
+                if st.st_size <= 0 or st.st_size > _MAX_INLINE_FONT_BYTES:
+                    continue
+            except Exception:
+                continue
+            local_file = decoded
+            break
+
+        if not local_file:
+            return match.group(0)
+
+        spec: Dict[str, str] = {"family": family, "file": local_file}
+        for key_name, pattern in (
+            ("style", _FONT_FACE_STYLE_RE),
+            ("weight", _FONT_FACE_WEIGHT_RE),
+            ("stretch", _FONT_FACE_STRETCH_RE),
+            ("unicodeRange", _FONT_FACE_UNICODE_RANGE_RE),
+        ):
+            m = pattern.search(body)
+            if m:
+                val = _strip_css_quotes(m.group(1))
+                if val:
+                    spec[key_name] = val
+        collected.append(spec)
+        return ""
+
+    cleaned = _FONT_FACE_BLOCK_RE.sub(_replace_font_face, css_text)
+    if not collected:
+        return css_text, ()
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned, _dedupe_font_specs(collected)
+
+
+def _expand_sandbox_css_recursive(
+    css_body: str,
+    media_dir: str,
+    http_base_url: str,
+    *,
+    seen: set[str],
+    depth: int = 0,
+    inline_fonts: bool = False,
+    extracted_fonts: Optional[List[Dict[str, str]]] = None,
 ) -> str:
-    """供 Track B 沙盒 iframe 使用的完整模板 CSS（保留原始选择器与 display:none）。"""
+    imports, rest = _split_css_imports(css_body)
+    parts: list[str] = []
+    if depth < 2 and media_dir:
+        for name in imports:
+            clean_key = name.split("?")[0].split("#")[0].strip().strip("'\"")
+            if not clean_key or clean_key in seen:
+                continue
+            seen.add(clean_key)
+            imported = _read_media_css(media_dir, name)
+            if not imported:
+                continue
+            parts.append(
+                _expand_sandbox_css_recursive(
+                    extract_model_css_text(imported),
+                    media_dir,
+                    http_base_url,
+                    seen=seen,
+                    depth=depth + 1,
+                    inline_fonts=inline_fonts,
+                    extracted_fonts=extracted_fonts,
+                )
+            )
+    if not inline_fonts and media_dir:
+        rest, fonts_found = extract_sandbox_font_faces(rest, media_dir)
+        if fonts_found and extracted_fonts is not None:
+            extracted_fonts.extend(fonts_found)
+    parts.append(
+        _rewrite_css_urls(
+            rest,
+            media_dir,
+            http_base_url=http_base_url,
+            inline_fonts_for_sandbox=inline_fonts,
+        )
+    )
+    return "\n".join(p for p in parts if p and p.strip())
+
+
+@lru_cache(maxsize=64)
+def build_sandbox_card_css_and_fonts(
+    raw_css: str, media_dir: str, http_base_url: str = ""
+) -> Tuple[str, Tuple[Dict[str, str], ...]]:
+    """生成轻量沙盒 CSS 并抽出自定义 ``@font-face`` 字体描述符（按卡型 LRU 缓存，不内联 MB 级字体数据）。"""
+    text = extract_model_css_text(raw_css)
+    if not text:
+        return "", ()
+    collected: List[Dict[str, str]] = []
+    css_out = _expand_sandbox_css_recursive(
+        text,
+        media_dir,
+        http_base_url,
+        seen=set(),
+        depth=0,
+        inline_fonts=False,
+        extracted_fonts=collected,
+    ).strip()
+    return css_out, _dedupe_font_specs(collected)
+
+
+@lru_cache(maxsize=64)
+def build_sandbox_card_css(
+    raw_css: str, media_dir: str, http_base_url: str = "", *, inline_fonts: bool = False
+) -> str:
+    """供 Track B 沙盒 iframe 使用的完整模板 CSS（保留原始选择器与 display:none，展开 @import；默认剥离本地字体由父页面按需加载，传 ``inline_fonts=True`` 时兼容直接内联）。"""
+    if not inline_fonts:
+        return build_sandbox_card_css_and_fonts(raw_css, media_dir, http_base_url)[0]
     text = extract_model_css_text(raw_css)
     if not text:
         return ""
-
-    parts: list[str] = []
-    for name in CSS_IMPORT_RE.findall(text):
-        imported = _read_media_css(media_dir, name)
-        if not imported:
-            continue
-        _sub_imports, sub_rest = _split_css_imports(extract_model_css_text(imported))
-        parts.append(_rewrite_css_urls(sub_rest, media_dir, http_base_url=http_base_url))
-    _imports, rest = _split_css_imports(text)
-    parts.append(_rewrite_css_urls(rest, media_dir, http_base_url=http_base_url))
-
-    merged = "\n".join(p for p in parts if p and p.strip())
-    return merged.strip()
+    return _expand_sandbox_css_recursive(
+        text, media_dir, http_base_url, seen=set(), depth=0, inline_fonts=True
+    ).strip()
 
 
 def _split_css_imports(css_text: str) -> tuple[list[str], str]:
@@ -1354,6 +2005,21 @@ def should_replace_front_on_flip(
         ans_plain = plain_text_of(full_answer_html)
         if clean_front in ans_plain:
             return True
+    if not clean_front and full_answer_html and card is not None:
+        try:
+            q_html_raw = ""
+            if hasattr(card, "render_output"):
+                q_html_raw = _as_text(getattr(card.render_output(), "question_text", ""))
+            ans_lower = full_answer_html.lower()
+            for tag in IMG_TAG_RE.findall(q_html_raw):
+                m_src = IMG_SRC_ATTR_RE.search(tag)
+                if not m_src:
+                    continue
+                src_val = html.unescape(str(m_src.group(4) or m_src.group(5) or "").strip())
+                if src_val and src_val.lower() in ans_lower:
+                    return True
+        except Exception:
+            pass
     return False
 
 
@@ -1432,7 +2098,7 @@ def split_native_cloze_answer(answer_html: str, question_html: str = "") -> Tupl
 
 
 def render_native_card_sides(
-    card, media_dir: str = "", strip_front_side: bool = True, raw_output=None
+    card, media_dir: str = "", strip_front_side: bool = True, raw_output=None, col=None
 ) -> NativeRender:
     """用 Anki 自己的模板引擎渲染正反两面，返回 :class:`NativeRender`。
 
@@ -1451,13 +2117,19 @@ def render_native_card_sides(
             return empty
 
     try:
+        raw_q_text = _as_text(getattr(output, "question_text", ""))
+        raw_a_text = _as_text(getattr(output, "answer_text", ""))
+        if TYPE_ANS_TAG_RE.search(raw_q_text):
+            raw_q_text = resolve_type_answer_tags(
+                raw_q_text, card, is_question_side=True, col=col, for_sandbox=False
+            )
+        if TYPE_ANS_TAG_RE.search(raw_a_text):
+            raw_a_text = resolve_type_answer_tags(
+                raw_a_text, card, is_question_side=False, col=col, for_sandbox=False
+            )
         # 正面保留 {{hint::…}} 的 display:none（不剧透），背面才揭开提示内容。
-        question = sanitize_rendered_card_html(
-            _as_text(getattr(output, "question_text", "")), reveal_hints=False
-        )
-        raw_answer_sanitized = sanitize_rendered_card_html(
-            _as_text(getattr(output, "answer_text", "")), reveal_hints=True
-        )
+        question = sanitize_rendered_card_html(raw_q_text, reveal_hints=False)
+        raw_answer_sanitized = sanitize_rendered_card_html(raw_a_text, reveal_hints=True)
         answer = (
             strip_front_side_from_answer(raw_answer_sanitized, question)
             if strip_front_side
@@ -1495,6 +2167,25 @@ def _av_filenames(tags) -> List[str]:
         if name and name not in names:
             names.append(name)
     return names
+
+
+def extract_av_tokens(tags, *, card_id: Any = "", side: str = "q") -> List[str]:
+    """提取音频文件名与原生 ``TTSTag``（编码为 ``anki-tts:<cardId>:<side>:<index>``）以保留正反面顺序。"""
+    tokens: List[str] = []
+    cid_str = str(card_id or "").strip()
+    side_code = "a" if str(side or "").lower() == "a" else "q"
+    for idx, tag in enumerate(tags or []):
+        name = str(getattr(tag, "filename", "") or "").strip()
+        if name:
+            if name not in tokens:
+                tokens.append(name)
+            continue
+        field_text = str(getattr(tag, "field_text", "") or "").strip()
+        if field_text and cid_str:
+            tts_tok = f"anki-tts:{cid_str}:{side_code}:{idx}"
+            if tts_tok not in tokens:
+                tokens.append(tts_tok)
+    return tokens
 
 
 def split_card_side_audio(
@@ -1574,21 +2265,158 @@ def resolve_media_script_src_for_sandbox(
 
 
 _JQUERY_USAGE_RE = re.compile(r"\bjquery\b|\$\s*[.(]", flags=re.I)
+_MEDIA_EL_TAG_RE = re.compile(r"<(?:img|audio|video|source|track|embed|object)\b[^>]*>", flags=re.I)
+_MEDIA_URL_ATTR_RE = re.compile(
+    r'(\s|["\'])((?:src|poster|data)\s*=\s*)(?:(["\'])([^"\']*)\3|([^\s"\'=<>`]+))',
+    flags=re.I,
+)
+_MEDIA_SRCSET_ATTR_RE = re.compile(
+    r'(\s)(srcset\s*=\s*)(["\'])([^"\']*)\3',
+    flags=re.I,
+)
+_LINK_STYLESHEET_TAG_RE = re.compile(r"<link\b[^>]*>", flags=re.I)
+_LINK_REL_STYLESHEET_RE = re.compile(r'\brel\s*=\s*(?:["\']?stylesheet["\']?|\bstylesheet\b)', flags=re.I)
+_LINK_HREF_RE = re.compile(
+    r'(\bhref\s*=\s*)(?:(["\'])([^"\']*)\2|([^\s"\'=<>`]+))',
+    flags=re.I,
+)
+_INLINE_STYLE_ATTR_RE = re.compile(r'(\bstyle\s*=\s*)(["\'])([\s\S]*?)\2', flags=re.I)
+TYPE_ANS_TAG_RE = re.compile(r"\[\[type:((?:nc:)?(?:cloze:)?([^\]\r\n]+))\]\]", flags=re.I)
+
+
+def _rewrite_relative_media_url(raw_url: str, media_dir: str, http_base_url: str) -> str:
+    clean = html.unescape(str(raw_url or "").strip())
+    if not clean:
+        return ""
+    lower = clean.lower()
+    if clean.startswith("#") or lower.startswith(
+        ("http://", "https://", "//", "data:", "blob:", "/")
+    ):
+        return ""
+    if lower.startswith("file://"):
+        local_p = _path_from_file_uri(clean)
+        if local_p and Path(local_p).exists() and http_base_url and media_dir:
+            try:
+                rel_p = Path(local_p).resolve().relative_to(Path(media_dir).resolve()).as_posix()
+                return _to_http_uri(http_base_url, rel_p)
+            except Exception:
+                return ""
+        return ""
+    decoded_name = urllib.parse.unquote(clean)
+    return (
+        _to_http_uri(http_base_url, decoded_name)
+        if http_base_url
+        else _to_file_uri(media_dir, decoded_name)
+    )
+
+
+def _rewrite_media_elements_for_sandbox(
+    raw_html: str, media_dir: str, http_base_url: str
+) -> str:
+    if not raw_html or (not media_dir and not http_base_url):
+        return raw_html
+
+    def _tag_repl(tag_match: re.Match) -> str:
+        tag = tag_match.group(0)
+
+        def _srcset_repl(ss_match: re.Match) -> str:
+            lead, eq_part, quote, val = ss_match.groups()
+            candidates: List[str] = []
+            changed = False
+            for entry in val.split(","):
+                stripped = entry.strip()
+                if not stripped:
+                    continue
+                parts = stripped.split(None, 1)
+                rewritten = _rewrite_relative_media_url(parts[0], media_dir, http_base_url)
+                if rewritten:
+                    changed = True
+                    candidates.append(f"{rewritten} {parts[1]}" if len(parts) > 1 else rewritten)
+                else:
+                    candidates.append(stripped)
+            if not changed:
+                return ss_match.group(0)
+            return f"{lead}{eq_part}{quote}{html.escape(', '.join(candidates), quote=True)}{quote}"
+
+        def _attr_repl(attr_match: re.Match) -> str:
+            lead, eq_part, quote, quoted_val, unquoted_val = attr_match.groups()
+            raw_src = quoted_val if quote is not None else unquoted_val
+            q = quote or '"'
+            rewritten = _rewrite_relative_media_url(raw_src, media_dir, http_base_url)
+            if not rewritten:
+                return attr_match.group(0)
+            return f"{lead}{eq_part}{q}{html.escape(rewritten, quote=True)}{q}"
+
+        tag = _MEDIA_SRCSET_ATTR_RE.sub(_srcset_repl, tag)
+        tag = _MEDIA_URL_ATTR_RE.sub(_attr_repl, tag)
+        return tag
+
+    return _MEDIA_EL_TAG_RE.sub(_tag_repl, raw_html)
+
+
+def _inline_or_rewrite_links_for_sandbox(
+    raw_html: str,
+    media_dir: str,
+    http_base_url: str,
+    extracted_fonts: Optional[List[Dict[str, str]]] = None,
+) -> str:
+    if not raw_html or "<link" not in raw_html.lower():
+        return raw_html
+
+    def _repl(tag_match: re.Match) -> str:
+        tag = tag_match.group(0)
+        if not _LINK_REL_STYLESHEET_RE.search(tag):
+            return tag
+        href_m = _LINK_HREF_RE.search(tag)
+        if not href_m:
+            return tag
+        eq_part, quote, q_val, uq_val = href_m.groups()
+        raw_href = html.unescape(str((q_val if quote is not None else uq_val) or "").strip())
+        if not raw_href or raw_href.startswith(("#", "/")) or raw_href.lower().startswith(
+            ("http://", "https://", "//", "data:", "blob:", "file://")
+        ):
+            return tag
+        if media_dir:
+            css_content = _read_media_css(media_dir, raw_href)
+            if css_content:
+                resolved_css = _expand_sandbox_css_recursive(
+                    extract_model_css_text(css_content),
+                    media_dir,
+                    http_base_url,
+                    seen=set(),
+                    depth=0,
+                    inline_fonts=False,
+                    extracted_fonts=extracted_fonts,
+                )
+                return f'<style data-anki-inlined-link="1">\n{resolved_css}\n</style>'
+        if http_base_url:
+            uri = _to_http_uri(http_base_url, urllib.parse.unquote(raw_href))
+            q = quote or '"'
+            new_href = f"{eq_part}{q}{html.escape(uri, quote=True)}{q}"
+            return _LINK_HREF_RE.sub(lambda _m: new_href, tag, count=1)
+        return tag
+
+    return _LINK_STYLESHEET_TAG_RE.sub(_repl, raw_html)
 
 
 def find_sandbox_preload_scripts(
-    model: Any, media_dir: str = "", http_base_url: str = ""
+    model: Any,
+    media_dir: str = "",
+    http_base_url: str = "",
+    *,
+    include_builtin_jquery: bool = False,
 ) -> List[str]:
-    """按需为依赖 jQuery 的沙盒模板预载本地媒体目录中的 ``_jquery.min.js``。
+    """按需为依赖 jQuery 的沙盒模板预载 ``_jquery.min.js``，并在原生环境下兜底预载 Anki 内置 jQuery 3.7.1。
 
-    仅当模板含 ``<script>`` 且确实使用 jQuery（如 Enhanced Cloze v1.9/v1.14），
-    且本地 ``collection.media`` 存在对应文件并有本地 HTTP 媒体服务时才返回预载 URL。
-    无关模板（Basic、gData 选择题、Image Occlusion 等）返回空列表，零额外开销。
+    ``include_builtin_jquery=False`` 时保持“仅当 collection.media 存在自定义 _jquery 文件才返回”
+    的严格离线合约；后端在真实 Anki `mediaServer` 可用时传入 ``include_builtin_jquery=True``。
     """
-    if not isinstance(model, dict) or not media_dir or not http_base_url:
+    if not isinstance(model, dict) or not http_base_url:
+        return []
+    if not media_dir and not include_builtin_jquery:
         return []
     try:
-        parts: List[str] = []
+        parts: List[str] = [str(model.get("css") or "")]
         for tmpl in (model.get("tmpls") or []):
             if isinstance(tmpl, dict):
                 parts.append(str(tmpl.get("qfmt") or ""))
@@ -1601,27 +2429,83 @@ def find_sandbox_preload_scripts(
         return []
     if not _JQUERY_USAGE_RE.search(blob) and "enhanced-cloze" not in lowered:
         return []
-    media_root = Path(media_dir)
-    for candidate in ("_jquery.min.js", "_jquery.js"):
-        try:
-            if (media_root / candidate).is_file():
-                return [_to_http_uri(http_base_url, candidate)]
-        except Exception:
-            continue
+    if media_dir:
+        media_root = Path(media_dir)
+        for candidate in ("_jquery.min.js", "_jquery.js"):
+            try:
+                if (media_root / candidate).is_file():
+                    return [_to_http_uri(http_base_url, candidate)]
+            except Exception:
+                continue
+    if include_builtin_jquery:
+        return [_to_http_uri(http_base_url, "_anki/js/vendor/jquery.min.js")]
     return []
 
 
-def resolve_media_for_sandbox(
+def resolve_media_for_sandbox_with_fonts(
     raw_html: str, media_dir: str = "", http_base_url: str = ""
-) -> str:
-    """为 Track B 沙盒 iframe 准备原始模板 HTML（保留 ``<script>``、内联事件与 ``{{hint}}``）。"""
+) -> Tuple[str, Tuple[Dict[str, str], ...]]:
+    """为 Track B 沙盒 iframe 准备原始模板 HTML 并同时提取内嵌样式中的本地自定义字体列表。"""
     if not raw_html:
-        return ""
-    text = resolve_media_img_src_for_webview(raw_html, media_dir, http_base_url=http_base_url)
-    text = resolve_media_script_src_for_sandbox(text, media_dir, http_base_url=http_base_url)
+        return "", ()
+    collected_fonts: List[Dict[str, str]] = []
+    # 1. 先保护 <script> 块（只对标签头 <script src="..."> 做相对路径改写，绝不破坏 JS 字符串字面量）
+    script_blocks: List[str] = []
+
+    def _stash_script(match: re.Match) -> str:
+        block = match.group(0)
+        if media_dir or http_base_url:
+            block = resolve_media_script_src_for_sandbox(
+                block, media_dir, http_base_url=http_base_url
+            )
+        script_blocks.append(block)
+        return f"\x00ANKI_SB_SCRIPT_{len(script_blocks) - 1}\x00"
+
+    text = SCRIPT_BLOCK_RE.sub(_stash_script, str(raw_html))
+
+    # 2. 展开本地 <link rel="stylesheet"> 并改写内联 <style> 与 style="...url(...)..."（不内联字体数据）
+    text = _inline_or_rewrite_links_for_sandbox(
+        text, media_dir, http_base_url, extracted_fonts=collected_fonts
+    )
+
+    def _style_repl(match: re.Match) -> str:
+        full = match.group(0)
+        open_end = full.find(">")
+        close_start = full.rfind("<")
+        if open_end < 0 or close_start <= open_end:
+            return full
+        css_body = full[open_end + 1 : close_start]
+        if media_dir or http_base_url:
+            css_body = _expand_sandbox_css_recursive(
+                css_body,
+                media_dir,
+                http_base_url,
+                seen=set(),
+                depth=0,
+                inline_fonts=False,
+                extracted_fonts=collected_fonts,
+            )
+        return f"{full[: open_end + 1]}{css_body}{full[close_start:]}"
+
+    style_blocks: List[str] = []
+
+    def _stash_style(match: re.Match) -> str:
+        style_blocks.append(_style_repl(match))
+        return f"\x00ANKI_SB_STYLE_{len(style_blocks) - 1}\x00"
+
+    text = STYLE_BLOCK_RE.sub(_stash_style, text)
+
+    if media_dir or http_base_url:
+        text = resolve_media_img_src_for_webview(text, media_dir, http_base_url=http_base_url)
+        text = _rewrite_media_elements_for_sandbox(text, media_dir, http_base_url)
+        text = _INLINE_STYLE_ATTR_RE.sub(
+            lambda m: f"{m.group(1)}{m.group(2)}{_rewrite_css_urls(m.group(3), media_dir, http_base_url=http_base_url, inline_fonts_for_sandbox=False)}{m.group(2)}",
+            text,
+        )
+
     text = ANKI_PLAY_TAG_RE.sub(
         lambda m: (
-            f'<a href="#" class="soundLink replay-button" '
+            f'<a href="#" class="soundLink replay-button" data-anki-play="{html.escape(m.group(1).strip(), quote=True)}" '
             f'onclick="if(window.pycmd)window.pycmd(\x27play:{html.escape(m.group(1).strip())}\x27);return false;" '
             f'style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;'
             f'border-radius:999px;background:rgba(94,92,230,0.12);color:#5E5CE6;text-decoration:none;'
@@ -1631,20 +2515,226 @@ def resolve_media_for_sandbox(
     )
     text = ANKI_TTS_TAG_RE.sub("", text)
 
-    # 沙盒 HTML 里的 <style> / <script> 必须原样保留（模板脚本与样式表是 Track B 的
-    # 核心），所以这里走 preserve_style_blocks=True：只转换正文里的振假名，块内容不动。
-    # 之前用「按块手工 split 再拼」的写法，漏掉任何一类块（例如嵌套或大小写变体）
-    # 都会让整张样式表被 convert_furigana_to_ruby 静默删掉。
+    for idx, block in enumerate(style_blocks):
+        text = text.replace(f"\x00ANKI_SB_STYLE_{idx}\x00", block)
+    for idx, block in enumerate(script_blocks):
+        text = text.replace(f"\x00ANKI_SB_SCRIPT_{idx}\x00", block)
+
     text = convert_furigana_to_ruby(text, preserve_style_blocks=True)
-    return text.strip()
+    return text.strip(), _dedupe_font_specs(collected_fonts)
+
+
+def resolve_media_for_sandbox(
+    raw_html: str, media_dir: str = "", http_base_url: str = ""
+) -> str:
+    """为 Track B 沙盒 iframe 准备原始模板 HTML（保留 ``<script>``、内联 ``<style>``、``<link>`` 与全量媒体资源）。"""
+    return resolve_media_for_sandbox_with_fonts(
+        raw_html, media_dir, http_base_url=http_base_url
+    )[0]
+
+
+def compare_typed_answer_html(
+    col, expected: str, provided: str, combining: bool = True
+) -> str:
+    """使用 Anki 原生 ``col.compare_answer`` 比对输入答案，无 ``col`` 时提供同构字符级 Diff 回退。"""
+    exp_str = str(expected or "")
+    prov_str = str(provided or "")
+    if col is not None and hasattr(col, "compare_answer"):
+        try:
+            return str(col.compare_answer(exp_str, prov_str, combining=combining) or "")
+        except TypeError:
+            try:
+                return str(col.compare_answer(exp_str, prov_str) or "")
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    if not prov_str:
+        return f'<code id="typeans"><span class="typeMissed">{html.escape(exp_str)}</span></code>'
+    if prov_str == exp_str:
+        return f'<code id="typeans"><span class="typeGood">{html.escape(exp_str)}</span></code>'
+
+    sm = difflib.SequenceMatcher(None, prov_str, exp_str)
+    typed_parts: List[str] = []
+    corr_parts: List[str] = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        p_seg = html.escape(prov_str[i1:i2])
+        e_seg = html.escape(exp_str[j1:j2])
+        if tag == "equal":
+            typed_parts.append(f'<span class="typeGood">{p_seg}</span>')
+            corr_parts.append(f'<span class="typeGood">{e_seg}</span>')
+        elif tag == "replace":
+            if p_seg:
+                typed_parts.append(f'<span class="typeBad">{p_seg}</span>')
+            if e_seg:
+                corr_parts.append(f'<span class="typeMissed">{e_seg}</span>')
+        elif tag == "delete":
+            if p_seg:
+                typed_parts.append(f'<span class="typeBad">{p_seg}</span>')
+        elif tag == "insert":
+            if e_seg:
+                corr_parts.append(f'<span class="typeMissed">{e_seg}</span>')
+    return (
+        f'<code id="typeans">{"".join(typed_parts)}'
+        f'<br><span id="typearrow">&darr;</span><br>{"".join(corr_parts)}</code>'
+    )
+
+
+def _strip_expected_type_answer(raw_val: str) -> str:
+    text = SOUND_TAG_RE.sub("", str(raw_val or ""))
+    text = MEDIA_PLACEHOLDER_RE.sub("", text)
+    text = SCRIPT_BLOCK_RE.sub("", text)
+    text = STYLE_BLOCK_RE.sub("", text)
+    text = RUBY_RT_RE.sub("", text)
+    text = RUBY_RP_RE.sub("", text)
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", "", text)
+    return html.unescape(text).strip()
+
+
+def resolve_type_answer_tags(
+    raw_html: str,
+    card,
+    *,
+    is_question_side: bool,
+    col=None,
+    for_sandbox: bool = True,
+) -> str:
+    """将 Anki 原生 ``[[type:...]]`` / ``[[type:cloze:...]]`` / ``[[type:nc:...]]`` 标记转为输入框或比对槽。"""
+    if not raw_html or "[[type:" not in raw_html.lower():
+        return raw_html or ""
+
+    note = None
+    model: Dict[str, Any] = {}
+    card_ord = 1
+    if card is not None:
+        try:
+            card_ord = max(1, int(getattr(card, "ord", 0) or 0) + 1)
+        except Exception:
+            card_ord = 1
+        try:
+            note = card.note() if hasattr(card, "note") else None
+        except Exception:
+            note = None
+        try:
+            model = (
+                note.note_type()
+                if (note is not None and hasattr(note, "note_type"))
+                else (card.note_type() if hasattr(card, "note_type") else {})
+            ) or {}
+        except Exception:
+            model = {}
+
+    flds_meta = model.get("flds") or []
+
+    def _lookup_field(spec: str) -> tuple[str, bool, str, int, bool]:
+        fld = spec.strip()
+        combining = True
+        is_cloze_type = False
+        if fld.lower().startswith("nc:"):
+            combining = False
+            fld = fld[3:].strip()
+        if fld.lower().startswith("cloze:"):
+            is_cloze_type = True
+            fld = fld[6:].strip()
+
+        matched_meta = next(
+            (f for f in flds_meta if isinstance(f, dict) and str(f.get("name", "")) == fld),
+            None,
+        )
+        font_name = str((matched_meta or {}).get("font") or "Arial")
+        try:
+            font_size = int((matched_meta or {}).get("size") or 20)
+        except (TypeError, ValueError):
+            font_size = 20
+
+        raw_field_val: str | None = None
+        if note is not None:
+            try:
+                if hasattr(note, "__contains__") and fld in note:
+                    raw_field_val = str(note[fld] or "")
+                elif hasattr(note, "items"):
+                    for k, v in note.items():
+                        if str(k) == fld:
+                            raw_field_val = str(v or "")
+                            break
+            except Exception:
+                raw_field_val = None
+
+        if raw_field_val is None:
+            return "", combining, font_name, font_size, False
+
+        if is_cloze_type:
+            extracted = ""
+            if col is not None and hasattr(col, "extract_cloze_for_typing"):
+                try:
+                    extracted = str(col.extract_cloze_for_typing(raw_field_val, card_ord) or "")
+                except Exception:
+                    extracted = ""
+            if not extracted:
+                ans_parts = [
+                    strip_cloze_markup(ans)
+                    for _s, _e, ord_s, ans, _h in iter_cloze_spans(raw_field_val)
+                    if str(ord_s) == str(card_ord)
+                ]
+                extracted = ", ".join(p.strip() for p in ans_parts if p and p.strip())
+            raw_field_val = extracted
+
+        return _strip_expected_type_answer(raw_field_val), combining, font_name, font_size, True
+
+    text = raw_html
+    if not is_question_side:
+        hr_m = HR_ANSWER_RE.search(text)
+        if hr_m:
+            before_hr = text[: hr_m.start()]
+            after_hr = text[hr_m.end() :]
+            if TYPE_ANS_TAG_RE.search(before_hr) and TYPE_ANS_TAG_RE.search(after_hr):
+                text = TYPE_ANS_TAG_RE.sub("", before_hr) + text[hr_m.start() :]
+
+    def _repl(match: re.Match) -> str:
+        spec = match.group(1)
+        expected_plain, combining, font_name, font_size, found = _lookup_field(spec)
+        if not found or not expected_plain:
+            return ""
+        if not for_sandbox:
+            if is_question_side:
+                return ""
+            return f'<code class="typeans">{html.escape(expected_plain)}</code>'
+        safe_font = html.escape(font_name, quote=True)
+        escaped_exp = html.escape(expected_plain, quote=True)
+        comb_flag = "1" if combining else "0"
+        if is_question_side:
+            return (
+                '<center>'
+                f'<input type="text" id="typeans" data-anki-typeans="1" '
+                f'data-typeans-expected="{escaped_exp}" '
+                f'data-typeans-combining="{comb_flag}" '
+                f'autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" '
+                f'onkeypress="if(window._typeAnsPress)window._typeAnsPress(event);" '
+                f"style=\"font-family: '{safe_font}', sans-serif; font-size: {font_size}px;\">"
+                "</center>"
+            )
+        compared = compare_typed_answer_html(col, expected_plain, "", combining=combining)
+        return (
+            f'<div style="font-family: \'{safe_font}\', sans-serif; font-size: {font_size}px;">'
+            f'<span id="anki-studio-typeans-slot" class="anki-typeans-slot" '
+            f'data-typeans-expected="{escaped_exp}" '
+            f'data-typeans-combining="{comb_flag}">{compared}</span>'
+            "</div>"
+        )
+
+    return TYPE_ANS_TAG_RE.sub(_repl, text)
 
 
 class SandboxRender(NamedTuple):
-    """供 Track B 沙盒 iframe 渲染的正反面完整 HTML 与未裁剪模板样式表。"""
+    """供 Track B 沙盒 iframe 渲染的正反面完整 HTML、未裁剪模板样式表、头部脚本与字体元数据。"""
 
     question: str
     answer: str
     css: str
+    head_html: str = ""
+    fonts: Tuple[Dict[str, str], ...] = ()
 
 
 _SANDBOX_PROTECTED_BLOCK_RE = re.compile(
@@ -1701,10 +2791,10 @@ def _render_literal_cloze_for_sandbox(
 
 
 def render_sandbox_card_sides(
-    card, media_dir: str = "", http_base_url: str = "", raw_output=None
+    card, media_dir: str = "", http_base_url: str = "", raw_output=None, col=None
 ) -> SandboxRender:
     """使用 Anki 原生 ``card.render_output()`` 生成保留 ``<script>`` 与交互逻辑的沙盒 HTML。"""
-    empty = SandboxRender("", "", "")
+    empty = SandboxRender("", "", "", "")
     if card is None and raw_output is None:
         return empty
     output = raw_output
@@ -1720,6 +2810,7 @@ def render_sandbox_card_sides(
 
         is_io_card = False
         card_cloze_ord = 1
+        model_css = ""
         if card is not None:
             card_cloze_ord = max(1, int(getattr(card, "ord", 0) or 0) + 1)
             try:
@@ -1731,8 +2822,10 @@ def render_sandbox_card_sides(
                 )
                 if isinstance(model_obj, dict):
                     is_io_card = is_image_occlusion_model(model_obj)
+                    model_css = _as_text(model_obj.get("css", ""))
             except Exception:
                 is_io_card = False
+                model_css = ""
 
         if (
             not is_io_card
@@ -1749,14 +2842,36 @@ def render_sandbox_card_sides(
                     a_raw, cloze_ord=card_cloze_ord, is_question_side=False
                 )
 
-        q_html = resolve_media_for_sandbox(q_raw, media_dir, http_base_url=http_base_url)
-        a_html = resolve_media_for_sandbox(a_raw, media_dir, http_base_url=http_base_url)
-        css_out = (
-            build_sandbox_card_css(raw_css, media_dir, http_base_url=http_base_url)
-            if raw_css
-            else ""
+        if "[[type:" in q_raw.lower():
+            q_raw = resolve_type_answer_tags(
+                q_raw, card, is_question_side=True, col=col, for_sandbox=True
+            )
+        if "[[type:" in a_raw.lower():
+            a_raw = resolve_type_answer_tags(
+                a_raw, card, is_question_side=False, col=col, for_sandbox=True
+            )
+
+        q_html, q_fonts = resolve_media_for_sandbox_with_fonts(
+            q_raw, media_dir, http_base_url=http_base_url
         )
-        return SandboxRender(q_html, a_html, css_out)
+        a_html, a_fonts = resolve_media_for_sandbox_with_fonts(
+            a_raw, media_dir, http_base_url=http_base_url
+        )
+        effective_css = raw_css or model_css
+        css_out, css_fonts = (
+            build_sandbox_card_css_and_fonts(effective_css, media_dir, http_base_url=http_base_url)
+            if effective_css
+            else ("", ())
+        )
+        all_fonts = _dedupe_font_specs(list(css_fonts) + list(q_fonts) + list(a_fonts))
+        head_html = extract_model_css_script_html(
+            raw_css, media_dir, http_base_url=http_base_url
+        )
+        if not head_html and model_css and model_css != raw_css:
+            head_html = extract_model_css_script_html(
+                model_css, media_dir, http_base_url=http_base_url
+            )
+        return SandboxRender(q_html, a_html, css_out, head_html, all_fonts)
     except Exception:
         return empty
 

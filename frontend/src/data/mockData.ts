@@ -129,6 +129,7 @@ export const EMPTY_DASHBOARD: DashboardData = {
     dailyAverage: 0,
     retentionRate: 0,
     wowChange: '--',
+    wowDeltaPct: null,
     cells: generateEmptyHeatmap(),
   },
   weeklyRhythm: {
@@ -145,6 +146,10 @@ export const EMPTY_DASHBOARD: DashboardData = {
     longestSessionMinutes: 0,
   },
   advancedStats: EMPTY_ADVANCED_STATS,
+  studyGoals: {
+    logicalDate: '',
+    goals: [],
+  },
   lastRescueReceipt: null,
   dayBoundary: {
     available: false,

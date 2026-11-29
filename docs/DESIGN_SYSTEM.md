@@ -11,7 +11,7 @@
 Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，参考 Apple HIG、Linear、Radix Colors 与 Material 3 Dark Theme 的工程实践：
 
 1. **安静优先（Calm First）**：界面服务于每日复习专注力，拒绝游戏化噪音、夸张动效和高饱和霓虹色。
-2. **默认纯净，氛围可选**：官方默认强调色 `indigo`（经典蓝）严格保持**纯中性极简画布 + 零装饰插画**；其余 7 套强调色各自绑定一套低干扰轻纸感底色与微插画氛围。
+2. **默认纯净画布，伴读插画可开关**：官方默认强调色 `indigo`（经典蓝）保持**纯中性极简画布**，其余 7 套强调色各自绑定一套低干扰轻纸感底色；全套 8 种配色均默认开启统一伴读小猫插画（可在「设置 → 外观」中随时一键关闭）。
 3. **语义原生与桌面手感**：优先使用原生 Web 语义控件（`<dialog>`、`<fieldset>`、`<details>`、`<input type="range">`、`role="tablist"`），适配 macOS / Windows / Linux 快捷键、窗口拖拽与 RTL 阅读方向。
 4. **内容与界面隔离**：界面主题绝不污染用户的 Anki 笔记内容（如表格内联样式），也不破坏第三方复杂卡片模板的原生排版。
 
@@ -49,16 +49,37 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
 
 | ID | 名称 | Light `--brand` | Dark `--brand` | 浅色纸感氛围 (`data-accent`) | 插画包 (`IllustrationPackId`) |
 |---|---|---|---|---|---|
-| `indigo`（默认） | 经典蓝 · Studio Blue | `#3076C3` | `#3E8AD9` | 净白默认画布（`#F4F4F6` / `#FFFFFF`） | `none`（**严格零插画**） |
-| `emerald` | 松石绿 · Sage | `#247A4F` | `#359A67` | 温润鼠尾暖纸（`#F3F2EC` / `#FCFBF8`） | `botanical`（植物手账） |
-| `cyan` | 雾海蓝 · Ocean | `#2B7ABF` | `#3783C6` | 晴空微雾纸（`#EEF3F7` / `#FAFDFE`） | `cloudscape`（云端纸飞机） |
-| `rose` | 赤陶粉 · Rose | `#C44D6C` | `#CB5775` | 晨雾柔粉纸（`#F5F1F2` / `#FFFCFD`） | `neko`（橘猫伴读） |
-| `amber` | 琥珀金 · Ochre | `#9F5915` | `#CA7F33` | 暖棉手账纸（`#F5F1E9` / `#FFFDF8`） | `cafe`（窗边咖啡馆） |
-| `teal` | 峡湾青 · Fjord | `#1D757A` | `#2A9298` | 清岚淡青和纸（`#EDF2F1` / `#FAFDFC`） | `kyoto`（京都和纸） |
-| `violet` | 暮光紫 · Iris | `#7A50B6` | `#865EC2` | 星尘暮光纸（`#F2F1F7` / `#FDFCFF`） | `celestial`（星夜天文台） |
-| `slate` | 石墨灰 · Graphite | `#475569` | `#64748B` | 晨雾墨韵纸（`#F0F1F4` / `#FAFAFC`） | `library`（古典藏书阁） |
+| `indigo`（默认） | 经典蓝 · Studio Blue | `#3076C3` | `#3E8AD9` | 净白默认画布（`#F4F4F6` / `#FFFFFF`） | `unified`（伴读小猫 Anko，默认开启、可关闭） |
+| `emerald` | 松石绿 · Sage | `#247A4F` | `#359A67` | 温润鼠尾暖纸（`#F3F2EC` / `#FCFBF8`） | `unified`（伴读小猫 Anko，随主题色染色） |
+| `cyan` | 雾海蓝 · Ocean | `#2B7ABF` | `#3783C6` | 晴空微雾纸（`#EEF3F7` / `#FAFDFE`） | `unified`（伴读小猫 Anko，随主题色染色） |
+| `rose` | 赤陶粉 · Rose | `#C44D6C` | `#CB5775` | 晨雾柔粉纸（`#F5F1F2` / `#FFFCFD`） | `unified`（伴读小猫 Anko，随主题色染色） |
+| `amber` | 琥珀金 · Ochre | `#9F5915` | `#CA7F33` | 暖棉手账纸（`#F5F1E9` / `#FFFDF8`） | `unified`（伴读小猫 Anko，随主题色染色） |
+| `teal` | 峡湾青 · Fjord | `#1D757A` | `#2A9298` | 清岚淡青和纸（`#EDF2F1` / `#FAFDFC`） | `unified`（伴读小猫 Anko，随主题色染色） |
+| `violet` | 暮光紫 · Iris | `#7A50B6` | `#865EC2` | 星尘暮光纸（`#F2F1F7` / `#FDFCFF`） | `unified`（伴读小猫 Anko，随主题色染色） |
+| `slate` | 石墨灰 · Graphite | `#475569` | `#64748B` | 晨雾墨韵纸（`#F0F1F4` / `#FAFAFC`） | `unified`（伴读小猫 Anko，随主题色染色） |
 
 > **注意**：`index.css` 根节点上的 `#5B5BD6` 仅作为静态 CSS 兜底，实际运行时均由 `themeTokens.ts` 的 `indigo`（`#3076C3`）或其他所选强调色覆盖。
+
+### 2.6 伴读小猫「安扣（Anko）」视觉圣经与防跑偏铁律
+
+全站所有主题色共用同一套伴读小猫 **Anko（安扣）** 单色线稿插画（通过 CSS `mask-image` 随 `var(--brand-text)` 动态染色）。为杜绝不同场景画风割裂或出现违和的“萌系笑脸猫”，**任何新增或修改安扣插画的任务必须严格遵守以下规范**：
+
+1. **视觉基准锚点（必看）**：动笔或生成前，必须先用视觉工具查看已有基准定稿图：
+   - [`frontend/src/assets/illustrations/greeting/greeting-unified-2x.png`](../frontend/src/assets/illustrations/greeting/greeting-unified-2x.png)
+   - [`frontend/src/assets/illustrations/celebration/celebration-unified-2x.png`](../frontend/src/assets/illustrations/celebration/celebration-unified-2x.png)
+2. **四大不可动摇的角色特征（正例）**：
+   - **画风**：稚拙手绘黑色记号笔/针管笔简笔线稿（David Shrigley 风格），线条略带手作质朴感、留白克制、轮廓简练（绝非圆润光滑的二次元矢量插画）。**毛发清爽原则**：猫身体内部保持干净纯白留白（**禁止**在额头、胸口、肚皮、四肢内部画杂乱的短毛碎线/排线造成“脏感”），仅在外轮廓的头顶、脸颊与尾巴保留少量轻巧的小毛簇以体现呆萌特色。
+   - **眼镜**：**超大细线圆框眼镜，镜框宽度明显大于猫脸两颊**；镜腿简短平直或微倾（**禁止**画成艺术花体/卷曲打结镜腿）。
+   - **眼睛与鼻子**：极小实心黑豆豆眼（打盹/闭眼态用极简微弯或平直线）+ 极小黑点/短横鼻头。
+   - **嘴巴（最高红线）**：**始终保持呆萌、不笑的倒 V 形小嘴（`^`）**。哪怕在庆祝、禅修、喝茶场景下，安扣也靠动作和道具表达情绪，面部维持标志性的冷幽默呆萌表情。
+3. **严格禁止的反例（一票否决）**：
+   - **严禁笑脸嘴**：禁止出现 `ω` / `w` / 上扬弧线微笑嘴、张嘴大笑或吐舌。
+   - **严禁画风漂移**：禁止画成日系萌宠、毛茸茸大蓬松尾巴、大实心三角鼻、腮红或粗细变化剧烈的卡通矢量画。
+4. **标准提示词锚点（生成新场景时必须沿用）**：
+   > Naive minimalist black felt-tip ink doodle on pure white background, David Shrigley-inspired scruffy hand-drawn cat named Anko with slightly messy short fur and spiky ears, wearing oversized thin round wire-frame glasses wider than its cheeks with simple straight arms, tiny solid black dot eyes, tiny dot nose, and a deadpan unsmiling inverted-V (`^`) mouth. Strictly NO smiling `w` or `ω` mouth, NO anime/kawaii style, NO curled glasses arms, NO shading, NO gray tones, pure black ink lines only.
+5. **验收与资源管线规范**：
+   - 生成后**必须视觉逐张复核**嘴巴、眼镜比例与画风，确认零笑脸、零跑偏后再入库。
+   - 统一提取为纯黑透明 Alpha 蒙版，按 `1x`/`2x` 尺寸输出为 **4-bit 索引透明 PNG（ColorType 3，16 级 Alpha 调色板）**，禁止直接入库未经压缩的 32-bit RGBA 大图。
 
 ### 2.4 语义状态色与 WCAG AA 对比度
 
@@ -70,6 +91,7 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
 | Warning（困难/提醒） | `#CC7A25` / `#E0933E` | `#FDF3E7` / `rgba(224,147,62,0.16)` | `#A25810` / `#F0A854` |
 | Success（良好/完成） | `#2F9461` / `#3FAE78` | `#EAF6F0` / `rgba(63,174,120,0.16)` | `#1F7A4D` / `#4CC38A` |
 | Info（简单/信息） | `#2B7ABF` / `#4693D6` | `#EBF4FC` / `rgba(70,147,214,0.16)` | `#2266A3` / `#66ACEA` |
+| Violet（未到期复习队列） | `#8854C0` / `#A57CE0` | `#F3EEFA` / `rgba(165,124,224,0.16)` | `#6B3DA3` / `#C4A6F5` |
 
 ### 2.5 牌组卡单色源派生规则
 
@@ -181,6 +203,26 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
 - **显式属性与合成层优先**：优先声明具体合成层属性（`transform`、`opacity`）与颜色属性，全站保持 `0` 处 `transition-all`；主/次/幽灵按钮在 `:active:not(:disabled)` 施加轻微缩放按压触感。
 - **减弱动态效果（Opt-in 优先）**：新增空间位移、缩放或弹簧动效优先包裹在 `@media (prefers-reduced-motion: no-preference)` 内，确保 `reduce` 模式下自动直达最终态且不隐藏内容，仅保留温和的颜色/透明度反馈。
 
+### 5.3 多步骤弹窗与分步展示转场（View Transitions）
+
+> 标杆实现：[`WhatsNewModal.tsx`](../frontend/src/components/common/WhatsNewModal.tsx)、[`viewTransition.ts`](../frontend/src/utils/viewTransition.ts)（`runWhatsNewSlideTransition`）、[`index.css`](../frontend/src/index.css)（`whats-new-*` 转场规则）
+
+在固定外壳内切换步骤或图文页（如「新版亮点」、多步引导向导）时，必须遵循以下编排规范，保证从容、稳定、无重影撞车：
+
+1. **冻结外壳与遮罩（零闪烁）**：优先使用带 `types` 的 `startViewTransition` 配合 `:active-view-transition-type(...)` 区分方向；在回退到 `document.startViewTransition` 的运行时（如 QtWebEngine），**必须**对该转场类型显式冻结根节点（`::view-transition-old(root), ::view-transition-new(root) { animation: none; }`），确保弹窗边框、暗幕遮罩、版本号徽章与底栏纹丝不动。
+2. **先退场、微停顿、再错峰滑入（杜绝双影相撞与过快闪切）**：
+   - **禁止**让新旧两页在 `0ms` 同速对撞，也**禁止**用短时长前冲曲线（如 `280ms` 瞬间闪切）破坏从容节奏。
+   - **旧页退场**：`180ms` + `cubic-bezier(0.4, 0, 0.6, 1)` 平顺淡出并轻退（视觉区 `±0.875rem` + `scale(0.975)`，文案区 `±0.625rem`）。
+   - **视觉主区入场**：停顿 `90ms` 后以 `460ms` + `var(--ease-spring-gentle)`（临界阻尼无回弹弹簧，零初速起手）滑入（`±1.25rem → 0`，`scale(0.975 → 1)`）。
+   - **文案区错峰跟进**：比视觉主区晚 `45ms`（`135ms` 延迟、`440ms` + `var(--ease-spring-gentle)`，`±0.875rem → 0`），拉开柔和的视觉层次。
+   - **分页指示器同拍**：底部进度胶囊等指示控件同步使用 `340ms var(--ease-spring-gentle)`，与翻页节奏一致。
+3. **杜绝文字拉伸与高度跳动**：
+   - 文本快照容器**必须**显式声明 `::view-transition-old/new(<copy>) { height: auto; width: 100%; }`，覆盖浏览器默认 `height: 100%` 导致的字形纵向压扁/拉伸变形。
+   - 外层正文区预留充足 `min-block-size` 使各页高度稳定；视觉主区显式 `inline-size: 100%`，避免轻滑时插画边缘被裁切。
+4. **渐进回退、RTL 与减弱动态**：
+   - 不支持 View Transitions / `:active-view-transition-type()` 时，回退到同曲线、同 `+45ms` 错峰的纯 CSS 合成层 `@keyframes`（`data-slide-dir`）。
+   - 方向判断必须随 RTL 语言镜像反转；`@media (prefers-reduced-motion: reduce)` 下关闭空间位移与 View Transition 动画，仅保留即时切换。
+
 ---
 
 ## 6. 核心组件规范
@@ -229,6 +271,7 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
 
 - **输入框**：使用 `.settings-text-input`（边框清晰、聚焦时 `border-color: var(--brand)` + `3px` 品牌光环）。
 - **下拉选择器**：全站严禁直接使用原生 `<select>`（Anki QtWebEngine Chromium 版本低于 `appearance: base-select` 支持线，会弹出割裂的原生系统白底菜单）；统一使用 [`StudioSelect.tsx`](../frontend/src/components/common/StudioSelect.tsx)（`role="combobox"` + Portal `role="listbox"` + `useFloatingPosition` 边缘自动翻转 + 选项数 ≥ 10 时自动启用内置搜索过滤 + 品牌柔和选中态与勾选图标）。
+- **日期选择器**：全站严禁使用原生 `<input type="date|time|datetime-local|month|week">` 或 `showPicker()`（macOS Qt6 `libqcocoa` 在处理 QtWebEngine 原生日历浮窗的 `QAccessible::TableCellInterface` 时存在空指针解引用 `SIGSEGV` 闪退）；统一使用 [`StudioDatePicker.tsx`](../frontend/src/components/common/StudioDatePicker.tsx)（纯 CSS Grid + 标准 `<button>` 网格，严禁 `<table>` / `role="gridcell"`，支持 `<dialog>` Top Layer Portal、年月快速跳转、16 语种与 RTL 适配）。
 - **单选与分段控制**：单选组使用语义 `<fieldset>` + 原生 `<input type="radio">`，多档数值（如缩放比例）使用 `.settings-segmented-bar` + `.settings-segmented-option`。
 - **滑块**：使用原生 `<input type="range">`，通过 CSS 变量驱动已填充轨道进度并支持 `:dir(rtl)` 镜像（参考 `.avatar-crop-slider`）。
 - **折叠面板**：次级多选项（如 16 语种选择器）优先使用原生 `<details>` 渐进展开，避免视觉堆砌。
@@ -287,7 +330,9 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
 以下约束已固化到自动化静态审计脚本（[`tests/scenarios/frontend_audit.py`](../tests/scenarios/frontend_audit.py)）与单元测试中，违反将直接阻塞构建门禁：
 
 1. **事件目标防御**：严禁在 `frontend/src/utils/domTarget.ts` 之外直接调用 `.closest(`（Windows/WebView 下 `event.target` 可能是 `document` 或文本节点导致运行时崩溃）；统一使用 `getClosestFromTarget` 和 `isTypingTarget`。
-2. **第三方卡片模板隔离**：`.anki-native-card` 与卡片库预览容器内的第三方 HTML 已通过 `index.css` 还原 `border-style: none` 和 `img, svg { display: inline-block }`，避免 Tailwind Preflight 破坏用户自带的词典/卡片模板样式。
+2. **第三方卡片模板与原生等价沙盒（Track B 默认）**：
+   - 复习模式（`ReviewerView` / `ZenReviewView`）、编辑器实时预览（`CardEditorModal`）与搜索预览（`CommandPaletteModal`）默认启用 **原生沙盒高保真引擎（`compatMode: true` / `cardRenderMode: "native"`）**，通过 `<SandboxCardFrame>` 在 `<iframe sandbox="allow-scripts">` 内完整还原 Anki 原生 `@font-face`、脚本、MathJax/KaTeX（含 `mhchem`）、`[[type:...]]` 与 TTS 音频，并可在显示设置中切换为「极简统一排版（`minimal`）」。
+   - `.anki-native-card` 与卡片库预览容器内的第三方 HTML 已通过 `index.css` 还原 `border-style: none` 和 `img, svg { display: inline-block }`，避免 Tailwind Preflight 破坏极简/静态模式下的词典与卡片模板样式。
 3. **笔记数据纯净**：
    - 富文本挖空序列化必须走 `serializeFromWysiwyg` 并保留 `innerHTML`，禁止退回 `textContent`。
    - 编辑器生成的表格内联样式（[`editorTable.ts`](../frontend/src/utils/editorTable.ts)）禁止引用 `isDark`，必须自带独立高对比表头文字色，避免在 Anki 原生白底中不可见。

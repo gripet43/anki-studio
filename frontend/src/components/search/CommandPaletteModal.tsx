@@ -1,7 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  callAnki,
+  isAnkiNativeEnv,
+  type CardSandboxPreviewData,
+} from '../../bridge/pycmd';
 import { usePresence } from '../../hooks/usePresence';
 import { Tooltip } from '../common/Tooltip';
-import { CloseIcon } from '../common/Icons';
+import { CloseIcon, SpinnerIcon } from '../common/Icons';
+import { SandboxCardFrame } from '../reviewer/SandboxCardFrame';
 import { formatShortcut, translate } from '../../i18n/translations';
 import {
   appActions,
@@ -47,12 +53,28 @@ function extractCopyableText(htmlContent?: string, fallbackPlain?: string): stri
   }
 }
 
+/**
+ * Formats an Anki search operator term (`deck:` / `tag:`), quoting values that
+ * contain whitespace or Anki search syntax characters (`"`, `\`, `(`, `)`) so
+ * multi-word deck names like `"4000 Words"` are not split into separate tokens.
+ */
+export function formatAnkiSearchFilter(prefix: 'deck' | 'tag', rawValue: string): string {
+  const value = String(rawValue || '').trim();
+  if (!value) return `${prefix}:`;
+  if (/[\s"\\()]/.test(value)) {
+    const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return `${prefix}:"${escaped}"`;
+  }
+  return `${prefix}:${value}`;
+}
+
 export const CommandPaletteModal: React.FC = () => {
   const {
     cmdKOpen,
     cmdKQuery,
     cmdKSelectedIndex,
     cmdKResults,
+    cmdKTotalCount,
     cmdKCardStyles,
     cmdKFrontCardStyles,
     cmdKSearching,
@@ -66,15 +88,19 @@ export const CommandPaletteModal: React.FC = () => {
     resolvedLang,
     envInfo,
     showShortcutHints,
+    compatMode,
   } = useAppStore();
 
   const [copiedSide, setCopiedSide] = useState<'front' | 'back' | 'all' | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const previewCacheRef = useRef<Map<string, CardSandboxPreviewData>>(new Map());
+  const [cmdKPreview, setCmdKPreview] = useState<CardSandboxPreviewData | null>(null);
   const lastOpenSnapshotRef = useRef<{
     query: string;
     selectedIndex: number;
     results: LibraryCardItem[];
+    totalCount: number;
     cardStyles: Record<string, string>;
     frontCardStyles: Record<string, string>;
     searching: boolean;
@@ -86,6 +112,7 @@ export const CommandPaletteModal: React.FC = () => {
       query: cmdKQuery,
       selectedIndex: cmdKSelectedIndex,
       results: cmdKResults,
+      totalCount: cmdKTotalCount,
       cardStyles: cmdKCardStyles,
       frontCardStyles: cmdKFrontCardStyles,
       searching: cmdKSearching,
@@ -99,6 +126,7 @@ export const CommandPaletteModal: React.FC = () => {
     ? cmdKSelectedIndex
     : lastOpenSnapshotRef.current?.selectedIndex ?? 0;
   const renderResults = cmdKOpen ? cmdKResults : lastOpenSnapshotRef.current?.results ?? [];
+  const renderTotalCount = cmdKOpen ? cmdKTotalCount : lastOpenSnapshotRef.current?.totalCount ?? 0;
   const renderCardStyles = cmdKOpen
     ? cmdKCardStyles
     : lastOpenSnapshotRef.current?.cardStyles ?? {};
@@ -119,7 +147,42 @@ export const CommandPaletteModal: React.FC = () => {
 
   const hasQuery = renderQuery.trim().length > 0;
   const displayedResults = hasQuery ? renderResults : [];
+  const effectiveTotalCount = Math.max(renderTotalCount, displayedResults.length);
   const activeCard = displayedResults[renderSelectedIndex] || displayedResults[0] || null;
+  const activeCardId = activeCard?.id ? String(activeCard.id) : '';
+
+  useEffect(() => {
+    if (!cmdKOpen || !activeCardId || !compatMode || !isAnkiNativeEnv()) {
+      setCmdKPreview(null);
+      return;
+    }
+    const cached = previewCacheRef.current.get(activeCardId);
+    if (cached) {
+      setCmdKPreview(cached);
+      return;
+    }
+    let cancelled = false;
+    setCmdKPreview(null);
+    void callAnki<CardSandboxPreviewData>('get_card_preview', { cardId: activeCardId }).then(
+      (res) => {
+        if (cancelled) return;
+        if (res && res.available) {
+          previewCacheRef.current.set(activeCardId, res);
+          setCmdKPreview(res);
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [cmdKOpen, activeCardId, compatMode]);
+
+  const useSandboxPreview = Boolean(
+    compatMode &&
+      cmdKPreview?.available &&
+      String(cmdKPreview.cardId || '') === activeCardId &&
+      (cmdKPreview.sandboxFrontHtml || cmdKPreview.sandboxBackHtml)
+  );
 
   // 卡包自带的作用域模板 CSS（后端按卡型去重后随搜索结果一起给）。
   // 没有它，右侧预览就只是把卡包 HTML 原样摊开——柯林斯的色条、词性小标签、
@@ -159,7 +222,9 @@ export const CommandPaletteModal: React.FC = () => {
   };
 
   // Dynamic filter pills bound to actual existing tags and decks
-  const quickSearchPills = useMemo<Array<{ label: string; query: string; icon: React.ReactNode }>>(() => {
+  const quickSearchPills = useMemo<
+    Array<{ id: string; label: string; query: string; icon: React.ReactNode }>
+  >(() => {
     const firstTag = libraryAllTags && libraryAllTags.length > 0 ? libraryAllTags[0] : null;
     const tagIcon = (
       <svg className="w-3 h-3 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -168,8 +233,13 @@ export const CommandPaletteModal: React.FC = () => {
       </svg>
     );
     const tagPill = firstTag
-      ? { label: `#${firstTag}`, query: `tag:${firstTag}`, icon: tagIcon }
-      : { label: t('tagFilterLabel'), query: 'tag:', icon: tagIcon };
+      ? {
+          id: 'tag',
+          label: `#${firstTag}`,
+          query: formatAnkiSearchFilter('tag', firstTag),
+          icon: tagIcon,
+        }
+      : { id: 'tag', label: t('tagFilterLabel'), query: 'tag:', icon: tagIcon };
 
     const firstDeck = decks && decks.length > 0 ? decks[0] : null;
     const deckIcon = (
@@ -179,14 +249,16 @@ export const CommandPaletteModal: React.FC = () => {
     );
     const deckPill = firstDeck
       ? {
+          id: 'deck',
           label: `${t('deckFilterLabel')} · ${firstDeck.name}`,
-          query: `deck:${firstDeck.name}`,
+          query: formatAnkiSearchFilter('deck', firstDeck.fullName || firstDeck.name),
           icon: deckIcon,
         }
-      : { label: t('deckFilterLabel'), query: 'deck:', icon: deckIcon };
+      : { id: 'deck', label: t('deckFilterLabel'), query: 'deck:', icon: deckIcon };
 
     return [
       {
+        id: 'due',
         label: t('statusDue'),
         query: 'is:due',
         icon: (
@@ -197,11 +269,36 @@ export const CommandPaletteModal: React.FC = () => {
         ),
       },
       {
+        id: 'new',
         label: t('statusNew'),
         query: 'is:new',
         icon: (
           <svg className="w-3 h-3 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+          </svg>
+        ),
+      },
+      {
+        id: 'buried',
+        label: t('statusBuried'),
+        query: 'is:buried',
+        icon: (
+          <svg className="w-3 h-3 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="5" rx="1" />
+            <path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9" />
+            <path d="M10 13h4" />
+          </svg>
+        ),
+      },
+      {
+        id: 'suspended',
+        label: t('statusSuspended'),
+        query: 'is:suspended',
+        icon: (
+          <svg className="w-3 h-3 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="10" y1="15" x2="10" y2="9" />
+            <line x1="14" y1="15" x2="14" y2="9" />
           </svg>
         ),
       },
@@ -467,13 +564,17 @@ export const CommandPaletteModal: React.FC = () => {
             </p>
 
             {/* Interactive Smart Quick Filter Pills */}
-            <div className="flex items-center justify-center gap-2 mt-4 flex-wrap max-w-[480px]">
+            <div className="flex items-center justify-center gap-2 mt-4 flex-wrap max-w-[560px]">
               {quickSearchPills.map((pill) => (
                 <button
-                  key={pill.label}
+                  key={pill.id}
                   type="button"
-                  onClick={() => appActions.searchCmdKDebounced(pill.query)}
-                  className={`h-7 px-3 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-[background-color,border-color,color,transform] cursor-pointer motion-safe:active:scale-[0.975] motion-safe:hover:scale-[1.03] ${
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    appActions.searchCmdKDebounced(pill.query, { immediate: true });
+                    searchInputRef.current?.focus();
+                  }}
+                  className={`h-7 px-3 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-[background-color,border-color,color,transform] cursor-pointer motion-safe:active:scale-[0.975] motion-safe:hover:scale-[1.03] focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2 ${
                     isDark
                       ? 'border-white/[0.08] bg-white/[0.04] text-[#D1D1D6] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-text)] hover:border-[var(--brand-border)]'
                       : 'border-black/[0.06] bg-black/[0.03] text-[#48484A] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-text)] hover:border-[var(--brand-border)] shadow-2xs'
@@ -483,6 +584,14 @@ export const CommandPaletteModal: React.FC = () => {
                   <span>{pill.label}</span>
                 </button>
               ))}
+            </div>
+          </div>
+        ) : displayedResults.length === 0 && renderSearching ? (
+          /* Calm Searching State — avoids flashing a false "No results" screen while IPC is in flight */
+          <div className="h-[410px] flex flex-col items-center justify-center text-center px-8 py-6 select-none gap-3">
+            <SpinnerIcon className="w-5 h-5 motion-safe:animate-spin text-[var(--brand-text)]" />
+            <div className="text-[13px] font-medium text-[var(--text-secondary)]">
+              {t('searchingShort')}
             </div>
           </div>
         ) : displayedResults.length === 0 ? (
@@ -511,13 +620,17 @@ export const CommandPaletteModal: React.FC = () => {
             <div className="text-[15px] font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F4F4F6]">
               {t('cmdKNoResultsTitle', { q: renderQuery })}
             </div>
-            <p className="text-[12px] text-[#8E8E93] mt-1.5 max-w-[320px] leading-relaxed">
+            <p className="text-[12px] text-[#8E8E93] mt-1.5 max-w-[340px] leading-relaxed text-pretty">
               {t('cmdKNoResultsSub')}
             </p>
             <div className="flex items-center gap-2.5 mt-4">
               <button
                 type="button"
-                onClick={() => appActions.searchCmdKDebounced('')}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  appActions.searchCmdKDebounced('');
+                  searchInputRef.current?.focus();
+                }}
                 className="btn-primary !h-8 !px-4 !text-[12px]"
               >
                 {t('clearSearchBtn')}
@@ -608,11 +721,18 @@ export const CommandPaletteModal: React.FC = () => {
                     cmdKOpen: false,
                     activeTab: 'library',
                   });
-                  appActions.searchLibraryDebounced({ query: querySnapshot });
+                  appActions.searchLibraryDebounced({
+                    query: querySnapshot,
+                    status: 'all',
+                    difficulty: 'all',
+                    flag: 'all',
+                    tag: 'all',
+                    deckId: 'all',
+                  });
                 }}
-                className="mt-2 py-1.5 text-center text-[11px] font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
+                className="mt-2 py-1.5 text-center text-[11px] font-medium text-[var(--brand-text)] hover:underline cursor-pointer tabular-nums"
               >
-                {t('cmdKViewAllInLibrary', { n: displayedResults.length })}
+                {t('cmdKViewAllInLibrary', { n: effectiveTotalCount.toLocaleString() })}
               </button>
             </div>
 
@@ -679,10 +799,31 @@ export const CommandPaletteModal: React.FC = () => {
                           })}
                         </div>
                         <div className="select-text cursor-text">
-                          {renderCardBody(
-                            activeCard.frontHtml || activeCard.front,
-                            'text-[15px] font-semibold leading-relaxed break-words text-[#1D1D1F] dark:text-[#F4F4F6]',
-                            'front'
+                          {useSandboxPreview && cmdKPreview ? (
+                            <SandboxCardFrame
+                              variant="preview"
+                              minHeightPx={120}
+                              cardId={`cmdk-front-${activeCardId}`}
+                              cardOrd={cmdKPreview.cardOrd}
+                              frontHtml={cmdKPreview.sandboxFrontHtml || ''}
+                              backHtml={cmdKPreview.sandboxFrontHtml || ''}
+                              cssText={cmdKPreview.sandboxCss || ''}
+                              headHtml={cmdKPreview.sandboxHeadHtml || ''}
+                              sandboxFonts={cmdKPreview.sandboxFonts}
+                              mediaHttpBaseUrl={
+                                cmdKPreview.sandboxMediaBaseUrl || envInfo.mediaHttpBaseUrl
+                              }
+                              preloadScripts={cmdKPreview.sandboxPreloadScripts}
+                              isFlipped={false}
+                              isDark={isDark}
+                              platform={envInfo.platform}
+                            />
+                          ) : (
+                            renderCardBody(
+                              activeCard.frontHtml || activeCard.front,
+                              'text-[15px] font-semibold leading-relaxed break-words text-[#1D1D1F] dark:text-[#F4F4F6]',
+                              'front'
+                            )
                           )}
                         </div>
                       </div>
@@ -706,9 +847,34 @@ export const CommandPaletteModal: React.FC = () => {
                           })}
                         </div>
                         <div className="select-text cursor-text">
-                          {renderCardBody(
-                            activeCard.backHtml || activeCard.back,
-                            'text-[13px] font-normal leading-relaxed break-words text-[#3A3A3C] dark:text-[#D1D1D6]'
+                          {useSandboxPreview && cmdKPreview ? (
+                            <SandboxCardFrame
+                              variant="preview"
+                              minHeightPx={120}
+                              cardId={`cmdk-back-${activeCardId}`}
+                              cardOrd={cmdKPreview.cardOrd}
+                              frontHtml={
+                                cmdKPreview.sandboxBackOnlyHtml || cmdKPreview.sandboxBackHtml || ''
+                              }
+                              backHtml={
+                                cmdKPreview.sandboxBackOnlyHtml || cmdKPreview.sandboxBackHtml || ''
+                              }
+                              cssText={cmdKPreview.sandboxCss || ''}
+                              headHtml={cmdKPreview.sandboxHeadHtml || ''}
+                              sandboxFonts={cmdKPreview.sandboxFonts}
+                              mediaHttpBaseUrl={
+                                cmdKPreview.sandboxMediaBaseUrl || envInfo.mediaHttpBaseUrl
+                              }
+                              preloadScripts={cmdKPreview.sandboxPreloadScripts}
+                              isFlipped={true}
+                              isDark={isDark}
+                              platform={envInfo.platform}
+                            />
+                          ) : (
+                            renderCardBody(
+                              activeCard.backHtml || activeCard.back,
+                              'text-[13px] font-normal leading-relaxed break-words text-[#3A3A3C] dark:text-[#D1D1D6]'
+                            )
                           )}
                         </div>
                       </div>
@@ -759,11 +925,11 @@ export const CommandPaletteModal: React.FC = () => {
             isDark ? 'border-[#262834] bg-[#14151B]' : 'border-[#EBEBF0] bg-[#FAFAFC]'
           }`}
         >
-          <span>
+          <span className="tabular-nums">
             {hasQuery && displayedResults.length > 0
-              ? t('matchedCountText', { n: displayedResults.length })
+              ? t('matchedCountText', { n: effectiveTotalCount.toLocaleString() })
               : !hasQuery
-              ? `${t('libraryTitle')}: ${libraryTotalCount || libraryCards.length || 0} ${t('cardsUnit')}`
+              ? `${t('libraryTitle')}: ${(libraryTotalCount || libraryCards.length || 0).toLocaleString()} ${t('cardsUnit')}`
               : ''}
           </span>
         </div>

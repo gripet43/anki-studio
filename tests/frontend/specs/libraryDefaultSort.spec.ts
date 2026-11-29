@@ -18,6 +18,7 @@ import {
   getNextTableSort,
   hasActiveLibraryFilters,
   LIBRARY_SORT_OPTIONS,
+  LIBRARY_STATUS_DOT_CLASSES,
   LibraryView,
   sortLibraryCards,
 } from '../../../frontend/src/components/search/LibraryView';
@@ -299,4 +300,23 @@ test('LibraryView renders newest label without Reset button by default and puts 
   } finally {
     setAppState(snapshot);
   }
+});
+
+test('all 7 Library status filter dots are strictly distinct and independent of --brand', () => {
+  const keys = Object.keys(LIBRARY_STATUS_DOT_CLASSES) as Array<keyof typeof LIBRARY_STATUS_DOT_CLASSES>;
+  equal(keys.length, 7, 'Library status filter must define all 7 status entries');
+  const values = Object.values(LIBRARY_STATUS_DOT_CLASSES);
+  equal(
+    new Set(values).size,
+    keys.length,
+    'Every status filter dot must have a unique visual color/shape signature (no duplicate dots)'
+  );
+  for (const [k, cls] of Object.entries(LIBRARY_STATUS_DOT_CLASSES)) {
+    ok(!cls.includes('--brand'), `Status dot "${k}" must not bind to --brand so accent switches never collide`);
+  }
+  ok(
+    LIBRARY_STATUS_DOT_CLASSES.all.includes('bg-transparent') &&
+      LIBRARY_STATUS_DOT_CLASSES.all.includes('border-'),
+    'Meta-filter "all" uses a hollow ring distinct from solid "buried" gray dot'
+  );
 });

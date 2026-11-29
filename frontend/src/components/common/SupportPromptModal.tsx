@@ -6,8 +6,15 @@ import {
   ANKIWEB_ADDON_URL,
   openExternalUrl,
   resolveFeedbackChannel,
+  resolveSupportPromptEyebrow,
+  scheduleExternalRateConfirmTransition,
 } from '../../utils/supportPrompt';
 import { CheckIcon, CloseIcon } from './Icons';
+import {
+  CelebrationIllustration,
+  hasIllustrationPack,
+  ThanksHeartIllustration,
+} from './ThemeIllustrations';
 
 type PromptStage = 'ask' | 'like' | 'confirming' | 'feedback' | 'thanks';
 type PromptVariant = 'default' | 'return_ask' | 'feedback_return';
@@ -98,8 +105,11 @@ export const SupportPromptModal: React.FC = () => {
   const {
     supportPromptModalOpen,
     supportPromptModalTestMode,
+    supportPromptModalSource,
     supportPrompt,
     resolvedLang,
+    accentColor,
+    showIllustrations,
     customNickname,
     dashboard,
   } = useAppStore();
@@ -122,6 +132,7 @@ export const SupportPromptModal: React.FC = () => {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const primaryActionRef = useRef<HTMLButtonElement | null>(null);
   const [stage, setStage] = useState<PromptStage>('ask');
+  const [openingAnkiWeb, setOpeningAnkiWeb] = useState(false);
   const [promptVariant, setPromptVariant] = useState<PromptVariant>(resolveInitialVariant);
   const stageRef = useRef<PromptStage>(stage);
   const wasOpenRef = useRef(false);
@@ -175,6 +186,7 @@ export const SupportPromptModal: React.FC = () => {
     if (supportPromptModalOpen) {
       if (!wasOpenRef.current) {
         setStage('ask');
+        setOpeningAnkiWeb(false);
         prevStageRef.current = 'ask';
         recordedOpenedRef.current = false;
         setPromptVariant(resolveInitialVariant());
@@ -198,12 +210,13 @@ export const SupportPromptModal: React.FC = () => {
     }
 
     wasOpenRef.current = false;
+    setOpeningAnkiWeb(false);
     if (dialog && dialog.open) {
       closeDialogTopLayer(dialog, 'done');
     }
   }, [supportPromptModalOpen, presence.mounted, resolveInitialVariant, closeDialogTopLayer]);
 
-  // Move focus cleanly to the new stage heading after in-dialog step transitions
+  // Move focus cleanly to the new stage heading after active in-dialog step transitions
   useEffect(() => {
     if (!supportPromptModalOpen) {
       prevStageRef.current = stage;
@@ -211,9 +224,26 @@ export const SupportPromptModal: React.FC = () => {
     }
     if (prevStageRef.current !== stage) {
       prevStageRef.current = stage;
-      headingRef.current?.focus({ preventScroll: true });
+      const canMoveFocus =
+        typeof document === 'undefined' ||
+        typeof document.hasFocus !== 'function' ||
+        document.hasFocus();
+      if (canMoveFocus) {
+        headingRef.current?.focus({ preventScroll: true });
+      }
     }
   }, [supportPromptModalOpen, stage]);
+
+  // Hybrid Step 2 -> Step 3 transition after launching AnkiWeb in external browser:
+  // keeps Step 2 & Rate This guide visible during browser launch, advances immediately on
+  // focus return after >= 2s, or quietly falls back at 5s.
+  useEffect(() => {
+    if (!supportPromptModalOpen || stage !== 'like' || !openingAnkiWeb) return;
+    return scheduleExternalRateConfirmTransition(() => {
+      setOpeningAnkiWeb(false);
+      setStage('confirming');
+    });
+  }, [supportPromptModalOpen, stage, openingAnkiWeb]);
 
   // Native <dialog> close / cancel listeners (Esc & Close button only; no backdrop light-dismiss)
   useEffect(() => {
@@ -279,13 +309,24 @@ export const SupportPromptModal: React.FC = () => {
 
   const feedbackTarget = resolveFeedbackChannel(resolvedLang);
   const rawStreakDays = dashboard.streak?.current ?? 0;
-  const displayStreakDays = supportPromptModalTestMode
-    ? Math.max(rawStreakDays, 3)
-    : rawStreakDays;
+  const rawActiveDays = supportPrompt.activeDays ?? 0;
+  const eyebrow = resolveSupportPromptEyebrow({
+    source: supportPromptModalSource,
+    streakDays: rawStreakDays,
+    activeDays: rawActiveDays,
+    testMode: supportPromptModalTestMode,
+  });
   const userDisplayName = (customNickname || dashboard.userName || '').trim();
-  const streakGreetingText = userDisplayName
-    ? t('supportPromptStreakGreeting', { name: userDisplayName, days: displayStreakDays })
-    : t('supportPromptStreakBadge', { days: displayStreakDays });
+  const eyebrowGreetingText =
+    eyebrow.kind === 'none'
+      ? ''
+      : eyebrow.kind === 'streak'
+      ? userDisplayName
+        ? t('supportPromptStreakGreeting', { name: userDisplayName, days: eyebrow.days })
+        : t('supportPromptStreakBadge', { days: eyebrow.days })
+      : userDisplayName
+      ? t('supportPromptActiveGreeting', { name: userDisplayName, days: eyebrow.days })
+      : t('supportPromptActiveBadge', { days: eyebrow.days });
   const showOptOut = !supportPromptModalTestMode && supportPrompt.promptCount >= 1;
   const showFinalNote =
     !supportPromptModalTestMode &&
@@ -295,6 +336,7 @@ export const SupportPromptModal: React.FC = () => {
   const canGoBack = stage === 'like' || stage === 'feedback' || stage === 'confirming';
   const showStepDots = stage === 'like' || stage === 'confirming';
   const handleBack = () => {
+    setOpeningAnkiWeb(false);
     if (stage === 'confirming') {
       setStage('like');
     } else {
@@ -359,8 +401,8 @@ export const SupportPromptModal: React.FC = () => {
                   decoding="async"
                   className="support-creator-avatar"
                 />
-                {displayStreakDays > 0 && (
-                  <p className="support-streak-eyebrow">{streakGreetingText}</p>
+                {eyebrowGreetingText && (
+                  <p className="support-streak-eyebrow">{eyebrowGreetingText}</p>
                 )}
                 {showFinalNote && (
                   <p className="support-final-note">{t('supportPromptFinalNote')}</p>
@@ -426,8 +468,8 @@ export const SupportPromptModal: React.FC = () => {
                   decoding="async"
                   className="support-creator-avatar"
                 />
-                {displayStreakDays > 0 && (
-                  <p className="support-streak-eyebrow">{streakGreetingText}</p>
+                {eyebrowGreetingText && (
+                  <p className="support-streak-eyebrow">{eyebrowGreetingText}</p>
                 )}
                 {showFinalNote && (
                   <p className="support-final-note">{t('supportPromptFinalNote')}</p>
@@ -515,9 +557,13 @@ export const SupportPromptModal: React.FC = () => {
 
           {stage === 'like' && (
             <div className="support-stage-stack">
-              <div className="support-like-hero-badge" aria-hidden="true">
-                <span className="support-like-hero-emoji">👍</span>
-              </div>
+              {hasIllustrationPack(accentColor, showIllustrations) ? (
+                <ThanksHeartIllustration accentColor={accentColor} />
+              ) : (
+                <div className="support-like-hero-badge" aria-hidden="true">
+                  <span className="support-like-hero-emoji">👍</span>
+                </div>
+              )}
 
               <div className="support-copy-block">
                 <h2
@@ -531,28 +577,39 @@ export const SupportPromptModal: React.FC = () => {
                 <p className="support-dialog-sub">{t('supportPromptLikeBody')}</p>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  openExternalUrl(ANKIWEB_ADDON_URL);
-                  if (!recordedOpenedRef.current) {
-                    recordedOpenedRef.current = true;
-                    appActions.recordSupportPromptOutcome('opened_unconfirmed');
-                  }
-                  setStage('confirming');
-                }}
-                className="support-modal-btn support-modal-btn--primary w-full"
-              >
-                <span className="support-modal-btn-label">
-                  {renderWithRateBadge(t('supportPromptLikeBtn'))}
-                </span>
-                <ExternalArrowIcon />
-              </button>
+              <div className="support-actions-stack">
+                <p className="support-like-step-note">
+                  {renderWithRateBadge(t('supportPromptLikeGuide'))}
+                </p>
+
+                <button
+                  type="button"
+                  disabled={openingAnkiWeb}
+                  aria-busy={openingAnkiWeb || undefined}
+                  onClick={() => {
+                    if (openingAnkiWeb) return;
+                    openExternalUrl(ANKIWEB_ADDON_URL);
+                    if (!recordedOpenedRef.current) {
+                      recordedOpenedRef.current = true;
+                      appActions.recordSupportPromptOutcome('opened_unconfirmed');
+                    }
+                    setOpeningAnkiWeb(true);
+                  }}
+                  className="support-modal-btn support-modal-btn--primary w-full"
+                >
+                  {openingAnkiWeb && <span className="support-btn-spinner" aria-hidden="true" />}
+                  <span className="support-modal-btn-label">
+                    {openingAnkiWeb ? t('supportPromptOpeningBtn') : t('supportPromptLikeBtn')}
+                  </span>
+                  {!openingAnkiWeb && <ExternalArrowIcon />}
+                </button>
+              </div>
 
               <div className="support-footer-links">
                 <button
                   type="button"
                   onClick={() => {
+                    setOpeningAnkiWeb(false);
                     appActions.recordSupportPromptOutcome('liked');
                     setStage('thanks');
                   }}
@@ -690,20 +747,24 @@ export const SupportPromptModal: React.FC = () => {
 
           {stage === 'thanks' && (
             <div className="support-stage-stack">
-              <div className="support-stage-emblem support-stage-emblem--success" aria-hidden="true">
-                <svg
-                  className="w-6 h-6"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <polyline points="20 6 9 17 4 12" className="animate-draw-check" />
-                </svg>
-              </div>
+              {hasIllustrationPack(accentColor, showIllustrations) ? (
+                <CelebrationIllustration accentColor={accentColor} />
+              ) : (
+                <div className="support-stage-emblem support-stage-emblem--success" aria-hidden="true">
+                  <svg
+                    className="w-6 h-6"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <polyline points="20 6 9 17 4 12" className="animate-draw-check" />
+                  </svg>
+                </div>
+              )}
 
               <div className="support-copy-block">
                 <h2

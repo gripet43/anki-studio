@@ -6,7 +6,7 @@ connects the <2ms pycmd IPC bridge, listens to Anki native lifecycle hooks
 (sync_did_finish, operation_did_execute, state_did_reset) for two-way live sync,
 and provides a 3-Layer Anti-Lost Safety Net to switch seamlessly between Anki Studio and native Anki:
   1. Global Hotkey: `Ctrl+Opt+M` (macOS) / `Ctrl+Alt+M` (Windows/Linux) with ApplicationShortcut context
-  2. Native Menu Bar & Tools Menu Actions: Top-level `🌟 Anki Studio` menu bar action + `切换 Anki Studio / 原生界面`
+  2. Native Menu Bar & Tools Menu Actions: Top-level `Anki Studio` menu bar action (with official prism QIcon) + `切换 Anki Studio / 原生界面`
   3. Native Top Toolbar Permanent Button: `[ Anki Studio Logo 进入 Anki Studio (Ctrl+Opt+M) ]` injected via `top_toolbar_did_init_links`
 """
 
@@ -34,6 +34,7 @@ from .bridge.router import BridgeRouter
 ADDON_DIR = Path(__file__).resolve().parent
 WEB_DIST_DIR = ADDON_DIR / "web"
 CONFIG_FILE = ADDON_DIR / "config.json"
+DEFAULT_CONFIG_FILE = ADDON_DIR / "config.default.json"
 
 # Comfortable default & minimum workspace dimensions so Windows first-run (683x609)
 # never crushes the multi-column modern dashboard into vertical single-character lines.
@@ -270,6 +271,59 @@ def _is_qt_linux_discrete_mouse_wheel(
     return (ax == 0 or abs(ax) % 120 == 0) and (ay == 0 or abs(ay) % 120 == 0)
 
 
+def _is_qt_windows_discrete_mouse_wheel(
+    raw_phase: Any,
+    pixel_delta: Any,
+    angle_delta: Any,
+    source: Any = None,
+) -> bool:
+    """Classifies a notched physical mouse wheel on Windows before Chromium DPI/line scaling.
+
+    Standard Windows mechanical mice send WM_MOUSEWHEEL / WM_MOUSEHWHEEL with
+    NoScrollPhase, null pixelDelta, and angleDelta in exact multiples of WHEEL_DELTA (120),
+    regardless of Windows display scaling (125%/150%) or 'lines to scroll' settings.
+    """
+    return _is_qt_linux_discrete_mouse_wheel(raw_phase, pixel_delta, angle_delta, source)
+
+
+def _is_qt_windows_precision_touchpad_wheel(
+    raw_phase: Any,
+    pixel_delta: Any,
+    angle_delta: Any,
+    source: Any = None,
+) -> bool:
+    """Identifies Windows Precision Touchpad wheel streams (sub-120 angleDelta or pixelDelta)."""
+    if not _is_qt_no_scroll_phase(raw_phase):
+        return False
+    if not _qt_point_is_nonzero(pixel_delta) and not _qt_point_is_nonzero(angle_delta):
+        return False
+    return not _is_qt_windows_discrete_mouse_wheel(raw_phase, pixel_delta, angle_delta, source)
+
+
+def _read_windows_touchpad_natural_scroll(winreg_mod: Any = None) -> bool:
+    """Reads Windows Precision Touchpad scrolling direction from HKCU registry.
+
+    Per Microsoft's Precision Touchpad spec (`ScrollDirection` DWORD under
+    `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad`):
+    - 0 (or absent, Windows default): 'Down motion scrolls up' (natural scrolling -> True)
+    - 1: 'Down motion scrolls down' (traditional scrolling -> False)
+    """
+    if winreg_mod is None:
+        if not sys.platform.startswith("win"):
+            return True
+        try:
+            import winreg as winreg_mod  # type: ignore[no-redef]
+        except Exception:
+            return True
+    try:
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad"
+        with winreg_mod.OpenKey(winreg_mod.HKEY_CURRENT_USER, key_path) as key:
+            val, _ = winreg_mod.QueryValueEx(key, "ScrollDirection")
+            return int(val) == 0
+    except Exception:
+        return True
+
+
 # Official Anki Studio dual-facet open knowledge prism SVG (mirrors AnkiStudioLogo.tsx)
 # styled in crisp dual-tone white for the native toolbar blue pill button.
 _NATIVE_TOOLBAR_LOGO_SVG = (
@@ -282,6 +336,83 @@ _NATIVE_TOOLBAR_LOGO_SVG = (
     "fill='#FFFFFF'/>"
     "</svg>"
 )
+
+# Official Anki Studio dual-facet open knowledge prism SVG (mirrors AnkiStudioLogo.tsx
+# 'brand' variant: #A1C1E4 left / #3076C3 right) for the native Qt menu bar QAction icon,
+# maintaining crisp contrast on both light and dark OS menu bars.
+_NATIVE_MENUBAR_LOGO_SVG = (
+    "<svg width='24' height='24' viewBox='0 0 24 24' fill='none' "
+    "xmlns='http://www.w3.org/2000/svg'>"
+    "<path d='M 3 7.53 L 10.85 4.27 L 10.85 19.85 L 3 16.47 Z' fill='#A1C1E4'/>"
+    "<path d='M 13.15 4.15 L 21 7.53 L 21 16.47 L 13.15 19.85 Z' fill='#3076C3'/>"
+    "</svg>"
+)
+
+
+def _build_menubar_logo_icon(
+    svg_markup: str = _NATIVE_MENUBAR_LOGO_SVG,
+    size: int = 16,
+) -> Optional[Any]:
+    """Builds a HiDPI QIcon from the official Anki Studio prism SVG, degrading cleanly without QtSvg."""
+    if not svg_markup:
+        return None
+    try:
+        from aqt.qt import QByteArray, QIcon, QPainter, QPixmap, Qt
+    except Exception:
+        return None
+
+    svg_bytes = svg_markup.encode("utf-8")
+
+    # Path 1: Prefer QSvgRenderer for crisp 2x HiDPI vector rasterization.
+    svg_renderer_cls = None
+    try:
+        from aqt.qt import QSvgRenderer as _QSvgRenderer  # type: ignore[attr-defined]
+
+        svg_renderer_cls = _QSvgRenderer
+    except Exception:
+        for mod_name in ("PyQt6.QtSvg", "PyQt5.QtSvg"):
+            try:
+                svg_mod = __import__(mod_name, fromlist=["QSvgRenderer"])
+                svg_renderer_cls = getattr(svg_mod, "QSvgRenderer", None)
+                if svg_renderer_cls is not None:
+                    break
+            except Exception:
+                continue
+
+    if svg_renderer_cls is not None:
+        try:
+            renderer = svg_renderer_cls(QByteArray(svg_bytes))
+            is_valid = getattr(renderer, "isValid", None)
+            if not callable(is_valid) or is_valid():
+                px_size = max(16, int(size) * 2)
+                pixmap = QPixmap(px_size, px_size)
+                transparent = getattr(getattr(Qt, "GlobalColor", Qt), "transparent", 0)
+                pixmap.fill(transparent)
+                painter = QPainter(pixmap)
+                try:
+                    antialias = getattr(getattr(QPainter, "RenderHint", QPainter), "Antialiasing", None)
+                    if antialias is not None and hasattr(painter, "setRenderHint"):
+                        painter.setRenderHint(antialias, True)
+                    renderer.render(painter)
+                finally:
+                    painter.end()
+                if hasattr(pixmap, "setDevicePixelRatio"):
+                    pixmap.setDevicePixelRatio(2.0)
+                return QIcon(pixmap)
+        except Exception:
+            pass
+
+    # Path 2: Fallback to Qt's built-in SVG imageformat plugin via QPixmap.loadFromData.
+    try:
+        pixmap = QPixmap()
+        if hasattr(pixmap, "loadFromData") and pixmap.loadFromData(svg_bytes, "SVG"):
+            is_null = getattr(pixmap, "isNull", None)
+            if not callable(is_null) or not is_null():
+                return QIcon(pixmap)
+    except Exception:
+        pass
+
+    return None
 
 
 def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
@@ -307,6 +438,38 @@ def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
         raise
 
 
+def _callable_accepts_positional_args(fn: Any) -> bool:
+    """Returns True if `fn` accepts at least one positional argument."""
+    try:
+        import inspect
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.VAR_POSITIONAL,
+        )
+        for p in sig.parameters.values()
+    )
+
+
+def _make_modern_on_prefs(orig_on_prefs: Any, host: Any):
+    """Wraps AnkiQt.onPrefs safely without forwarding Qt's QAction.triggered(bool) arg."""
+    orig_accepts_positional = _callable_accepts_positional_args(orig_on_prefs)
+
+    def modern_on_prefs(*args, **kwargs):
+        if host.is_modern_visible:
+            host._emit_js_event("anki:open-settings", {})
+            return None
+        if args and not kwargs and not orig_accepts_positional:
+            return orig_on_prefs()
+        return orig_on_prefs(*args, **kwargs)
+
+    return modern_on_prefs
+
+
 class AnkiModernHost:
     """Manages the full-screen modern Anki WebEngine overlay, preferences persistence, and 3-layer native switch."""
 
@@ -324,6 +487,8 @@ class AnkiModernHost:
         self._last_focus_rollover_check: float = 0.0
         self._wheel_phase_filter: Optional[Any] = None
         self._wheel_filter_targets: Any = weakref.WeakSet()
+        self._resize_filter: Optional[Any] = None
+        self._resize_filter_targets: List[Any] = []
         self._did_initial_expand: bool = bool(
             self.get_config().get("windowInitialExpandDone", False)
         )
@@ -348,19 +513,39 @@ class AnkiModernHost:
     def _read_raw_config(self) -> Dict[str, Any]:
         with self._config_lock:
             mw = self._get_active_mw()
+            mgr = getattr(mw, "addonManager", None) if mw else None
             try:
-                if mw and getattr(mw, "addonManager", None):
-                    cfg = mw.addonManager.getConfig(__name__)
+                if mgr is not None:
+                    cfg = mgr.getConfig(__name__)
                     if isinstance(cfg, dict):
                         return cfg
             except Exception:
                 pass
-            if CONFIG_FILE.exists():
+            # Clean Git clones omit gitignored `config.json`, causing Anki's
+            # `addonManager.getConfig()` to return None even when `meta.json` holds saved user config.
+            # Merge `config.default.json` + `addonMeta()["config"]` so preferences persist seamlessly.
+            fallback_cfg: Dict[str, Any] = {}
+            for candidate in (DEFAULT_CONFIG_FILE, CONFIG_FILE):
+                if candidate.exists():
+                    try:
+                        loaded = json.loads(candidate.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict):
+                            fallback_cfg.update(loaded)
+                    except Exception:
+                        pass
+            if mgr is not None:
                 try:
-                    return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+                    addon_id = (
+                        mgr.addonFromModule(__name__)
+                        if hasattr(mgr, "addonFromModule")
+                        else __name__
+                    )
+                    meta = mgr.addonMeta(addon_id) if hasattr(mgr, "addonMeta") else None
+                    if isinstance(meta, dict) and isinstance(meta.get("config"), dict):
+                        fallback_cfg.update(meta["config"])
                 except Exception:
                     pass
-            return {}
+            return fallback_cfg
 
     def _write_raw_config(self, raw_cfg: Dict[str, Any]) -> None:
         with self._config_lock:
@@ -500,7 +685,7 @@ class AnkiModernHost:
         self._ensure_rollover_watchers()
         self._schedule_next_rollover_shot()
 
-        # 4. Layer 3 Safety Net: Inject prominent "[ 🌟 进入 Anki Studio (Ctrl+Opt+M) ]" button into Anki native top toolbar
+        # 4. Layer 3 Safety Net: Inject prominent "[ Anki Studio Logo 进入 Anki Studio ]" button into Anki native top toolbar
         if hasattr(gui_hooks, "top_toolbar_did_init_links"):
             gui_hooks.top_toolbar_did_init_links.append(self._on_top_toolbar_init_links)
 
@@ -528,7 +713,12 @@ class AnkiModernHost:
         # even if QtWebEngine mouse input inside mw.toolbar.web is unavailable (e.g. QEMU VM).
         try:
             if hasattr(mw.form, "menubar") and mw.form.menubar is not None:
-                menubar_action = QAction("🌟 Anki Studio", mw)
+                menubar_action = QAction("Anki Studio", mw)
+                menubar_icon = _build_menubar_logo_icon()
+                if menubar_icon is not None:
+                    menubar_action.setIcon(menubar_icon)
+                    if hasattr(menubar_action, "setIconVisibleInMenu"):
+                        menubar_action.setIconVisibleInMenu(True)
                 menubar_action.setToolTip(f"{toggle_label} ({shortcut_hint})")
                 menubar_action.triggered.connect(self.toggle_modern_ui)
                 mw.form.menubar.addAction(menubar_action)
@@ -567,12 +757,7 @@ class AnkiModernHost:
                     pass
             if hasattr(mw, "onPrefs") and not getattr(mw, "_anki_modern_prefs_patched", False):
                 orig_on_prefs = mw.onPrefs
-
-                def modern_on_prefs(*args, **kwargs):
-                    if host.is_modern_visible:
-                        host._emit_js_event("anki:open-settings", {})
-                        return None
-                    return orig_on_prefs(*args, **kwargs)
+                modern_on_prefs = _make_modern_on_prefs(orig_on_prefs, host)
 
                 mw.onPrefs = modern_on_prefs
                 if pref_action is not None:
@@ -580,7 +765,7 @@ class AnkiModernHost:
                         pref_action.triggered.disconnect()
                     except Exception:
                         pass
-                    pref_action.triggered.connect(modern_on_prefs)
+                    pref_action.triggered.connect(lambda _checked=False: modern_on_prefs())
                 mw._anki_modern_prefs_patched = True
         except Exception:
             pass
@@ -1252,14 +1437,23 @@ class AnkiModernHost:
                 current_parent = self.webview.parent()
             except RuntimeError:
                 self.webview = None
+                self._wheel_phase_filter = None
+                self._wheel_filter_targets = weakref.WeakSet()
             else:
                 if target_parent is not None and current_parent is not target_parent:
                     try:
                         self.webview.setParent(target_parent)
                     except RuntimeError:
                         self.webview = None
+                        self._wheel_phase_filter = None
+                        self._wheel_filter_targets = weakref.WeakSet()
                 if self.webview is not None:
                     return self.webview
+
+        # Always start with a clean WheelPhaseFilter bound to the newly constructed WebView
+        # so Windows/Linux profile switches never reuse a Qt-deleted C++ event filter.
+        self._wheel_phase_filter = None
+        self._wheel_filter_targets = weakref.WeakSet()
 
         self.webview = AnkiWebView(parent=target_parent)
         self._webview_profile_key = resolve_profile_key(mw)
@@ -1329,11 +1523,20 @@ class AnkiModernHost:
                 "</body></html>"
             )
 
+        if self._resize_filter is not None:
+            for prev_target in list(self._resize_filter_targets):
+                try:
+                    prev_target.removeEventFilter(self._resize_filter)
+                except Exception:
+                    pass
+            self._resize_filter_targets = []
         resize_filter = self._create_resize_filter(mw)
         mw.installEventFilter(resize_filter)
+        self._resize_filter_targets = [mw]
         if target_parent is not None and target_parent is not mw:
             try:
                 target_parent.installEventFilter(resize_filter)
+                self._resize_filter_targets.append(target_parent)
             except Exception:
                 pass
         self._attach_wheel_phase_filter(self.webview)
@@ -1349,12 +1552,30 @@ class AnkiModernHost:
             return
 
         host = self
+        if self._wheel_phase_filter is not None:
+            try:
+                # Probe C++ QObject liveness; deleted filters raise RuntimeError on parent().
+                _ = self._wheel_phase_filter.parent()
+            except RuntimeError:
+                self._wheel_phase_filter = None
+                self._wheel_filter_targets = weakref.WeakSet()
+
         if self._wheel_phase_filter is None:
             state: Dict[str, Any] = {
                 "phase": None,
                 "begin_ts": None,
                 "begin_wall": 0.0,
+                "last_touchpad_wall": 0.0,
+                "last_inverted": None,
+                "win_dir_checked_wall": 0.0,
+                "win_natural_scroll": True,
             }
+
+            def _resolve_win_natural_scroll(now_mono: float) -> bool:
+                if (now_mono - state["win_dir_checked_wall"]) >= 5.0:
+                    state["win_natural_scroll"] = _read_windows_touchpad_natural_scroll()
+                    state["win_dir_checked_wall"] = now_mono
+                return bool(state["win_natural_scroll"])
 
             class WheelPhaseFilter(QObject):
                 def eventFilter(self, obj, event):
@@ -1376,12 +1597,15 @@ class AnkiModernHost:
                         try:
                             raw_phase = event.phase() if hasattr(event, "phase") else None
                             phase = _normalize_qt_wheel_phase(raw_phase)
+                            is_win_host = sys.platform.startswith("win")
+                            now = time.monotonic()
                             if phase is None:
-                                # On macOS and Linux, isolate external notched physical mouse wheels
-                                # (NoScrollPhase + null pixelDelta + non-zero angleDelta) from trackpad swipes.
+                                # On macOS, Linux, and Windows, isolate external notched physical mouse
+                                # wheels (NoScrollPhase + null pixelDelta + 120-unit angleDelta) from
+                                # precision trackpad swipes before Chromium DPI/line scaling.
                                 is_mac_host = sys.platform.startswith("darwin")
                                 is_linux_host = sys.platform.startswith("linux")
-                                if is_mac_host or is_linux_host:
+                                if is_mac_host or is_linux_host or is_win_host:
                                     px_delta = (
                                         event.pixelDelta()
                                         if hasattr(event, "pixelDelta")
@@ -1395,6 +1619,49 @@ class AnkiModernHost:
                                     ev_source = (
                                         event.source() if hasattr(event, "source") else None
                                     )
+                                    if is_win_host:
+                                        if _is_qt_windows_precision_touchpad_wheel(
+                                            raw_phase, px_delta, ang_delta, ev_source
+                                        ):
+                                            state["last_touchpad_wall"] = now
+                                            qt_inv = (
+                                                bool(event.inverted())
+                                                if hasattr(event, "inverted")
+                                                else False
+                                            )
+                                            inverted = (
+                                                True
+                                                if qt_inv
+                                                else _resolve_win_natural_scroll(now)
+                                            )
+                                            if (
+                                                state["phase"] != "touchpad"
+                                                or state["last_inverted"] != inverted
+                                            ):
+                                                state["phase"] = "touchpad"
+                                                state["last_inverted"] = inverted
+                                                host._emit_js_event(
+                                                    "anki:wheel-phase",
+                                                    {"phase": "touchpad", "inverted": inverted},
+                                                )
+                                        elif _is_qt_windows_discrete_mouse_wheel(
+                                            raw_phase, px_delta, ang_delta, ev_source
+                                        ):
+                                            # Guard against a fast Precision Touchpad frame passing
+                                            # through an exact 120-unit delta mid-swipe.
+                                            in_touchpad_grace = (
+                                                state["phase"] == "touchpad"
+                                                and (now - state["last_touchpad_wall"]) < 0.45
+                                            )
+                                            if not in_touchpad_grace and state["phase"] != "mouse":
+                                                state["phase"] = "mouse"
+                                                state["last_inverted"] = False
+                                                host._emit_js_event(
+                                                    "anki:wheel-phase",
+                                                    {"phase": "mouse", "inverted": False},
+                                                )
+                                        return False
+
                                     is_mouse = (
                                         _is_qt_discrete_mouse_wheel(
                                             raw_phase, px_delta, ang_delta, ev_source
@@ -1437,10 +1704,15 @@ class AnkiModernHost:
                                 # unlock JS trackpad handling immediately.
                                 if state["phase"] == "mouse":
                                     state["phase"] = "update"
-                                    inverted = (
+                                    qt_inv = (
                                         bool(event.inverted())
                                         if hasattr(event, "inverted")
                                         else False
+                                    )
+                                    inverted = (
+                                        (True if qt_inv else _resolve_win_natural_scroll(now))
+                                        if is_win_host
+                                        else qt_inv
                                     )
                                     host._emit_js_event(
                                         "anki:wheel-phase",
@@ -1451,7 +1723,6 @@ class AnkiModernHost:
                                 return False
 
                             ts = int(event.timestamp()) if hasattr(event, "timestamp") else 0
-                            now = time.monotonic()
                             if phase == "begin":
                                 if ts and state["begin_ts"] == ts:
                                     return False
@@ -1463,8 +1734,13 @@ class AnkiModernHost:
                                 return False
 
                             state["phase"] = phase
-                            inverted = (
+                            qt_inv = (
                                 bool(event.inverted()) if hasattr(event, "inverted") else False
+                            )
+                            inverted = (
+                                (True if qt_inv else _resolve_win_natural_scroll(now))
+                                if is_win_host
+                                else qt_inv
                             )
                             host._emit_js_event(
                                 "anki:wheel-phase",
@@ -1522,8 +1798,13 @@ class AnkiModernHost:
                     and host.webview
                     and host.is_modern_visible
                 ):
-                    target = host.webview.parent() or mw_obj
-                    host._sync_webview_rect(host.webview, target)
+                    try:
+                        target = host.webview.parent() or mw_obj
+                        host._sync_webview_rect(host.webview, target)
+                    except RuntimeError:
+                        host.webview = None
+                        host._wheel_phase_filter = None
+                        host._wheel_filter_targets = weakref.WeakSet()
                 return False
 
         self._resize_filter = ResizeFilter(mw_obj)
@@ -1618,7 +1899,7 @@ class AnkiModernHost:
                     toolbar.web.show()
                 except Exception:
                     pass
-            # Redraw native toolbar so the injected `[ 🌟 进入 Anki Studio (Ctrl+Opt+M) ]` button is immediately visible
+            # Redraw native toolbar so the injected `[ Anki Studio Logo 进入 Anki Studio ]` button is immediately visible
             if hasattr(toolbar, "draw"):
                 try:
                     toolbar.draw()

@@ -2,9 +2,17 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { section, test } from '../harness';
 import {
+  renderLatexForSandboxWithMeta,
+  renderLatexInSandboxHtml,
+  renderMathAndRichHtml,
+} from '../../../frontend/src/utils/mathRenderer';
+import {
   buildSandboxSrcDoc,
+  computeSandboxVhPx,
   normalizeSandboxHttpBaseUrl,
   sanitizeSandboxPreloadScripts,
+  stabilizeSandboxInlineStyles,
+  stabilizeSandboxViewportUnits,
 } from '../../../frontend/src/components/reviewer/SandboxCardFrame';
 
 section('SandboxCardFrame — relative script resolution & on-demand preload');
@@ -68,26 +76,46 @@ test('buildSandboxSrcDoc omits resolver and preload tags when not needed', () =>
   assert.equal(doc.includes('_jquery.min.js'), false);
 });
 
-test('buildSandboxSrcDoc renders LaTeX formulas while preserving <script> and <code> blocks verbatim', () => {
+test('buildSandboxSrcDoc renders KaTeX formulas without highlight boxes or CORS font requests, while preserving <script> and <code> verbatim', () => {
   const doc = buildSandboxSrcDoc({
     cardId: 'math-1',
     initialBody:
-      '<div>Formula: \\( A \\times B \\) and $$\\frac{1}{2}$$</div>' +
+      '<div>Formula: \\( X \\subset \\mathbb R^n \\) and $$\\frac{1}{2}$$</div>' +
       '<script>var a = $("#qa"); var b = $("#x"); var r = /\\(test\\)/;</script>' +
       '<code>$not_math$</code>',
     cssText: '',
     isDark: false,
     initialZoom: 1,
   });
-  assert.ok(doc.includes('.anki-math-inline'), 'must include self-contained inline math CSS in sandbox');
-  assert.ok(doc.includes('.anki-math-display'), 'must include self-contained display math CSS in sandbox');
-  assert.ok(doc.includes('<span class="anki-math-inline">A × B</span>'), 'inline LaTeX should render');
-  assert.ok(doc.includes('class="anki-math-frac"'), 'display \\frac should render with sandbox classes');
+  assert.ok(doc.includes('.anki-math-inline'), 'must include inline math CSS in sandbox');
+  assert.ok(doc.includes('.anki-math-display'), 'must include display math CSS in sandbox');
+  assert.ok(doc.includes('<style id="anki-katex-layout">'), 'must embed KaTeX layout CSS in sandbox');
+  assert.ok(doc.includes('<style id="anki-katex-fonts"></style>'), 'must expose on-demand font style tag');
+  assert.ok(doc.includes("data.type === 'anki-sandbox-katex-fonts'"), 'must wire live KaTeX font injection handler');
+  assert.equal(doc.includes('#ECF3FA'), false, 'must not force blue highlight box on math formulas');
+  assert.equal(/url\((?:fonts|katex)\//i.test(doc), false, 'must never emit doomed relative font URLs in opaque srcDoc');
+  assert.ok(doc.includes('<span class="anki-math-inline"><span class="katex">'), 'inline LaTeX should render via KaTeX');
+  assert.ok(doc.includes('class="anki-math-display"><span class="katex-display">'), 'display math should render via KaTeX');
+  assert.ok(doc.includes('mfrac'), 'display \\frac should render as KaTeX fraction');
+  assert.equal(/katex-error/i.test(doc.slice(doc.indexOf('<body'))), false, 'valid KaTeX should have zero errors');
   assert.ok(
     doc.includes('<script>var a = $("#qa"); var b = $("#x"); var r = /\\(test\\)/;</script>'),
     '<script> contents with $ and \\( must never be corrupted'
   );
   assert.ok(doc.includes('<code>$not_math$</code>'), '<code> blocks must not be rewritten as math');
+
+  const docWithFonts = buildSandboxSrcDoc({
+    cardId: 'math-2',
+    initialBody: '<div>\\(x\\)</div>',
+    cssText: '',
+    isDark: true,
+    initialZoom: 1,
+    katexFontCss: '@font-face{font-family:KaTeX_Main;src:url(data:font/woff2;base64,AAA) format("woff2")}',
+  });
+  assert.ok(
+    docWithFonts.includes('<style id="anki-katex-fonts">@font-face{font-family:KaTeX_Main;'),
+    'cached base64 WOFF2 font rules should bake into <style id="anki-katex-fonts">'
+  );
 });
 
 test('buildSandboxSrcDoc attaches native Anki cardN body class (defaulting to card1)', () => {
@@ -465,4 +493,339 @@ test('buildSandboxSrcDoc provides anki.imageOcclusion shim supporting rect/ellip
   drawCalls.length = 0;
   toggleListeners[0]();
   assert.ok(drawCalls.some((c) => c.op === 'fillRect'), 'toggle back on must redraw rect masks');
+});
+
+test('buildSandboxSrcDoc injects CSS-extracted headHtml in <head> before #qa body scripts (GitHub #3)', () => {
+  const headScript =
+    "<script>window.CryptoJS = { decrypt: function () { return 'decrypted question'; } };</script>";
+  const bodyHtml =
+    '<div id="q"></div><script>document.getElementById("q").textContent = window.CryptoJS.decrypt();</script>';
+  const doc = buildSandboxSrcDoc({
+    cardId: 'enc-1',
+    initialBody: bodyHtml,
+    cssText: '.card { font-family: sans-serif; }',
+    headHtml: headScript,
+    isDark: false,
+    initialZoom: 1,
+  });
+
+  const headCloseIdx = doc.indexOf('</head>');
+  const qaIdx = doc.indexOf('<div id="qa">');
+  const cryptoIdx = doc.indexOf('window.CryptoJS');
+  assert.ok(cryptoIdx > 0, 'headHtml script must be present in srcDoc');
+  assert.ok(cryptoIdx < headCloseIdx, 'headHtml script must be injected inside <head>');
+  assert.ok(headCloseIdx < qaIdx, '<head> must close before #qa body');
+  assert.ok(doc.includes('newScript.async = false;'), 'flip script runner must preserve DOM execution order');
+
+  // Execute head script then body script in a VM sandbox to verify CryptoJS is defined before body executes
+  const qEl = { textContent: '' };
+  const fakeWindow: Record<string, unknown> = {};
+  const ctx = vm.createContext({
+    window: fakeWindow,
+    document: {
+      getElementById: (id: string) => (id === 'q' ? qEl : null),
+    },
+  });
+  const headMatch = headScript.match(/<script>([\s\S]*?)<\/script>/);
+  const bodyMatch = bodyHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(headMatch && bodyMatch);
+  vm.runInContext(headMatch[1], ctx);
+  vm.runInContext(bodyMatch[1], ctx);
+  assert.equal(qEl.textContent, 'decrypted question');
+});
+
+test('stabilizeSandboxViewportUnits and stabilizeSandboxInlineStyles decouple vh units safely (GitHub #9)', () => {
+  const rawCss = `
+    /* 100vh inside comment must remain untouched */
+    .card { min-height: 100vh; height: 100dvh; max-height: calc(100svh - 40px); padding-top: .5lvh; margin-top: -2.5vh; }
+    .h-100vh { --my-100vh: 10px; content: "100vh"; background: url(bg100vh.png); width: 80vw; }
+  `;
+  const outCss = stabilizeSandboxViewportUnits(rawCss);
+  assert.ok(outCss.includes('min-height: calc(100 * var(--anki-studio-vh, 5.4px))'));
+  assert.ok(outCss.includes('height: calc(100 * var(--anki-studio-vh, 5.4px))'));
+  assert.ok(outCss.includes('max-height: calc(calc(100 * var(--anki-studio-vh, 5.4px)) - 40px)'));
+  assert.ok(outCss.includes('padding-top: calc(.5 * var(--anki-studio-vh, 5.4px))'));
+  assert.ok(outCss.includes('margin-top: calc(-2.5 * var(--anki-studio-vh, 5.4px))'));
+  assert.ok(outCss.includes('/* 100vh inside comment must remain untouched */'));
+  assert.ok(outCss.includes('.h-100vh'));
+  assert.ok(outCss.includes('--my-100vh: 10px'));
+  assert.ok(outCss.includes('content: "100vh"'));
+  assert.ok(outCss.includes('url(bg100vh.png)'));
+  assert.ok(outCss.includes('width: 80vw'));
+
+  const rawHtml =
+    '<style>.wrap { min-height: 100vh; }</style>' +
+    '<div style="height: 95vh; display: flex">訓</div>' +
+    '<script>var x = "<div style=\\"height: 100vh\\"></div>";</script>';
+  const outHtml = stabilizeSandboxInlineStyles(rawHtml);
+  assert.ok(outHtml.includes('.wrap { min-height: calc(100 * var(--anki-studio-vh, 5.4px)); }'));
+  assert.ok(outHtml.includes('style="height: calc(95 * var(--anki-studio-vh, 5.4px)); display: flex"'));
+  assert.ok(
+    outHtml.includes('<script>var x = "<div style=\\"height: 100vh\\"></div>";</script>'),
+    'inline <script> strings must not be modified'
+  );
+
+  assert.equal(computeSandboxVhPx(1034), 7.6);
+  assert.equal(computeSandboxVhPx(780), 5.4);
+  assert.equal(computeSandboxVhPx(400), 3.6);
+});
+
+test('buildSandboxSrcDoc breaks ResizeObserver feedback loops and respects unflipped/handled 1-4 shortcuts (GitHub #9)', () => {
+  const docFront = buildSandboxSrcDoc({
+    cardId: 'gh9-front',
+    initialBody: '<div>訓</div>',
+    cssText: '.card { min-height: 100vh; }',
+    isDark: false,
+    initialZoom: 1,
+    initialIsFlipped: false,
+    initialVhPx: 6,
+  });
+  assert.ok(docFront.includes('--anki-studio-vh: 6px;'));
+  assert.ok(docFront.includes('height: auto !important;'));
+  assert.ok(docFront.includes('min-height: calc(100 * var(--anki-studio-vh, 5.4px));'));
+
+  const scripts = Array.from(docFront.matchAll(/<script>([\s\S]*?)<\/script>/g)).map((m) => m[1]);
+  const mainScript = scripts.find((s) => s.includes('function reportHeight('));
+  assert.ok(mainScript, 'must find main sandbox runtime script');
+
+  const posted: Array<Record<string, unknown>> = [];
+  const winListeners: Record<string, Array<(ev: any) => void>> = {};
+  const docListeners: Record<string, Array<(ev: any) => void>> = {};
+  let roCallback: (() => void) | null = null;
+  let simInnerHeight = 280;
+
+  const fakeWindow: Record<string, unknown> = {
+    get innerHeight() {
+      return simInnerHeight;
+    },
+    addEventListener: (ev: string, fn: (e: any) => void) => {
+      (winListeners[ev] ||= []).push(fn);
+    },
+    getComputedStyle: () => ({
+      marginTop: '0px',
+      marginBottom: '0px',
+      paddingTop: '0px',
+      paddingBottom: '0px',
+      borderTopWidth: '0px',
+      borderBottomWidth: '0px',
+    }),
+  };
+
+  // Simulate pathological JS-set min-height: 100vh + 40px extra padding so contentH = winH + 40 every tick
+  const fakeQa = {
+    style: {},
+    get scrollHeight() {
+      return simInnerHeight + 40;
+    },
+    get offsetHeight() {
+      return simInnerHeight + 40;
+    },
+    getBoundingClientRect: () => ({ height: simInnerHeight + 40 }),
+    querySelectorAll: () => [],
+  };
+  const fakeBody = {
+    get scrollHeight() {
+      return simInnerHeight + 40;
+    },
+    get offsetHeight() {
+      return simInnerHeight + 40;
+    },
+  };
+  const fakeDoc = {
+    body: fakeBody,
+    documentElement: {
+      style: { setProperty: () => {} },
+      get scrollHeight() {
+        return simInnerHeight + 40;
+      },
+    },
+    getElementById: (id: string) => (id === 'qa' ? fakeQa : null),
+    addEventListener: (ev: string, fn: (e: any) => void) => {
+      (docListeners[ev] ||= []).push(fn);
+    },
+  };
+
+  class FakeResizeObserver {
+    constructor(cb: () => void) {
+      roCallback = cb;
+    }
+    observe() {}
+  }
+
+  const ctx = vm.createContext({
+    window: fakeWindow,
+    document: fakeDoc,
+    ResizeObserver: FakeResizeObserver,
+    parent: {
+      postMessage: (msg: Record<string, unknown>) => {
+        posted.push(msg);
+        if (msg.type === 'anki-sandbox-height' && typeof msg.height === 'number') {
+          simInnerHeight = msg.height;
+        }
+      },
+    },
+    requestAnimationFrame: (fn: () => void) => fn(),
+    setTimeout: () => 0,
+    Array,
+    Object,
+    String,
+    Number,
+    Math,
+    Boolean,
+    Date,
+    RegExp,
+    parseFloat,
+    parseInt,
+    isNaN,
+    isFinite,
+  });
+
+  vm.runInContext(mainScript, ctx);
+  for (const fn of docListeners['DOMContentLoaded'] || []) fn({});
+  assert.ok(roCallback, 'ResizeObserver should be attached');
+
+  // Fire 12 ResizeObserver feedback ticks — circuit breaker must halt growth well before 4200px
+  for (let i = 0; i < 12; i += 1) {
+    roCallback!();
+  }
+  const heightPosts = posted.filter((m) => m.type === 'anki-sandbox-height');
+  assert.ok(heightPosts.length <= 4, `expected growth loop to stop quickly, got ${heightPosts.length} updates`);
+  assert.ok(simInnerHeight < 600, `expected bounded height < 600px, got ${simInnerHeight}px`);
+
+  // Verify unflipped front does NOT intercept or preventDefault keys '1'..'4'
+  const keyListeners = winListeners['keydown'] || [];
+  assert.equal(keyListeners.length, 1);
+  let prevented = false;
+  const frontDigitEv = {
+    key: '1',
+    code: 'Digit1',
+    defaultPrevented: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    target: { tagName: 'BODY' },
+    preventDefault: () => {
+      prevented = true;
+    },
+  };
+  keyListeners[0](frontDigitEv);
+  assert.equal(prevented, false, 'front side must not steal digit 1 from card template');
+  assert.equal(posted.filter((m) => m.type === 'anki-sandbox-key').length, 0);
+
+  // Flip via postMessage -> back side respects defaultPrevented, forwards unhandled '1'
+  for (const fn of winListeners['message'] || []) {
+    fn({ data: { type: 'anki-sandbox-flip', cardId: 'gh9-front', isFlipped: true, html: '<div>back</div>' } });
+  }
+  const alreadyHandledEv = {
+    key: '1',
+    code: 'Digit1',
+    defaultPrevented: true,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    target: { tagName: 'BODY' },
+    preventDefault: () => {
+      prevented = true;
+    },
+  };
+  keyListeners[0](alreadyHandledEv);
+  assert.equal(posted.filter((m) => m.type === 'anki-sandbox-key').length, 0, 'must not override defaultPrevented card shortcuts');
+
+  const unhandledBackDigitEv = {
+    key: '1',
+    code: 'Digit1',
+    defaultPrevented: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    target: { tagName: 'BODY' },
+    preventDefault: () => {
+      prevented = true;
+    },
+  };
+  keyListeners[0](unhandledBackDigitEv);
+  assert.equal(prevented, true);
+  assert.equal(posted.filter((m) => m.type === 'anki-sandbox-key').length, 1);
+});
+
+section('SandboxCardFrame — native Anki fidelity (mhchem, macros, MathJax fallback, platform, hooks, preview)');
+
+test('renderLatexInSandboxHtml supports mhchem chemistry and shared per-render TeX macros', () => {
+  const chem = renderLatexInSandboxHtml(String.raw`\(\ce{H2SO4 + 2NaOH -> Na2SO4 + 2H2O}\)`);
+  assert.ok(chem.includes('class="katex"'), 'mhchem \\ce formula must render via KaTeX');
+  assert.equal(/katex-error|anki-math-error/i.test(chem), false, 'mhchem must render without error');
+
+  const macroHtml = renderLatexInSandboxHtml(
+    String.raw`\(\newcommand{\Rvec}[1]{\mathbf{#1}}\) and then \(\Rvec{v} \in \mathbb{R}\)`
+  );
+  assert.ok(macroHtml.includes('class="katex"'), 'macro consumer formula must render via KaTeX');
+  assert.equal(/katex-error|anki-math-error/i.test(macroHtml), false, 'cross-expression macro must resolve cleanly');
+});
+
+test('renderLatexForSandboxWithMeta flags unsupported MathJax environments and injects local MathJax loader when mediaHttpBaseUrl is present', () => {
+  const fallbackRes = renderLatexForSandboxWithMeta(
+    String.raw`\(\begin{tikzcd} A \arrow[r] & B \end{tikzcd}\)`,
+    true
+  );
+  assert.equal(fallbackRes.needsMathJaxFallback, true);
+  assert.ok(
+    fallbackRes.html.includes(String.raw`\begin{tikzcd}`),
+    'unsupported expression must remain intact in delimiter form for MathJax typesetting'
+  );
+
+  const doc = buildSandboxSrcDoc({
+    cardId: 'mj-fallback-1',
+    initialBody: String.raw`\(\begin{tikzcd} A \arrow[r] & B \end{tikzcd}\)`,
+    cssText: '',
+    isDark: false,
+    initialZoom: 1,
+    mediaHttpBaseUrl: 'http://127.0.0.1:51234/',
+  });
+  assert.ok(doc.includes('_anki/js/mathjax.js'), 'must configure local Anki MathJax loader');
+  assert.ok(doc.includes('_anki/js/vendor/mathjax/tex-chtml-full.js'), 'must reference local MathJax bundle');
+  assert.ok(doc.includes('var INITIAL_NEEDS_MJ = true;'), 'must activate MathJax autoload flag');
+});
+
+test('buildSandboxSrcDoc attaches native platform class only when given, yields dark fallback on prefers-color-scheme, installs lifecycle hooks, and respects variant preview', () => {
+  const docMac = buildSandboxSrcDoc({
+    cardId: 'plat-1',
+    cardOrd: 2,
+    initialBody: '<div>front</div>',
+    cssText: '@media (prefers-color-scheme: dark) { .card { background: #101010; } }',
+    isDark: true,
+    initialZoom: 1,
+    platform: 'mac',
+    dir: 'rtl',
+    variant: 'preview',
+    frameId: 'frame-preview-1',
+  });
+  assert.ok(docMac.includes('<html class="night-mode nightMode night_mode" data-bs-theme="dark" dir="rtl">'));
+  assert.ok(docMac.includes('<body class="card card2 nightMode night_mode isMac">'));
+  assert.ok(docMac.includes(':where(.card.nightMode, .card.night_mode)'));
+  assert.ok(docMac.includes('window.onUpdateHook = window.onUpdateHook || [];'));
+  assert.ok(docMac.includes('window.onShownHook = window.onShownHook || [];'));
+  assert.ok(docMac.includes('window.anki.setupImageCloze = setupImageOcclusion;'));
+  assert.ok(docMac.includes('var IS_PREVIEW = true;'));
+  assert.ok(docMac.includes("data.type === 'anki-sandbox-custom-fonts'"), 'must wire binary FontFace custom font loader');
+  assert.ok(docMac.includes('new FontFace('), 'must construct FontFace for cached custom deck fonts');
+});
+
+test('renderLatexForSandboxWithMeta and renderMathAndRichHtml preserve HTML tag attributes containing $ or \\(...\\)', () => {
+  const raw =
+    '<img alt="price $5 to $10" src="a.png"> \\(x+1\\) <div data-raw="\\(y\\)" title="$not_math$">$z$</div>';
+
+  const sandboxRes = renderLatexForSandboxWithMeta(raw, false);
+  assert.ok(sandboxRes.html.includes('alt="price $5 to $10"'), 'img alt must stay intact in sandbox HTML');
+  assert.ok(sandboxRes.html.includes('data-raw="\\(y\\)"'), 'data-raw attribute must stay intact');
+  assert.ok(sandboxRes.html.includes('title="$not_math$"'), 'title attribute must stay intact');
+  assert.ok(sandboxRes.html.includes('class="katex"'), 'visible math expressions must still render');
+
+  const richRes = renderMathAndRichHtml(raw, false);
+  assert.ok(richRes.includes('alt="price $5 to $10"'), 'img alt must stay intact in rich HTML');
+  assert.ok(richRes.includes('data-raw="\\(y\\)"'), 'data-raw attribute must stay intact in rich HTML');
+  assert.ok(richRes.includes('title="$not_math$"'), 'title attribute must stay intact in rich HTML');
+  assert.ok(richRes.includes('class="katex"'), 'visible math expressions must still render in rich HTML');
 });

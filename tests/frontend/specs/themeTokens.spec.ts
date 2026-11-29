@@ -13,6 +13,7 @@ import {
   resolveThemeMode,
   getAccentScale,
   getAccentAtmosphere,
+  defaultShowIllustrationsForAccent,
   buildThemeCssVars,
 } from '../../../frontend/src/utils/themeTokens';
 
@@ -54,6 +55,8 @@ const REQUIRED_CSS_VARS = [
   '--status-success-soft',
   '--status-info',
   '--status-info-soft',
+  '--status-violet',
+  '--status-violet-soft',
 ];
 
 /** No token may ever leak the string form of a JS bug into the stylesheet. */
@@ -159,7 +162,7 @@ test('getAccentScale falls back to indigo for an unknown accent', () => {
 
 section('theme tokens · CSS variables');
 
-test('buildThemeCssVars emits the complete 22-variable contract for 8×3 combos', () => {
+test('buildThemeCssVars emits the complete 24-variable contract for 8×3 combos', () => {
   for (const id of ACCENT_IDS) {
     for (const theme of THEMES) {
       const vars = buildThemeCssVars(id, theme);
@@ -202,18 +205,16 @@ test('buildThemeCssVars is pure and deterministic', () => {
   }
 });
 
-section('theme tokens · bound illustration atmospheres');
+section('theme tokens · unified illustration atmosphere & defaults');
 
-test('indigo binds clean zero-illustration default; the 7 other accents bind distinct packs', () => {
-  equal(getAccentAtmosphere('indigo').pack, 'none', 'default indigo must remain pure minimal');
-  const nonDefault = ACCENT_IDS.filter((id) => id !== 'indigo');
-  const packs = nonDefault.map((id) => getAccentAtmosphere(id).pack);
-  ok(packs.every((p) => p !== 'none'), 'every non-default accent must bind a curated illustration pack');
-  equal(new Set(packs).size, nonDefault.length, 'each non-default accent binds a unique pack');
+test('all 8 accents share the unified illustration pack and default illustrations on (including indigo)', () => {
+  equal(defaultShowIllustrationsForAccent('indigo'), true, 'default indigo starts with illustrations on');
   for (const id of ACCENT_IDS) {
+    equal(getAccentAtmosphere(id).pack, 'unified', `${id}: must bind unified illustration pack`);
+    equal(defaultShowIllustrationsForAccent(id), true, `${id}: must default illustrations on`);
     const meta = ACCENT_ATMOSPHERE[id];
     ok(meta.nameZh.length > 0 && meta.nameEn.length > 0, `${id}: localized atmosphere name required`);
     ok(meta.descZh.length > 0 && meta.descEn.length > 0, `${id}: localized atmosphere desc required`);
   }
-  equal(getAccentAtmosphere('unknown' as never).pack, 'none', 'unknown accent falls back to indigo clean');
+  equal(getAccentAtmosphere('unknown' as never).pack, 'unified', 'unknown accent falls back to indigo unified pack');
 });

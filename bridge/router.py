@@ -62,28 +62,36 @@ def set_cocoa_traffic_lights_hidden(win_id: int, hidden: bool) -> bool:
 
 
 _COCOA_HAPTIC_CACHE: Optional[Any] = None
+_COCOA_HAPTIC_GENERATION: int = 0
+
+# Pulse schedules: tuple of (NSHapticFeedbackPattern code, delay_ms).
+# AppKit NSHapticFeedbackPattern: 0 = Generic (heaviest), 1 = Alignment, 2 = LevelChange.
+# Delays >= 45ms stay outside macOS Taptic Engine's ~30ms damping/coalescing window so each
+# stroke lands crisply under two moving fingers instead of blurring into a single weak tap.
+_HAPTIC_PULSE_SCHEDULES: Dict[str, Tuple[Tuple[int, int], ...]] = {
+    "generic": ((0, 0),),
+    "alignment": ((1, 0),),
+    "level_change": ((2, 0),),
+    "firm": ((0, 0), (0, 48)),
+    "strong": ((0, 0), (0, 45), (0, 90)),
+}
 
 
 def trigger_cocoa_haptic_feedback(pattern: str = "alignment") -> bool:
-    """Triggers a macOS Taptic Engine haptic pulse via NSHapticFeedbackManager.
+    """Triggers macOS Taptic Engine haptic pulses via NSHapticFeedbackManager.
 
     Safe no-op on non-macOS platforms or machines without AppKit haptics.
     Uses explicit ARM64-safe `ctypes.CFUNCTYPE` signatures for `objc_msgSend`,
     firing immediately via `NSHapticFeedbackPerformanceTimeNow` (= 1).
-    `"strong"` adds a tight non-blocking 26ms generic follow-up pulse for firmer feedback.
+    `"firm"` fires a crisp 2-pulse cadence (0ms / 48ms) for pull-down flip;
+    `"strong"` fires a punchy 3-pulse cadence (0ms / 45ms / 90ms) for left/right rating.
     """
-    global _COCOA_HAPTIC_CACHE
+    global _COCOA_HAPTIC_CACHE, _COCOA_HAPTIC_GENERATION
     if not sys.platform.startswith("darwin"):
         return False
 
     raw = str(pattern or "alignment").strip().lower()
-    pattern_map = {
-        "generic": 0,
-        "alignment": 1,
-        "level_change": 2,
-        "strong": 0,
-    }
-    pattern_code = pattern_map.get(raw, 1)
+    schedule = _HAPTIC_PULSE_SCHEDULES.get(raw, _HAPTIC_PULSE_SCHEDULES["alignment"])
 
     try:
         import ctypes
@@ -132,6 +140,8 @@ def trigger_cocoa_haptic_feedback(pattern: str = "alignment") -> bool:
             }
 
         cache = _COCOA_HAPTIC_CACHE
+        _COCOA_HAPTIC_GENERATION += 1
+        gen = _COCOA_HAPTIC_GENERATION
 
         def _fire_once(code: int) -> bool:
             performer = cache["msg_id"](cache["mgr_cls"], cache["sel_default"])
@@ -141,20 +151,24 @@ def trigger_cocoa_haptic_feedback(pattern: str = "alignment") -> bool:
             cache["msg_perform"](performer, cache["sel_perform"], code, 1)
             return True
 
-        if not _fire_once(pattern_code):
+        first_code, _ = schedule[0]
+        if not _fire_once(first_code):
             return False
 
-        if raw == "strong":
+        if len(schedule) > 1:
             try:
                 from aqt.qt import QTimer
 
-                def _reinforce() -> None:
-                    try:
-                        _fire_once(0)
-                    except Exception:
-                        pass
+                for follow_code, delay_ms in schedule[1:]:
+                    def _reinforce(c: int = follow_code, expected_gen: int = gen) -> None:
+                        if _COCOA_HAPTIC_GENERATION != expected_gen:
+                            return
+                        try:
+                            _fire_once(c)
+                        except Exception:
+                            pass
 
-                QTimer.singleShot(26, _reinforce)
+                    QTimer.singleShot(int(delay_ms), _reinforce)
             except Exception:
                 pass
         return True
@@ -327,6 +341,7 @@ class BridgeRouter:
         self.search_service = SearchService(
             self._get_col, lambda: self.deck_service._resolve_language()
         )
+        self.review_service.search_service = self.search_service
         self.vacation_service = VacationService(
             self._get_col, self._get_mw, self._get_config, self._write_config
         )
@@ -438,32 +453,56 @@ class BridgeRouter:
     # ---- External Links ----
 
     def action_open_external_url(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Opens an http(s) link in the user's system browser.
+        """Opens an external http(s) link or allowlisted dictionary app URI outside the SPA.
 
-        The SPA is loaded from ``file://``; letting an ``<a>`` navigate inside the
-        WebView would replace the whole workspace, so the About panel asks the
-        host to open links externally instead. Only http(s) is accepted.
+        The SPA is loaded from ``file://`` and sandboxed cards live in an opaque iframe;
+        only safe web/dictionary/mail schemes are permitted, blocking ``javascript:``,
+        ``data:``, ``file:``, ``vbscript:``, ``anki:``, ``about:``, and ``blob:``.
         """
         url = str((data or {}).get("url", "") or "").strip()
         if not url or len(url) > 2048:
             return {"opened": False, "error": "invalid url"}
         parsed = urllib.parse.urlparse(url)
-        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-            return {"opened": False, "error": "unsupported scheme"}
-        try:
-            from aqt.utils import openLink
-
-            openLink(url)
-            return {"opened": True}
-        except Exception:
+        scheme = parsed.scheme.lower()
+        allowed_dict_schemes = (
+            "eudic",
+            "plecoapi",
+            "goldendict",
+            "mkdictionaries",
+            "monokakido",
+            "yomichan",
+            "mailto",
+        )
+        if scheme in ("http", "https"):
+            if not parsed.netloc:
+                return {"opened": False, "error": "unsupported scheme"}
             try:
-                from PyQt6.QtCore import QUrl
-                from PyQt6.QtGui import QDesktopServices
+                from aqt.utils import openLink
 
-                QDesktopServices.openUrl(QUrl(url))
+                openLink(url)
                 return {"opened": True}
-            except Exception as exc:
-                return {"opened": False, "error": str(exc)}
+            except Exception:
+                pass
+        elif scheme in allowed_dict_schemes and (parsed.netloc or parsed.path):
+            try:
+                from aqt import url_schemes
+
+                open_scheme_fn = getattr(url_schemes, "open_url_if_supported_scheme", None)
+                if callable(open_scheme_fn) and open_scheme_fn(url):
+                    return {"opened": True}
+            except Exception:
+                pass
+        else:
+            return {"opened": False, "error": "unsupported scheme"}
+
+        try:
+            from PyQt6.QtCore import QUrl
+            from PyQt6.QtGui import QDesktopServices
+
+            QDesktopServices.openUrl(QUrl(url))
+            return {"opened": True}
+        except Exception as exc:
+            return {"opened": False, "error": str(exc)}
 
     # ---- Runtime Compatibility / Diagnostics ----
 
@@ -501,11 +540,12 @@ class BridgeRouter:
             "customNickname": cfg.get("custom_nickname", ""),
             "customAvatar": self._resolve_custom_avatar(cfg),
             "collapsedDeckIds": cfg.get("collapsed_deck_ids", []),
+            "deckOrderIds": cfg.get("deck_order_ids", []),
             "sidebarCollapsed": self.deck_service._coerce_bool(cfg.get("sidebar_collapsed"), False),
             "compatMode": self.deck_service._resolve_compat_mode(cfg),
             "sandboxNoteTypeIds": [str(x) for x in (cfg.get("sandbox_notetype_ids") or [])],
             "showShortcutHints": bool(cfg.get("show_shortcut_hints", False)),
-            "showIllustrations": self.deck_service._coerce_bool(cfg.get("show_illustrations"), True),
+            "showIllustrations": self.deck_service._resolve_show_illustrations(cfg),
             "continuousCardCreation": bool(cfg.get("continuous_card_creation", False)),
             "showDashboardTips": self.deck_service._resolve_show_dashboard_tips(cfg),
             "tipsHiddenOn": self._tips_hidden_on(cfg),
@@ -515,12 +555,15 @@ class BridgeRouter:
             "reviewStageWidth": review_stage_width,
             "reviewContentScale": review_content_scale,
             "reviewDockPosition": review_dock_position,
-            "reviewSwipeGestures": self.deck_service._coerce_bool(cfg.get("review_swipe_gestures"), True),
+            "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(cfg),
+            "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(cfg)[0],
+            "reviewSwipeRightAction": self.deck_service._normalize_review_swipe_actions(cfg)[1],
             "zenSoundEnabled": zen_sound_enabled,
             "zenSfxVolume": zen_sfx_volume,
             "zenAmbienceVolume": zen_ambience_volume,
             "zenAmbience": zen_ambience,
             "supportPrompt": self.deck_service._normalize_support_prompt(cfg),
+            "lastSeenWhatsNewId": self.deck_service._normalize_whats_new_id(cfg),
             "envInfo": self.deck_service._resolve_platform_and_version(),
         }
 
@@ -537,14 +580,23 @@ class BridgeRouter:
             patch["custom_nickname"] = str(data["customNickname"]).strip()
         if "collapsedDeckIds" in data and isinstance(data["collapsedDeckIds"], list):
             patch["collapsed_deck_ids"] = [str(x) for x in data["collapsedDeckIds"]]
+        if "deckOrderIds" in data and isinstance(data["deckOrderIds"], list):
+            seen_order: set[str] = set()
+            clean_order: List[str] = []
+            for item in data["deckOrderIds"]:
+                sid = str(item).strip()
+                if sid and sid not in seen_order:
+                    seen_order.add(sid)
+                    clean_order.append(sid)
+            patch["deck_order_ids"] = clean_order
         if "sidebarCollapsed" in data:
             patch["sidebar_collapsed"] = self.deck_service._coerce_bool(
                 data["sidebarCollapsed"], False
             )
         if "compatMode" in data:
-            patch["compat_mode"] = self.deck_service._coerce_bool(
-                data["compatMode"], False
-            )
+            compat_val = self.deck_service._coerce_bool(data["compatMode"], True)
+            patch["compat_mode"] = compat_val
+            patch["card_render_mode"] = "native" if compat_val else "minimal"
         if "sandboxNoteTypeIds" in data and isinstance(data["sandboxNoteTypeIds"], list):
             patch["sandbox_notetype_ids"] = [str(x) for x in data["sandboxNoteTypeIds"] if str(x).strip()]
         if "showShortcutHints" in data:
@@ -587,8 +639,20 @@ class BridgeRouter:
             dock_pos = str(data["reviewDockPosition"] or "bottom").strip().lower()
             patch["review_dock_position"] = "side" if dock_pos == "side" else "bottom"
         if "reviewSwipeGestures" in data:
-            patch["review_swipe_gestures"] = self.deck_service._coerce_bool(
-                data["reviewSwipeGestures"], True
+            raw_swipe = data["reviewSwipeGestures"]
+            if raw_swipe is None or (isinstance(raw_swipe, str) and raw_swipe.strip().lower() == "auto"):
+                patch["review_swipe_gestures"] = "auto"
+            else:
+                patch["review_swipe_gestures"] = self.deck_service._coerce_bool(
+                    raw_swipe, self.deck_service._resolve_review_swipe_gestures({})
+                )
+        if "reviewSwipeLeftAction" in data:
+            patch["review_swipe_left_action"] = self.deck_service._normalize_review_swipe_action(
+                data["reviewSwipeLeftAction"], "again"
+            )
+        if "reviewSwipeRightAction" in data:
+            patch["review_swipe_right_action"] = self.deck_service._normalize_review_swipe_action(
+                data["reviewSwipeRightAction"], "good"
             )
         if "showDashboardTips" in data:
             show_tips = self.deck_service._coerce_bool(data["showDashboardTips"], True)
@@ -629,15 +693,24 @@ class BridgeRouter:
             norm = self.deck_service._normalize_support_prompt(
                 {"support_prompt": data["supportPrompt"] if isinstance(data["supportPrompt"], dict) else {}}
             )
-            patch["support_prompt"] = {
+            saved_support_prompt: Dict[str, Any] = {
                 "status": norm["status"],
                 "prompt_count": norm["promptCount"],
                 "last_prompted_at": norm["lastPromptedAt"],
                 "last_version": norm["lastVersion"],
             }
+            if norm.get("activeDays", 0) > 0:
+                saved_support_prompt["active_days"] = norm["activeDays"]
+            if norm.get("lastActiveDate"):
+                saved_support_prompt["last_active_date"] = norm["lastActiveDate"]
+            if norm.get("coreActionCount", 0) > 0:
+                saved_support_prompt["core_action_count"] = norm["coreActionCount"]
+            patch["support_prompt"] = saved_support_prompt
             cur_cfg = self._get_config()
             if isinstance(cur_cfg, dict):
                 cur_cfg.pop("support_prompt_status", None)
+        if "lastSeenWhatsNewId" in data:
+            patch["last_seen_whats_new_id"] = str(data["lastSeenWhatsNewId"] or "").strip()[:64]
 
         has_avatar_update = "customAvatar" in data
         prev_avatar: Any = None
@@ -688,11 +761,12 @@ class BridgeRouter:
                 "customNickname": saved.get("custom_nickname", ""),
                 "customAvatar": self._resolve_custom_avatar(saved),
                 "collapsedDeckIds": saved.get("collapsed_deck_ids", []),
+                "deckOrderIds": saved.get("deck_order_ids", []),
                 "sidebarCollapsed": self.deck_service._coerce_bool(saved.get("sidebar_collapsed"), False),
                 "compatMode": self.deck_service._resolve_compat_mode(saved),
                 "sandboxNoteTypeIds": [str(x) for x in (saved.get("sandbox_notetype_ids") or [])],
                 "showShortcutHints": bool(saved.get("show_shortcut_hints", False)),
-                "showIllustrations": self.deck_service._coerce_bool(saved.get("show_illustrations"), True),
+                "showIllustrations": self.deck_service._resolve_show_illustrations(saved),
                 "continuousCardCreation": bool(saved.get("continuous_card_creation", False)),
                 "showDashboardTips": self.deck_service._resolve_show_dashboard_tips(saved),
                 "tipsHiddenOn": self._tips_hidden_on(saved),
@@ -703,14 +777,15 @@ class BridgeRouter:
                 "reviewStageWidth": review_stage_width,
                 "reviewContentScale": review_content_scale,
                 "reviewDockPosition": self.deck_service._normalize_review_dock_position(saved),
-                "reviewSwipeGestures": self.deck_service._coerce_bool(
-                    saved.get("review_swipe_gestures"), True
-                ),
+                "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(saved),
+                "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(saved)[0],
+                "reviewSwipeRightAction": self.deck_service._normalize_review_swipe_actions(saved)[1],
                 "zenSoundEnabled": zen_sound_enabled,
                 "zenSfxVolume": zen_sfx_volume,
                 "zenAmbienceVolume": zen_ambience_volume,
                 "zenAmbience": zen_ambience,
                 "supportPrompt": self.deck_service._normalize_support_prompt(saved),
+                "lastSeenWhatsNewId": self.deck_service._normalize_whats_new_id(saved),
             },
         }
 
@@ -884,6 +959,24 @@ class BridgeRouter:
     def action_stop_audio(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.review_service.stop_audio(data)
 
+    def action_get_katex_font_css(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.review_service.get_katex_font_css(data)
+
+    def action_get_sandbox_font_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.review_service.get_sandbox_font_data(data)
+
+    def action_compare_typed_answer(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.review_service.compare_typed_answer(data)
+
+    def action_read_sandbox_media(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.review_service.read_sandbox_media(data)
+
+    def action_get_card_preview(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.review_service.get_card_preview(data)
+
+    def action_render_editor_preview(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.edit_service.render_editor_preview(data, mw=self._get_mw())
+
     def action_get_card_debug_info(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Collects raw note/model/template/render diagnostics for a single card."""
         import platform as py_platform
@@ -931,12 +1024,12 @@ class BridgeRouter:
                 "reviewStageWidth": review_stage_width,
                 "reviewContentScale": review_content_scale,
                 "reviewDockPosition": review_dock_position,
-                "reviewSwipeGestures": self.deck_service._coerce_bool(
-                    cfg.get("review_swipe_gestures"), True
-                ),
+                "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(cfg),
+                "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(cfg)[0],
+                "reviewSwipeRightAction": self.deck_service._normalize_review_swipe_actions(cfg)[1],
                 "compatMode": self.deck_service._resolve_compat_mode(cfg),
                 "sandboxNoteTypeIds": sandbox_ids,
-                "showIllustrations": self.deck_service._coerce_bool(cfg.get("show_illustrations"), True),
+                "showIllustrations": self.deck_service._resolve_show_illustrations(cfg),
                 "compatEnabledForCardNoteType": bool(
                     self.deck_service._resolve_compat_mode(cfg) or (nt_id and nt_id in sandbox_ids)
                 ),
@@ -1017,6 +1110,40 @@ class BridgeRouter:
                     )
                     if review_card:
                         res["reviewCard"] = review_card
+                    queued_sibling_ids = data.get("queuedSiblingCardIds")
+                    if isinstance(queued_sibling_ids, list) and queued_sibling_ids:
+                        try:
+                            target_nid = int(str(res.get("noteId") or "0") or 0)
+                            if not target_nid:
+                                base_card = col.get_card(cid)
+                                target_nid = int(getattr(base_card, "nid", 0) or 0)
+                        except Exception:
+                            target_nid = 0
+                        sibling_review_cards: Dict[str, Any] = {}
+                        seen_sibs = {cid}
+                        for raw_scid in queued_sibling_ids:
+                            s_str = str(raw_scid or "").strip()
+                            if not s_str.isdigit():
+                                continue
+                            scid = int(s_str)
+                            if scid in seen_sibs:
+                                continue
+                            seen_sibs.add(scid)
+                            if len(sibling_review_cards) >= 50:
+                                break
+                            try:
+                                s_card = col.get_card(scid)
+                                if target_nid and int(getattr(s_card, "nid", 0) or 0) != target_nid:
+                                    continue
+                                sib_serialized = self.review_service._serialize_review_card(
+                                    col, scid, lang=lang
+                                )
+                                if sib_serialized:
+                                    sibling_review_cards[str(scid)] = sib_serialized
+                            except Exception:
+                                continue
+                        if sibling_review_cards:
+                            res["siblingReviewCards"] = sibling_review_cards
                     media_dir = self.review_service._get_media_dir(col)
                     style_sink: Dict[str, str] = {}
                     front_style_sink: Dict[str, str] = {}
@@ -1064,6 +1191,9 @@ class BridgeRouter:
 
     def action_search_cards(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.search_service.search_cards(data)
+
+    def action_select_filtered_card_ids(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.search_service.select_filtered_card_ids(data)
 
     def action_batch_action(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.search_service.batch_action(data)
@@ -1215,7 +1345,7 @@ class BridgeRouter:
     def action_trigger_haptic(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Triggers a macOS Taptic Engine feedback pulse when supported."""
         raw_pattern = str(data.get("pattern", "alignment") or "alignment").strip().lower()
-        if raw_pattern not in {"alignment", "generic", "level_change", "strong"}:
+        if raw_pattern not in {"alignment", "generic", "level_change", "firm", "strong"}:
             raw_pattern = "alignment"
         applied = trigger_cocoa_haptic_feedback(raw_pattern)
         return {"pattern": raw_pattern, "applied": bool(applied)}
@@ -1234,6 +1364,9 @@ class BridgeRouter:
     def action_cancel_vacation(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.vacation_service.cancel_vacation(data)
 
+    def action_restore_vacation_limits(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.vacation_service.restore_vacation_limits(data)
+
     def action_get_vacation_history(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.vacation_service.get_vacation_history(data)
 
@@ -1248,3 +1381,19 @@ class BridgeRouter:
 
     def action_start_low_energy(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.vacation_service.start_low_energy_session(data)
+
+    # ---- Study Countdown & Exam Pacing Actions ----
+
+    def action_get_study_goals(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Returns profile-scoped study countdown goals and deck pacing calculations."""
+        return {"studyGoals": self.deck_service.get_study_goals_snapshot()}
+
+    def action_save_study_goals(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Validates, normalizes, persists profile-scoped study goals, and returns fresh pacing."""
+        raw_goals = (data or {}).get("goals")
+        normalized = DeckService.normalize_study_goals(raw_goals)
+        self._write_config({"study_goals": normalized})
+        return {
+            "saved": True,
+            "studyGoals": self.deck_service.get_study_goals_snapshot(),
+        }

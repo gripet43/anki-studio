@@ -183,15 +183,56 @@ const statsEnv = makeEnv({
         {
           ts: nowTs - 120,
           install_id: "22222222222222222222222222222222",
-          event: "app_open",
-          version: "1.6.13",
+          event: "daily_active",
+          version: "1.8.4",
           os: "windows",
           anki_version: "26.9.4",
           locale: "zh-CN",
           tz_offset: 8,
           country: "CN",
           colo: "SIN",
-          props: null,
+          props: JSON.stringify({
+            accent_color: "emerald",
+            theme: "dark",
+            show_illustrations: false,
+            review_dock_position: "side",
+          }),
+        },
+        {
+          ts: nowTs - 3600,
+          install_id: "22222222222222222222222222222222",
+          event: "daily_active",
+          version: "1.8.4",
+          os: "windows",
+          anki_version: "26.9.4",
+          locale: "zh-CN",
+          tz_offset: 8,
+          country: "CN",
+          colo: "SIN",
+          props: JSON.stringify({
+            accent_color: "rose",
+            theme: "light",
+            show_illustrations: true,
+            review_dock_position: "bottom",
+          }),
+        },
+        {
+          ts: nowTs - 150,
+          install_id: "11111111111111111111111111111111",
+          event: "daily_active",
+          version: "1.8.4",
+          os: "darwin",
+          anki_version: "26.9.4",
+          locale: "zh-CN",
+          tz_offset: 8,
+          country: "CN",
+          colo: "HKG",
+          props: JSON.stringify({
+            accent_color: "indigo",
+            theme: "auto",
+            show_illustrations: true,
+            review_dock_position: "bottom",
+          }),
         },
         {
           ts: nowTs - 30,
@@ -229,6 +270,16 @@ check(
     okStats.countries?.[0]?.country === "CN" &&
     okStats.anki_versions?.[0]?.anki_version === "26.9.4" &&
     okStats.review_buckets?.[0]?.bucket === "21-50" &&
+    okStats.appearance?.reported_installs === 2 &&
+    okStats.appearance?.illustrations?.total === 2 &&
+    okStats.appearance?.illustrations?.disabled === 1 &&
+    okStats.appearance?.illustrations?.themed_total === 1 &&
+    okStats.appearance?.illustrations?.themed_disabled === 1 &&
+    okStats.appearance?.accent_colors?.some((x) => x.accent_color === "emerald" && x.installs === 1) &&
+    !okStats.appearance?.accent_colors?.some((x) => x.accent_color === "rose") &&
+    okStats.appearance?.dock_positions?.some((x) => x.position === "side" && x.installs === 1) &&
+    okStats.recent?.find((r) => r.id_prefix === "22222222")?.is_new === true &&
+    okStats.recent?.find((r) => r.id_prefix === "11111111" && r.event === "review_session")?.is_new === false &&
     JSON.stringify(okStats.excluded) === JSON.stringify(["d31d6419", "abcd1234"]) &&
     statsEnv.batches.length === 1 &&
     statsEnv.batches[0].length === 1,

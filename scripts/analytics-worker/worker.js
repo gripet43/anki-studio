@@ -186,6 +186,7 @@ function aggregateStats(allRows, opts) {
   const tzMap = new Map();
   const bucketMap = new Map();
   const featureMap = new Map();
+  const latestPrefsByInstall = new Map(); // install_id -> { accent_color?, theme?, show_illustrations?, review_dock_position? }
   const recent = [];
 
   let eventsToday = 0;
@@ -251,6 +252,8 @@ function aggregateStats(allRows, opts) {
       recentTotal += 1;
       if (recent.length < MAX_RECENT_ROWS) {
         recent.push({
+          _full_id: id,
+          _day: dayKey,
           ts,
           id_prefix: id.slice(0, 8),
           event: ev,
@@ -288,6 +291,37 @@ function aggregateStats(allRows, opts) {
       } else if (ev === "feature_use" && parsedProps && parsedProps.feature) {
         bumpMap(featureMap, String(parsedProps.feature), id);
       }
+
+      if (
+        parsedProps &&
+        (parsedProps.accent_color ||
+          parsedProps.theme ||
+          typeof parsedProps.show_illustrations === "boolean" ||
+          parsedProps.review_dock_position)
+      ) {
+        // allRows is sorted newest-first, so first seen value per device is its latest preference.
+        let pref = latestPrefsByInstall.get(id);
+        if (!pref) {
+          pref = {};
+          latestPrefsByInstall.set(id, pref);
+        }
+        if (pref.accent_color === undefined && typeof parsedProps.accent_color === "string" && parsedProps.accent_color) {
+          pref.accent_color = parsedProps.accent_color.toLowerCase();
+        }
+        if (pref.theme === undefined && typeof parsedProps.theme === "string" && parsedProps.theme) {
+          pref.theme = parsedProps.theme === "oled" ? "dark" : parsedProps.theme.toLowerCase();
+        }
+        if (pref.show_illustrations === undefined && typeof parsedProps.show_illustrations === "boolean") {
+          pref.show_illustrations = parsedProps.show_illustrations;
+        }
+        if (
+          pref.review_dock_position === undefined &&
+          typeof parsedProps.review_dock_position === "string" &&
+          parsedProps.review_dock_position
+        ) {
+          pref.review_dock_position = parsedProps.review_dock_position.toLowerCase();
+        }
+      }
     }
   }
 
@@ -297,8 +331,10 @@ function aggregateStats(allRows, opts) {
   let d1Retained7d = 0;
   const newByDay = new Map();
 
+  const firstDayByInstall = new Map();
   for (const [id, fts] of firstSeenTs.entries()) {
     const firstDay = formatDayUTC(fts, tzOffsetSec);
+    firstDayByInstall.set(id, firstDay);
     newByDay.set(firstDay, (newByDay.get(firstDay) || 0) + 1);
     if (fts >= todayStart) newToday += 1;
     else if (fts >= yesterdayStart) newYesterday += 1;
@@ -308,6 +344,16 @@ function aggregateStats(allRows, opts) {
       if (userDays.get(id)?.has(nextDay)) d1Retained7d += 1;
     }
   }
+
+  const annotatedRecent = recent.map(({ _full_id, _day, ...rest }) => {
+    const firstDay = firstDayByInstall.get(_full_id) || _day;
+    return {
+      ...rest,
+      is_new: _day === firstDay,
+      first_day: firstDay,
+      active_days: userDays.get(_full_id)?.size || 1,
+    };
+  });
 
   const daily = Array.from(dayEvents.entries())
     .sort((a, b) => a[0].localeCompare(b[0]))
@@ -340,6 +386,43 @@ function aggregateStats(allRows, opts) {
     .map(([feature, info]) => ({ feature, installs: info.users.size, uses: info.count }))
     .sort((a, b) => b.uses - a.uses)
     .slice(0, 50);
+
+  const accentCount = new Map();
+  const themeCount = new Map();
+  const dockCount = new Map();
+  const illustrations = {
+    total: 0,
+    enabled: 0,
+    disabled: 0,
+    themed_total: 0,
+    themed_enabled: 0,
+    themed_disabled: 0,
+  };
+  for (const pref of latestPrefsByInstall.values()) {
+    if (pref.accent_color) {
+      accentCount.set(pref.accent_color, (accentCount.get(pref.accent_color) || 0) + 1);
+    }
+    if (pref.theme) {
+      themeCount.set(pref.theme, (themeCount.get(pref.theme) || 0) + 1);
+    }
+    if (pref.review_dock_position) {
+      dockCount.set(pref.review_dock_position, (dockCount.get(pref.review_dock_position) || 0) + 1);
+    }
+    if (typeof pref.show_illustrations === "boolean") {
+      illustrations.total += 1;
+      if (pref.show_illustrations) illustrations.enabled += 1;
+      else illustrations.disabled += 1;
+      if (pref.accent_color && pref.accent_color !== "indigo") {
+        illustrations.themed_total += 1;
+        if (pref.show_illustrations) illustrations.themed_enabled += 1;
+        else illustrations.themed_disabled += 1;
+      }
+    }
+  }
+  const sortPrefMap = (map, keyName) =>
+    Array.from(map.entries())
+      .map(([k, installs]) => ({ [keyName]: k, installs }))
+      .sort((a, b) => b.installs - a.installs);
 
   return {
     generated_at: now,
@@ -375,8 +458,15 @@ function aggregateStats(allRows, opts) {
     timezones: sortByInstalls(tzMap, "tz_offset", false, 12),
     review_buckets,
     features,
+    appearance: {
+      reported_installs: latestPrefsByInstall.size,
+      accent_colors: sortPrefMap(accentCount, "accent_color"),
+      themes: sortPrefMap(themeCount, "theme"),
+      illustrations,
+      dock_positions: sortPrefMap(dockCount, "position"),
+    },
     recent_total: recentTotal,
-    recent,
+    recent: annotatedRecent,
   };
 }
 
@@ -586,12 +676,13 @@ const DASHBOARD_HTML = `<!doctype html>
       background: var(--accent-soft); color: var(--accent);
     }
     .pill.green { background: var(--green-soft); color: var(--green); }
+    .pill.muted { background: var(--bg); color: var(--muted); border: 1px solid var(--border); }
     .mute-btn {
       margin-left: 6px; padding: 1px 5px; font-size: 10.5px; border-radius: 5px;
       border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer;
-      opacity: 0.55; transition: opacity .15s, border-color .15s, color .15s;
+      opacity: 0; pointer-events: none; transition: opacity .15s, border-color .15s, color .15s;
     }
-    tbody tr:hover .mute-btn { opacity: 1; border-color: var(--border); }
+    tbody tr:hover .mute-btn, .mute-btn:focus-visible { opacity: 1; pointer-events: auto; border-color: var(--border); }
     .mute-btn:hover { color: var(--danger); border-color: rgba(239,68,68,.4); }
     .chip {
       display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 99px;
@@ -685,6 +776,7 @@ const DASHBOARD_HTML = `<!doctype html>
       library_search: "卡片库搜索",
       quick_add: "快速制卡",
       vacation: "休假模式",
+      study_countdown: "学习倒计时",
       relief: "雪崩减负",
       zen_mode: "禅模式",
       low_energy: "轻量复习",
@@ -719,6 +811,18 @@ const DASHBOARD_HTML = `<!doctype html>
       maintenance: "数据库维护",
       switch_native: "切回原生界面"
     };
+    const ACCENT_META = {
+      indigo:  { name: "Linear 靛蓝 · 纯净默认", short: "靛蓝", color: "#6366f1" },
+      emerald: { name: "森林翠绿 · 植物手账", short: "翠绿", color: "#10b981" },
+      teal:    { name: "北欧青碧 · 京都和纸", short: "青碧", color: "#14b8a6" },
+      amber:   { name: "温暖琥珀 · 窗边咖啡馆", short: "琥珀", color: "#f59e0b" },
+      rose:    { name: "柔和珊瑚 · 橘猫伴读", short: "珊瑚", color: "#f43f5e" },
+      violet:  { name: "皇家紫罗兰 · 星夜天文台", short: "紫罗兰", color: "#8b5cf6" },
+      cyan:    { name: "海洋青蓝 · 云端纸飞机", short: "青蓝", color: "#06b6d4" },
+      slate:   { name: "石墨岩灰 · 古典藏书阁", short: "岩灰", color: "#64748b" },
+    };
+    const THEME_NAMES = { auto: "跟随系统", light: "浅色模式", dark: "深色模式" };
+    const DOCK_NAMES = { bottom: "底部控制栏", side: "右侧全高控制栏" };
     const BUCKET_ORDER = ["1-20", "21-50", "51-100", "100+"];
 
     const state = {
@@ -774,7 +878,12 @@ const DASHBOARD_HTML = `<!doctype html>
         const obj = JSON.parse(raw);
         if (obj.feature) return FEATURE_NAMES[obj.feature] || obj.feature;
         if (obj.cards_bucket) return obj.cards_bucket + " 张";
-        return raw;
+        const parts = [];
+        if (obj.accent_color) parts.push((ACCENT_META[obj.accent_color] && ACCENT_META[obj.accent_color].short) || obj.accent_color);
+        if (obj.theme) parts.push(THEME_NAMES[obj.theme] || obj.theme);
+        if (typeof obj.show_illustrations === "boolean") parts.push(obj.show_illustrations ? "插画开" : "插画关");
+        if (obj.review_dock_position) parts.push(obj.review_dock_position === "side" ? "右侧栏" : "底栏");
+        return parts.length ? parts.join(" · ") : raw;
       } catch {
         return raw;
       }
@@ -888,6 +997,52 @@ const DASHBOARD_HTML = `<!doctype html>
           <div class="day-lbl">\${lbl}</div>
         </div>\`;
       }).join("") + '</div></div>';
+    }
+
+    function renderAccentBars(items) {
+      if (!items || !items.length) return '<div class="empty">暂无主题配色快照（需新版插件用户上报后显示）</div>';
+      const max = Math.max(1, ...items.map((x) => Number(x.installs || 0)));
+      const total = items.reduce((acc, x) => acc + Number(x.installs || 0), 0);
+      return items.map((item) => {
+        const meta = ACCENT_META[item.accent_color] || { name: item.accent_color, color: "var(--accent)" };
+        const val = Number(item.installs || 0);
+        const pctWidth = val > 0 ? Math.max(2, Math.round((val / max) * 100)) : 0;
+        const share = total > 0 ? Math.round((val / total) * 100) : 0;
+        return \`<div class="bar-row">
+          <div class="bar-head">
+            <span class="bar-name" style="display:inline-flex;align-items:center;gap:7px;">
+              <span style="width:9px;height:9px;border-radius:50%;background:\${esc(meta.color)};display:inline-block;flex-shrink:0;"></span>
+              <span>\${esc(meta.name)}</span>
+            </span>
+            <span class="bar-num">\${val} 台 (\${share}%)</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:\${pctWidth}%;background:\${esc(meta.color)}"></div></div>
+        </div>\`;
+      }).join("");
+    }
+
+    function renderIllustrations(illus) {
+      if (!illus || !illus.total) return '<div class="empty">暂无插画开关快照（需新版插件用户上报后显示）</div>';
+      const offPct = Math.round((illus.disabled / illus.total) * 100);
+      const onPct = 100 - offPct;
+      const themedNote = illus.themed_total > 0
+        ? \`7 套插画主题中（不含默认靛蓝）：共 \${illus.themed_total} 台，关闭 \${illus.themed_disabled} 台（\${Math.round((illus.themed_disabled / illus.themed_total) * 100)}%）\`
+        : "暂未收到非默认靛蓝主题的插画样本";
+      return \`<div class="bar-row">
+          <div class="bar-head">
+            <span class="bar-name">开启插画</span>
+            <span class="bar-num">\${illus.enabled} 台 (\${onPct}%)</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill green" style="width:\${onPct}%"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-head">
+            <span class="bar-name">关闭插画</span>
+            <span class="bar-num">\${illus.disabled} 台 (\${offPct}%)</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:\${offPct}%;background:var(--amber)"></div></div>
+        </div>
+        <div class="kpi-sub" style="margin-top:8px;">\${esc(themedNote)}</div>\`;
     }
 
     function renderDashboard() {
@@ -1023,9 +1178,7 @@ const DASHBOARD_HTML = `<!doctype html>
                 <button id="toggle-zero-feat" class="btn xs">\${state.showZeroFeatures ? "隐藏 0 次" : "展开全部"}</button>
               </span>
             </h3>
-            <div style="max-height:360px;overflow-y:auto;padding-right:2px;">
-              \${renderBars(featureList, (x) => fmtFeature(x.feature), "uses", (x) => x.installs + " 人")}
-            </div>
+            \${renderBars(featureList, (x) => fmtFeature(x.feature), "uses", (x) => x.installs + " 人")}
           </div>
           <div class="card">
             <h3><span>操作系统 & Anki 本体版本</span><span class="kpi-sub">独立设备</span></h3>
@@ -1038,6 +1191,24 @@ const DASHBOARD_HTML = `<!doctype html>
             \${renderBars(d.locales, (x) => fmtLocale(x.locale))}
             <div style="height:12px;border-top:1px solid var(--border);margin:12px 0;"></div>
             \${renderBars(d.timezones, (x) => fmtTz(x.tz_offset))}
+          </div>
+        </div>
+
+        <div class="charts-row">
+          <div class="card">
+            <h3>
+              <span>最受欢迎主题配色（8 套）</span>
+              <span class="kpi-sub">已上报 \${(d.appearance && d.appearance.reported_installs) || 0} 台设备最新偏好</span>
+            </h3>
+            \${renderAccentBars(d.appearance && d.appearance.accent_colors)}
+          </div>
+          <div class="card">
+            <h3><span>插画开关 & 界面偏好</span><span class="kpi-sub">按设备最新状态去重</span></h3>
+            \${renderIllustrations(d.appearance && d.appearance.illustrations)}
+            <div style="height:12px;border-top:1px solid var(--border);margin:12px 0;"></div>
+            \${renderBars((d.appearance && d.appearance.themes) || [], (x) => THEME_NAMES[x.theme] || x.theme)}
+            <div style="height:12px;border-top:1px solid var(--border);margin:12px 0;"></div>
+            \${renderBars((d.appearance && d.appearance.dock_positions) || [], (x) => DOCK_NAMES[x.position] || x.position)}
           </div>
         </div>
 
@@ -1063,9 +1234,12 @@ const DASHBOARD_HTML = `<!doctype html>
               <tbody>
                 \${pageItems.length ? pageItems.map((r) => {
                   const tm = fmtTime(r.ts, d.tz_hours);
+                  const userTip = (r.first_day ? "首次活跃：" + r.first_day : "") + (r.active_days ? " · 累计活跃 " + r.active_days + " 天" : "");
                   return \`<tr>
                   <td title="\${esc(tm.full)}">\${esc(tm.label)}</td>
-                  <td><code>\${esc(r.id_prefix)}</code><button class="mute-btn" data-hide-id="\${esc(r.id_prefix)}" title="屏蔽此测试设备（全盘统计同步剔除）">屏蔽</button></td>
+                  <td>
+                    <code title="\${esc(userTip)}">\${esc(r.id_prefix)}</code>\${r.is_new ? \`<span class="pill green" style="margin-left:6px;padding:1px 6px" title="\${esc(userTip)}">新</span>\` : ""}<button class="mute-btn" data-hide-id="\${esc(r.id_prefix)}" title="屏蔽此测试设备（全盘统计同步剔除）">屏蔽</button>
+                  </td>
                   <td><span class="pill \${r.event === "review_session" ? "green" : ""}">\${esc(fmtEvent(r.event))}</span></td>
                   <td>\${esc(r.version ? "v" + r.version : "-")}</td>
                   <td>\${esc(fmtOs(r.os))}\${r.anki_version ? " · " + esc(r.anki_version) : ""}</td>

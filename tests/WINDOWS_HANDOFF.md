@@ -148,7 +148,7 @@ node tests/test_frontend_bundle.mjs
 
 期望结果：
 1. `npm --prefix frontend run lint`：无任何 TypeScript 报错。
-2. `tests/frontend/run.mjs`：**`ALL 231 CHECKS PASSED!`**（覆盖 `domTarget`、挖空分组/胶囊、`editorTable`、清除格式、默认排序与分页加载、首页圆环与 oklab 图表、头像与多档案、`SandboxCardFrame`（`cardN` / 深色画布 / 自定义 `.cloze` / 内存 `localStorage` / LaTeX）、禅模式渲染与声景、滑卡手势状态机、AnkiWeb 点赞弹窗策略、`<Tooltip>`/`<HoverCard>`/`SyncStatusPill`、全站弹窗禁用 `backdrop-blur` 断言等）。
+2. `tests/frontend/run.mjs`：**`ALL 232 CHECKS PASSED!`**（覆盖 `domTarget`、挖空分组/胶囊、`editorTable`、清除格式、默认排序与分页加载、首页圆环与 oklab 图表、头像与多档案、`SandboxCardFrame`（`cardN` / 深色画布 / 自定义 `.cloze` / 内存 `localStorage` / LaTeX）、禅模式渲染与声景、滑卡手势状态机与自定义左右映射、AnkiWeb 点赞弹窗策略、`<Tooltip>`/`<HoverCard>`/`SyncStatusPill`、全站弹窗禁用 `backdrop-blur` 断言等）。
 3. `tests/test_day_rollover_store.mjs`：**`ALL 5 SCENARIOS PASSED!`**。
 4. `tests/test_reviewer_undo_store.mjs`：**`ALL 5 SCENARIOS PASSED!`**。
 5. `tests/test_analytics_worker.mjs`：**`22 passed, 0 failed`**。
@@ -179,7 +179,7 @@ node tests/test_frontend_bundle.mjs
 - [ ] **B1 窗口拖拽、双击最大化与缩放防闪白**：拖拽沉浸式标题栏移动、双击标题栏最大化/还原、拖动边缘缩放窗口大小——无崩溃、无白屏闪烁、WebView 几何边界贴合窗体无黑边或溢出。
 - [ ] **B2 全站全屏弹窗悬停防整窗闪屏（v1.7.0 重点）**：依次打开「设置」「自定义学习」「休假模式」「进度减负」「`Ctrl+K`」弹窗，用鼠标高频扫过设置页 8 色主题色块、开关与各处 `<Tooltip>` / `<HoverCard>`——确认纯暗幕遮罩（已移除 `backdrop-blur`）在 Windows QtWebEngine/ANGLE 下**不再出现整窗瞬间消失闪现底层页面**的现象；浮层贴边自动避让且全界面无 Chromium 原生黑/白 `title` 气泡。
 - [ ] **B3 Windows 中文 IME 编辑器防屏闪、连续制卡与清除格式**：打开新建/编辑弹窗，切换微软拼音连续输入、选词上屏、拖选加粗/高亮无闪白重绘与吞字；新建弹窗左下角开启「连续制卡」，添加一张卡后**弹窗不关闭**、自动清空正反面并保留当前牌组/卡型/标签、顶部弹出「已添加 1 张卡片至…」完成态 Toast；点工具栏「清除格式」按钮可清除加粗/颜色/内联样式同时保留挖空胶囊与图片；输入修改后按 `Esc` 弹出低饱和浅红底深红字（`.btn-danger-tinted`）确认弹窗，再按 `Esc` 仅关确认框不穿透关闭编辑器。
-- [ ] **B4 非 Element `event.target` 防御与物理鼠标滚轮防误触滑卡**：在复习页刻意先点一下背景空白处，再按 `Space` 翻面、`1–4` 评分均正常生效（无 `closest is not a function`）；在正反面用**普通物理鼠标上下滚轮滚动长卡片**，确认**绝不会误触发下拉翻面或左右滑卡评分**；在「设置 → 答题设置」确认可见「触控板双指滑卡手势」开关且可正常切换保存。
+- [ ] **B4 非 Element `event.target` 防御、物理鼠标滚轮隔离与滑动手势自定义**：在复习页刻意先点一下背景空白处，再按 `Space` 翻面、`1–4` 评分均正常生效（无 `closest is not a function`）；在「设置 → 答题设置」确认 Windows 端「触控板滑动手势」**默认关闭**（`auto`），开启后下方「左滑动作 / 右滑动作」两个 `StudioSelect` 下拉自动解锁并支持四档评分独立选择（关闭总开关后置淡禁用、下拉打开时按 `Esc` 仅关下拉不关设置页、重启记忆）；在开启滑动手势的状态下，于 100% / 125% / 150% DPI 缩放分别用**普通物理鼠标上下滚轮滚动长卡片**，确认在 Qt6 原生层被隔离、**绝不会误触发下拉翻面或左右滑卡评分**（若测试机配备 Windows 精密触控板，也顺带确认双指左右滑动与系统滚动方向设置一致）。
 - [ ] **B5 卡片库 Gallery 交互边界**：hover 卡片约 220ms 整卡翻转；富文本背面内容超出时干净裁切、**不越过底部分割线遮挡操作按钮**；点背面标签直接按该标签筛选；单击卡片空白不直接打开编辑器，仅点击背面「编辑」才进入；开启多选模式后卡片保持正面不翻转。
 
 #### C 组：复习台布局、右侧全高控制栏、抽屉与音频（6 项）
@@ -269,7 +269,7 @@ node tests/test_frontend_bundle.mjs
 - frontend_audit.py：24/24 通过 / 失败 n 项
 - python -m unittest discover -s tests -p "test_*.py"：189/189 OK / 失败 n 项
 - npm --prefix frontend run lint：通过 / 失败
-- node tests/frontend/run.mjs：231/231 PASSED / 未跑或失败
+- node tests/frontend/run.mjs：232/232 PASSED / 未跑或失败
 - node tests/test_day_rollover_store.mjs：5/5 PASSED / 未跑或失败
 - node tests/test_reviewer_undo_store.mjs：5/5 PASSED / 未跑或失败
 - node tests/test_analytics_worker.mjs：22/22 passed / 未跑或失败

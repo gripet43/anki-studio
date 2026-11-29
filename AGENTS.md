@@ -19,13 +19,14 @@
 
 除遵守上述手册外，以下 7 条红线在任何改动中均不得违背：
 
-1. **色彩与主题**：优先使用 `frontend/src/index.css` 与 `frontend/src/utils/themeTokens.ts` 的语义 CSS 变量；小字状态色使用 `--status-*-text`（WCAG AA ≥ 4.5:1）；官方默认强调色 `indigo` 保持纯中性画布、严禁添加插画；牌组配色由 `deckPalette.ts` 单色源派生。
+1. **色彩与主题**：优先使用 `frontend/src/index.css` 与 `frontend/src/utils/themeTokens.ts` 的语义 CSS 变量；小字状态色使用 `--status-*-text`（WCAG AA ≥ 4.5:1）；官方默认强调色 `indigo` 保持纯中性画布，全主题默认开启伴读小猫插画（可在设置中随时关闭）；牌组配色由 `deckPalette.ts` 单色源派生。
 2. **禁止原生 `title=`**：所有悬浮提示必须使用 `<Tooltip>`（`compact` / `chart`）或 `<HoverCard>`，禁止在 JSX 中编写原生 `title=` 属性（仅 `<iframe>` 例外）。
 3. **事件目标安全**：`frontend/src/utils/domTarget.ts` 之外严禁直接调用 `.closest(`，统一使用 `getClosestFromTarget` / `isTypingTarget`。
 4. **弹窗与层级**：独立子弹窗优先使用原生 `<dialog>`（`showModal()`，不重复写 `role="dialog"` / `aria-modal`）；弹窗均需 `.modal-contain-scroll`；嵌套弹窗需避免按一次 `Esc` 同时关闭父弹窗；严格遵守 `docs/DESIGN_SYSTEM.md` 的 Z-Index 层级（`--z-tooltip: 9500`，`z-[9999]` 仅限全局 Toast）。
 5. **16 语种与 RTL**：任何新增或修改的用户可见文案必须同步更新 `frontend/src/i18n/translations.ts` 及 `frontend/src/i18n/locales/` 下全部 16 种语言；布局必须使用逻辑方向属性（`ms-/me-/ps-/pe-/start-/end-/text-start/border-s`）以适配阿拉伯语 RTL。
 6. **无障碍与动效**：可交互元素提供 `focus-visible` 焦点环；纯图标按钮必须带 `aria-label` + `<Tooltip>`；尊重 `prefers-reduced-motion: reduce` 与 `forced-colors: active`；避免 `transition-all`。
 7. **Anki 生态与 SSR 安全**：挖空序列化必须通过 `wysiwygField.ts` 保留 `innerHTML`；表格内联样式（`editorTable.ts`）不得引用 `isDark`；工具函数与浮层组件必须守卫 `window` / `document` 以通过同步 SSR 单测；涉及用户状态/外观的本地配置须按 Anki Profile 隔离（`bridge/profile_config.py`）。
+8. **伴读小猫「安扣（Anko）」视觉红线（严禁自由发挥）**：新增或修改任何小猫插画前，**必须先读取 [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) §2.6 并视觉查看基准图**（`greeting-unified-2x.png`、`celebration-unified-2x.png`）。安扣必须严格保持：**稚拙黑墨简笔手绘风（非圆润二次元/萌系矢量）、比脸更宽的超大圆框眼镜（直镜腿、禁卷曲镜腿）、极小纯黑豆豆眼、呆萌不笑的倒 V 嘴（`^`）**——**严禁画成笑脸（`ω` / `w` / 上扬微笑嘴）、严禁大三角鼻或二次元蓬松毛球造型**。产出必须经视觉人工/模型复核并转为 **4-bit 索引透明蒙版 PNG（ColorType 3）** 的 `1x`/`2x` 资源，严禁直接塞入未核验的 32-bit RGBA 大图。
 
 ## 构建与回归验收
 

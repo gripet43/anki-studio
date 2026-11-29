@@ -342,15 +342,7 @@ export const ACCENT_COLOR_LIST: AccentThemeMeta[] = [
   ACCENT_THEMES.slate,
 ];
 
-export type IllustrationPackId =
-  | 'none'
-  | 'botanical'
-  | 'kyoto'
-  | 'cafe'
-  | 'neko'
-  | 'celestial'
-  | 'cloudscape'
-  | 'library';
+export type IllustrationPackId = 'unified';
 
 export interface AccentAtmosphereMeta {
   accent: AccentColor;
@@ -363,86 +355,90 @@ export interface AccentAtmosphereMeta {
   descEn: string;
 }
 
+export function defaultShowIllustrationsForAccent(_accent: AccentColor): boolean {
+  return true;
+}
+
 export const ACCENT_ATMOSPHERE: Record<AccentColor, AccentAtmosphereMeta> = {
   indigo: {
     accent: 'indigo',
-    pack: 'none',
-    nameZh: '纯净默认 · 无插画',
-    nameEn: 'Pure Minimal · Clean',
+    pack: 'unified',
+    nameZh: '纯净默认画布',
+    nameEn: 'Pure Neutral Canvas',
     paperZh: '净白默认画布',
     paperEn: 'Pure Neutral Canvas',
-    descZh: '最干净的官方默认体验：无装饰插画、纯白极简画布，零视觉干扰',
-    descEn: 'Ultra-clean official Studio Blue default with pure neutral canvas and no illustrations',
+    descZh: '官方默认经典蓝画布，默认开启伴读小猫插画，可在设置中随时关闭',
+    descEn: 'Official Studio Blue default canvas with companion cat illustrations on by default and toggleable anytime',
   },
   emerald: {
     accent: 'emerald',
-    pack: 'botanical',
-    nameZh: '植物手账',
-    nameEn: 'Botanical Journal',
+    pack: 'unified',
+    nameZh: '鼠尾暖纸',
+    nameEn: 'Sage Cotton Paper',
     paperZh: '温润鼠尾暖纸',
     paperEn: 'Sage Cotton Paper',
-    descZh: '已自动搭配「植物手账」插画与温润护眼浅纸底色',
-    descEn: 'Paired with Botanical Journal illustrations & soothing sage paper canvas',
+    descZh: '温润护眼的鼠尾草浅纸底色，默认开启伴读小猫插画',
+    descEn: 'Soothing sage paper canvas with unified study cat illustrations enabled by default',
   },
   teal: {
     accent: 'teal',
-    pack: 'kyoto',
-    nameZh: '京都和纸',
-    nameEn: 'Washi & Matcha',
+    pack: 'unified',
+    nameZh: '清岚和纸',
+    nameEn: 'Celadon Washi Paper',
     paperZh: '清岚淡青和纸',
     paperEn: 'Celadon Washi Paper',
-    descZh: '已自动搭配「京都和纸」清雅文房插画与清岚纸感（无十字徽标）',
-    descEn: 'Paired with serene Washi & Matcha study illustrations & celadon washi canvas',
+    descZh: '清雅平静的淡青和纸底色，默认开启伴读小猫插画',
+    descEn: 'Serene celadon washi canvas with unified study cat illustrations enabled by default',
   },
   amber: {
     accent: 'amber',
-    pack: 'cafe',
-    nameZh: '窗边咖啡馆',
-    nameEn: 'Cozy Reading Café',
+    pack: 'unified',
+    nameZh: '暖棉手账纸',
+    nameEn: 'Warm Cotton Paper',
     paperZh: '暖棉手账纸',
     paperEn: 'Warm Cotton Paper',
-    descZh: '已自动搭配「窗边咖啡馆」暖意手账插画与暖棉纸感',
-    descEn: 'Paired with Cozy Café latte & croissant illustrations & warm cotton paper',
+    descZh: '温暖柔和的羊皮暖棉纸底色，默认开启伴读小猫插画',
+    descEn: 'Warm cotton paper canvas with unified study cat illustrations enabled by default',
   },
   rose: {
     accent: 'rose',
-    pack: 'neko',
-    nameZh: '橘猫伴读',
-    nameEn: 'Study Cat Companion',
+    pack: 'unified',
+    nameZh: '晨雾柔粉纸',
+    nameEn: 'Soft Blush Paper',
     paperZh: '晨雾柔粉纸',
     paperEn: 'Soft Blush Paper',
-    descZh: '已自动搭配「橘猫伴读」治愈系桌宠插画与柔雾浅纸感',
-    descEn: 'Paired with Study Cat companion illustrations & gentle blush paper',
+    descZh: '柔和低饱和的晨雾粉纸底色，默认开启伴读小猫插画',
+    descEn: 'Gentle blush paper canvas with unified study cat illustrations enabled by default',
   },
   violet: {
     accent: 'violet',
-    pack: 'celestial',
-    nameZh: '星夜天文台',
-    nameEn: 'Celestial Observatory',
+    pack: 'unified',
+    nameZh: '星尘暮光纸',
+    nameEn: 'Iris Twilight Paper',
     paperZh: '星尘暮光纸',
     paperEn: 'Iris Twilight Paper',
-    descZh: '已自动搭配「星夜天文台」月相星图插画（浅色清雅、深色如置夜空）',
-    descEn: 'Paired with Celestial Observatory moon & star charts across light and dark modes',
+    descZh: '静谧优雅的暮光浅紫底色，默认开启伴读小猫插画',
+    descEn: 'Calm iris twilight canvas with unified study cat illustrations enabled by default',
   },
   cyan: {
     accent: 'cyan',
-    pack: 'cloudscape',
-    nameZh: '云端纸飞机',
-    nameEn: 'Pastel Sky & Kite',
+    pack: 'unified',
+    nameZh: '晴空微雾纸',
+    nameEn: 'Breezy Sky Paper',
     paperZh: '晴空微雾纸',
     paperEn: 'Breezy Sky Paper',
-    descZh: '已自动搭配「云端纸飞机」轻盈解压插画与晴空柔雾感',
-    descEn: 'Paired with breezy cloud & paper plane illustrations to ease study fatigue',
+    descZh: '清澈轻盈的晴空微雾底色，默认开启伴读小猫插画',
+    descEn: 'Breezy sky paper canvas with unified study cat illustrations enabled by default',
   },
   slate: {
     accent: 'slate',
-    pack: 'library',
-    nameZh: '古典藏书阁',
-    nameEn: 'Bookplate & Wax Seal',
+    pack: 'unified',
+    nameZh: '晨雾墨韵纸',
+    nameEn: 'Morning Mist Archival',
     paperZh: '晨雾墨韵纸',
     paperEn: 'Morning Mist Archival',
-    descZh: '已自动搭配「古典藏书阁」蘸水钢笔与藏书票手稿插画',
-    descEn: 'Paired with inkwell, fountain nib, and archival bookplate illustrations',
+    descZh: '克制沉静的石墨浅灰底色，默认开启伴读小猫插画',
+    descEn: 'Restrained archival slate canvas with unified study cat illustrations enabled by default',
   },
 };
 
@@ -501,6 +497,8 @@ export interface StatusTextTokens {
   successText: string;
   /** High-contrast info foreground (>= 4.5:1 on --bg-card & --tooltip-bg) */
   infoText: string;
+  /** High-contrast violet foreground (>= 4.5:1 on --bg-card & --tooltip-bg) */
+  violetText: string;
 }
 
 const LIGHT_STATUS_TEXT: StatusTextTokens = {
@@ -508,6 +506,7 @@ const LIGHT_STATUS_TEXT: StatusTextTokens = {
   warningText: '#A25810',
   successText: '#1F7A4D',
   infoText: '#2266A3',
+  violetText: '#6B3DA3',
 };
 
 const DARK_STATUS_TEXT: StatusTextTokens = {
@@ -515,6 +514,7 @@ const DARK_STATUS_TEXT: StatusTextTokens = {
   warningText: '#F0A854',
   successText: '#4CC38A',
   infoText: '#66ACEA',
+  violetText: '#C4A6F5',
 };
 
 /**
@@ -562,5 +562,7 @@ export function buildThemeCssVars(
     '--status-success-soft': isDark ? 'rgba(63, 174, 120, 0.16)' : '#EAF6F0',
     '--status-info': isDark ? '#4693D6' : '#2B7ABF',
     '--status-info-soft': isDark ? 'rgba(70, 147, 214, 0.16)' : '#EBF4FC',
+    '--status-violet': isDark ? '#A57CE0' : '#8854C0',
+    '--status-violet-soft': isDark ? 'rgba(165, 124, 224, 0.16)' : '#F3EEFA',
   };
 }

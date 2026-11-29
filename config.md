@@ -26,6 +26,8 @@
   `Anki Studio` 菜单，以及原生工具栏上的彩色胶囊按钮。
 - `show_shortcut_hints`：`true` / `false`
   是否在界面上显示快捷键提示。默认关闭。
+- `show_illustrations`：`true` / `false`（默认 `true`）
+  是否在首页问候、复习边角、完成页、空状态与支持弹窗中展示伴读小猫插画（全套 8 种配色默认开启，可在「设置 → 外观」中随时关闭）。
 - `continuous_card_creation`：`true` / `false`（默认 `false`）
   新建卡片时是否默认开启「连续制卡」：添加成功后保留制卡窗口并清空正文，
   保留当前牌组、卡型与标签，方便连续录入。
@@ -36,13 +38,17 @@
   一般不需要手动修改。
 - `sidebar_collapsed`：`true` / `false`（默认 `false`）
   左侧主导航栏是否收起为紧凑图标栏（`72px`）。点击侧边栏顶部的缩放按钮或按 `Cmd+\`（Windows / Linux 为 `Ctrl+\`）后由界面自动保存。
-- `compat_mode`：`true` / `false`（默认 `false`）
-  全局原生沙盒兼容模式开关。开启后所有复习卡片统一在隔离 iframe 沙盒中以原生模板渲染，不再按卡型单独切换；若历史配置中曾为任意卡型开启过 `sandbox_notetype_ids`，升级后会自动继承开启。
+- `compat_mode`：`true` / `false`（默认 `true`）
+  全局原生沙盒兼容模式开关（`card_render_mode: "native"` 时启用）。开启后所有复习、预览与制卡场景统一在隔离 iframe 沙盒中以原生 Anki 模板渲染，保证任意 Anki 卡组开箱 100% 还原；用户也可在「设置 → 答题设置」或复习页显示浮层中随时切回「Studio 极简统一排版」（`"minimal"`）。
+- `card_render_mode`：`"native"` | `"minimal"`（默认 `"native"`）
+  显式记录当前卡片渲染策略：`"native"` 为原生保真沙盒渲染，`"minimal"` 为 Studio 极简统一排版。
 - `sandbox_notetype_ids`：历史按卡型记录的兼容模式 ID 数组（保留用于向后兼容与升级迁移，一般不需要手动修改）。
 - `review_dock_position`：`"bottom"` | `"side"`（默认 `"bottom"`）
   学习页面操作栏位置。设为 `"side"` 时，控制区与评分按钮会固定在右侧栏，让左侧卡片阅读区域获得接近全屏高度的纵向阅读空间。
-- `review_swipe_gestures`：`true` / `false`（默认 `true`）
-  学习页面双指滑动快捷手势开关（未翻面下拉翻面、翻面后左滑遗忘 / 右滑记得）。关闭后仅保留常规上下滚动与按钮/键盘操作。
+- `review_swipe_gestures`：`"auto"` | `true` | `false`（默认 `"auto"`：macOS 默认开启，Windows / Linux 默认关闭，可在「设置 → 答题设置」手动开关）
+  学习页面触控板双指滑动快捷手势开关（未翻面下拉翻面、翻面后左右滑动评分）。关闭后仅保留常规上下滚动与按钮/键盘操作。
+- `review_swipe_left_action` / `review_swipe_right_action`：`"again"` | `"hard"` | `"good"` | `"easy"`（默认左滑 `"again"`、右滑 `"good"`）
+  自定义学习页面翻面后双指左滑与右滑各自对应的评分动作（支持四档评分，左右可独立选择相同或不同动作）。
 - `zen_sound_enabled`：`true` / `false`（默认 `true`）
   禅模式仪式与触感音效开关（燃香、颂钵、法鼓、和纸翻面与落卡声），与环境声景独立控制。
 - `zen_sfx_volume` / `zen_ambience_volume`：`0.0` ~ `1.0`（默认 `0.5`）
@@ -50,7 +56,9 @@
 - `zen_ambience`：`"silent"` | `"rain"` | `"wind"` | `"warmth"`（默认 `"silent"`）
   禅模式可选离线环境声景（静默 / 檐雨 / 松风 / 暖寂），退出禅模式时淡出、再次进入时自动恢复。
 - `support_prompt`：`{"status": "idle", "prompt_count": 0, "last_prompted_at": 0, "last_version": ""}`
-  AnkiWeb 支持引导弹窗的全局状态（跨所有 Anki 用户档案共享，含 `status` / `prompt_count` / `last_prompted_at` / `last_version`）；记录用户确认已赞、不再提醒、冷却重提（最多 3 次）或问题反馈迁移版本触发条件。
+  AnkiWeb 支持引导弹窗的全局状态（跨所有 Anki 用户档案共享，含 `status` / `prompt_count` / `last_prompted_at` / `last_version` 及可选活跃计数 `active_days` / `last_active_date` / `core_action_count`）；记录用户确认已赞、不再提醒、冷却重提（最多 3 次）或问题反馈迁移版本触发条件。
+- `last_seen_whats_new_id`：`""`（默认空字符串）
+  最近一次查看的「新版亮点（What's New）」版本开屏弹窗 ID（全局配置，跨 Anki 用户档案共享）；首次启动或版本升级且该值不匹配当前亮点 ID 时自动展示一次，之后也可随时在「设置 → 关于」中手动重温。
 
 ## 匿名使用统计（可选）
 

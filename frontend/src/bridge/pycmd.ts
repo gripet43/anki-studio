@@ -9,6 +9,8 @@ export interface BridgeResponse<T> {
   message?: string;
 }
 
+export type DeckLimitScope = 'deck' | 'preset';
+
 export interface DeckOptionsData {
   deckId: string;
   deckName: string;
@@ -16,6 +18,12 @@ export interface DeckOptionsData {
   presetName: string;
   newPerDay: number;
   revPerDay: number;
+  presetNewPerDay?: number;
+  presetRevPerDay?: number;
+  hasDeckNewLimit?: boolean;
+  hasDeckRevLimit?: boolean;
+  sharedPresetDeckCount?: number;
+  sharedPresetDeckNames?: string[];
   learningSteps: string;
   relearningSteps: string;
   leechThreshold: number;
@@ -108,16 +116,36 @@ export const ANKI_FLAG_PALETTE: Record<Exclude<CardFlagColor, 0>, FlagColorSpec>
   },
 };
 
+export interface CustomStudyLibraryFilter {
+  query?: string;
+  status?: string;
+  difficulty?: string;
+  flag?: string;
+  tag?: string;
+  deckId?: string;
+  sortBy?: string;
+}
+
+export interface CustomStudyBreakdown {
+  new: number;
+  learning: number;
+  dueReview: number;
+  aheadReview: number;
+  skippedSuspended: number;
+}
+
 export interface CustomStudyParams {
-  preset: 'mistakes' | 'flagged' | 'ahead' | 'extra_new' | 'custom';
+  preset: 'mistakes' | 'flagged' | 'ahead' | 'extra_new' | 'library' | 'custom';
   deckId?: string;
   days?: number;
   flag?: string;
   tag?: string;
   cardScope?: 'all' | 'due' | 'review' | 'new';
-  sortOrder?: 'lapses_desc' | 'ivl_asc' | 'random' | 'due_asc';
-  limit?: number;
+  sortOrder?: 'keep_order' | 'lapses_desc' | 'ivl_asc' | 'random' | 'due_asc';
+  limit?: number | 'all';
   isPreviewOnly?: boolean;
+  cardIds?: string[];
+  libraryFilter?: CustomStudyLibraryFilter;
 }
 
 export type MaintenanceToolType =
@@ -156,6 +184,10 @@ export interface DeckItem {
   depth: number;
   isChild: boolean;
   totalCards: number;
+  /** 未暂停的有效总卡数（含子牌组，排除 queue = -1），用于考前倒计时实时精准测算。 */
+  activeCards?: number;
+  /** 未学新卡精确数（含子牌组，type = 0 且 queue != -1），用于考前倒计时实时精准测算。 */
+  unseenNewCards?: number;
   dueReview: number;
   dueNew: number;
   learnCount: number;
@@ -184,6 +216,21 @@ export interface HeatmapCell {
   isStreakFrozen?: boolean;
 }
 
+export interface VacationStuckPreset {
+  id: string;
+  name: string;
+  target: number;
+  actual: number | null;
+  error?: string;
+}
+
+export interface VacationPendingLimitRestore {
+  reason: 'restore_failed' | 'empty_snapshot' | 'collection_unavailable' | string;
+  hasSavedLimits: boolean;
+  stuckPresets: VacationStuckPreset[];
+  failedCount: number;
+}
+
 export interface VacationState {
   isActive: boolean;
   startDate: string;
@@ -195,6 +242,7 @@ export interface VacationState {
   frozenDates: string[];
   shiftedCardCount?: number;
   createdAt?: string;
+  pendingLimitRestore?: VacationPendingLimitRestore | null;
 }
 
 export interface BacklogStatus {
@@ -329,6 +377,7 @@ export interface EnvInfo {
 
 export type ReviewStageWidth = 'standard' | 'auto' | 'wide' | 'full';
 export type ReviewDockPosition = 'bottom' | 'side';
+export type ReviewSwipeAction = 'again' | 'hard' | 'good' | 'easy';
 export type SupportPromptStatus =
   | 'idle'
   | 'snoozed'
@@ -343,6 +392,9 @@ export interface SupportPromptState {
   promptCount: number;
   lastPromptedAt: number;
   lastVersion: string;
+  activeDays?: number;
+  lastActiveDate?: string;
+  coreActionCount?: number;
 }
 export type ReviewContentScale = 90 | 100 | 115 | 130 | 150;
 export const REVIEW_CONTENT_SCALES: readonly ReviewContentScale[] = [90, 100, 115, 130, 150] as const;
@@ -382,10 +434,14 @@ export interface UserPreferences {
   /** 本地个人头像配置（不随 AnkiWeb 同步）。 */
   customAvatar?: CustomAvatarConfig;
   collapsedDeckIds: string[];
+  /** 用户在牌组管理页自定义的牌组同级排序 ID 列表（按 Profile 隔离持久化）。 */
+  deckOrderIds?: string[];
   /** 左侧主导航栏是否收起为紧凑图标栏（全局界面偏好）。 */
   sidebarCollapsed?: boolean;
-  /** 全局原生沙盒兼容模式开关（开启后所有复习卡片统一走沙盒兼容渲染）。 */
+  /** 全局原生沙盒兼容模式开关（默认开启，所有复习卡片统一走原生等价沙盒渲染）。 */
   compatMode?: boolean;
+  /** 卡片渲染模式：'native'（原生高保真，默认）或 'minimal'（Studio 极简统一排版）。 */
+  cardRenderMode?: 'native' | 'minimal';
   sandboxNoteTypeIds?: string[];
   debugMode?: boolean;
   showShortcutHints?: boolean;
@@ -411,8 +467,12 @@ export interface UserPreferences {
   reviewContentScale?: ReviewContentScale;
   /** 学习模式操作栏位置：'bottom'（底部，默认）或 'side'（右侧栏）。 */
   reviewDockPosition?: ReviewDockPosition;
-  /** 学习页面双指滑动手势（左滑遗忘 / 右滑记得 / 下拉翻面），默认开启。 */
+  /** 学习页面双指滑动手势开关（左右滑评分 / 下拉翻面），默认开启。 */
   reviewSwipeGestures?: boolean;
+  /** 翻面后双指左滑对应的评分动作（默认 again）。 */
+  reviewSwipeLeftAction?: ReviewSwipeAction;
+  /** 翻面后双指右滑对应的评分动作（默认 good）。 */
+  reviewSwipeRightAction?: ReviewSwipeAction;
   /** 禅模式音效开关（默认开启）。 */
   zenSoundEnabled?: boolean;
   /** 禅模式音效音量（0–1，默认 0.5）。 */
@@ -423,6 +483,8 @@ export interface UserPreferences {
   zenAmbience?: 'silent' | 'rain' | 'wind' | 'warmth';
   /** AnkiWeb 支持引导弹窗全局持久化状态。 */
   supportPrompt?: SupportPromptState;
+  /** 最近一次查看的「新版亮点（What's New）」版本开屏弹窗 ID（全局）。 */
+  lastSeenWhatsNewId?: string;
 }
 
 export interface SafetyWarning {
@@ -450,6 +512,79 @@ export interface DayRolloverCheckResult {
   dayBoundary: DayBoundaryInfo;
   previousSchedToday?: number | null;
   previousDayCutoff?: number | null;
+}
+
+export interface StudyGoalDraft {
+  id: string;
+  title: string;
+  targetDate: string;
+  deckIds: string[];
+  bufferDays: number;
+  pinned: boolean;
+  archived: boolean;
+  createdAt: string;
+}
+
+export interface StudyGoalDeckPacing {
+  deckId: string;
+  deckName: string;
+  fullName: string;
+  activeTotal: number;
+  studiedCount: number;
+  unseenNew: number;
+  studiedPct: number;
+  currentNewPerDay: number;
+  suggestedNewPerDay: number;
+  daysNeededAtCurrent: number | null;
+  projectedShortfall: number;
+  status: 'completed' | 'on_track' | 'behind' | 'passed';
+  presetId: string;
+  presetName: string;
+  isPresetShared: boolean;
+  sharedDeckNames: string[];
+}
+
+export type StudyGoalPacingStatus =
+  | 'unbound'
+  | 'completed'
+  | 'on_track'
+  | 'behind'
+  | 'sprint'
+  | 'passed';
+
+export interface StudyGoalPacing {
+  hasBoundDecks: boolean;
+  deckCount: number;
+  activeTotal: number;
+  studiedCount: number;
+  unseenNew: number;
+  studiedPct: number;
+  bufferDays: number;
+  effectiveBufferDays: number;
+  inSprintBuffer: boolean;
+  newCardWindowDays: number;
+  vacationOverlapDays: number;
+  effectiveStudyDays: number;
+  currentNewPerDayTotal: number;
+  suggestedNewPerDayTotal: number;
+  projectedShortfall: number;
+  daysNeededAtCurrent: number | null;
+  estimatedFinishDate: string | null;
+  reviewDaysBeforeExam: number | null;
+  status: StudyGoalPacingStatus;
+  decks: StudyGoalDeckPacing[];
+}
+
+export interface StudyGoalItem extends StudyGoalDraft {
+  daysLeft: number;
+  isToday: boolean;
+  isPassed: boolean;
+  pacing: StudyGoalPacing;
+}
+
+export interface StudyGoalsSnapshot {
+  logicalDate: string;
+  goals: StudyGoalItem[];
 }
 
 export interface DashboardData {
@@ -482,12 +617,15 @@ export interface DashboardData {
     weekTotalDays: number;
   };
   decks: DeckItem[];
+  /** 原生 Anki 当前选中的牌组 ID（`col.decks.current()["id"]`），用于在切回 Studio 时保持同步。 */
+  currentDeckId?: string | null;
   heatmap: {
     totalYearReviews: number;
     weekTotalCards: number;
     dailyAverage: number;
     retentionRate: number;
     wowChange: string;
+    wowDeltaPct?: number | null;
     cells: HeatmapCell[];
   };
   weeklyRhythm: {
@@ -502,6 +640,7 @@ export interface DashboardData {
     longestSessionMinutes: number;
   };
   advancedStats?: AdvancedStatsData;
+  studyGoals?: StudyGoalsSnapshot;
   allTags?: string[];
   safetyWarning?: SafetyWarning | null;
   lastRescueReceipt?: RescueReceipt | null;
@@ -544,6 +683,10 @@ export interface ReviewCardItem {
   sandboxFrontHtml?: string;
   sandboxBackHtml?: string;
   sandboxCss?: string;
+  /** 从卡型 CSS 中抽出的头部脚本（如 `</style><script>...</script><style>` 注入的 CryptoJS），在沙盒 `<head>` 先于正文执行。 */
+  sandboxHeadHtml?: string;
+  /** 卡型 `@font-face` 声明对应的本地字体描述符（按需经 `get_sandbox_font_data` 拉取一次并在父页面缓存注入 `FontFace`）。 */
+  sandboxFonts?: SandboxFontSpec[];
   /** 本地 HTTP 媒体服务根地址（用于沙盒内动态相对脚本路径改写）。 */
   sandboxMediaBaseUrl?: string;
   /** 按需预载的本地媒体脚本 URL 列表（如 jQuery 模板使用的 _jquery.min.js）。 */
@@ -576,6 +719,34 @@ export interface ReviewCardItem {
   history: ReviewHistoryEntry[];
 }
 
+export interface SandboxFontSpec {
+  family: string;
+  file: string;
+  style?: string;
+  weight?: string;
+  stretch?: string;
+  unicodeRange?: string;
+}
+
+export interface CardSandboxPreviewData {
+  available?: boolean;
+  cardId?: string;
+  cardOrd?: number;
+  sandboxFrontHtml?: string;
+  sandboxBackHtml?: string;
+  sandboxBackOnlyHtml?: string;
+  sandboxCss?: string;
+  sandboxHeadHtml?: string;
+  sandboxFonts?: SandboxFontSpec[];
+  sandboxMediaBaseUrl?: string;
+  sandboxPreloadScripts?: string[];
+  audioFiles?: string[];
+  frontAudioFiles?: string[];
+  backAudioFiles?: string[];
+  sandboxQuestionAudioFiles?: string[];
+  sandboxAnswerAudioFiles?: string[];
+}
+
 export type LibrarySortOption =
   | 'default'
   | 'due_asc'
@@ -594,6 +765,13 @@ export interface LibraryFacetCounts {
   tagAllCount: number;
   deckCounts?: Record<string, number>;
   deckAllCount?: number;
+}
+
+export interface SelectFilteredCardIdsResponse {
+  cardIds: string[];
+  expandedCardIds?: string[];
+  total: number;
+  expandedTotal?: number;
 }
 
 export interface LibraryCardSibling {
@@ -738,11 +916,12 @@ export interface CallAnkiOptions {
   timeoutMs?: number | null;
 }
 
-/** Actions that open modal native OS dialogs where user interaction can exceed 8s. */
+/** Actions that open modal native OS dialogs or run long collection scans where execution can exceed 8s. */
 const NO_TIMEOUT_ACTIONS = new Set([
   'pick_avatar_image',
   'trigger_native_import',
   'trigger_native_export',
+  'run_maintenance',
 ]);
 
 export function isAnkiNativeEnv(): boolean {
@@ -802,7 +981,7 @@ export async function callAnki<T = any>(
   });
 }
 
-export type NativeHapticPattern = 'alignment' | 'generic' | 'level_change' | 'strong';
+export type NativeHapticPattern = 'alignment' | 'generic' | 'level_change' | 'firm' | 'strong';
 
 /**
  * Fires a subtle native macOS Taptic Engine pulse (no-op on Web / Linux / Windows).

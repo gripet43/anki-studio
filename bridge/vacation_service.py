@@ -24,6 +24,7 @@ import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .day_rollover import logical_today
 from .safety import (
     begin_ticket,
     begin_undo_group,
@@ -66,6 +67,255 @@ def effective_frozen_dates(cfg: Dict[str, Any]) -> List[str]:
             return []
         raw = state.get("frozen_dates") or []
     return sorted({str(d) for d in raw})
+
+
+def _parse_saved_new_limit(raw_val: Any) -> Optional[int]:
+    """Parses saved per-preset new/day limit (int or legacy `{'orig_new': N}` dict)."""
+    val = raw_val
+    if isinstance(raw_val, dict):
+        val = raw_val.get("orig_new")
+        if val is None:
+            val = raw_val.get("newPerDay")
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        parsed = int(val)
+    except (TypeError, ValueError):
+        return None
+    return max(0, min(9999, parsed))
+
+
+def _persist_deck_config(col: Any, conf: Dict[str, Any]) -> None:
+    """Persists a deck preset via Anki's official `update_config` API (falling back to `save`).
+
+    Anki's `col.decks.save(conf)` dispatches to `update_config` only when `'maxTaken'` is present
+    and otherwise treats `conf` as a deck dict; calling `update_config` directly avoids silently
+    skipping presets that omit legacy keys.
+    """
+    decks = getattr(col, "decks", None)
+    if decks is None:
+        raise RuntimeError("col.decks unavailable")
+    if hasattr(decks, "update_config"):
+        decks.update_config(conf)
+    elif hasattr(decks, "save"):
+        decks.save(conf)
+    else:
+        raise RuntimeError("col.decks has neither update_config nor save")
+
+
+def _read_deck_configs_by_id(col: Any) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Returns `{str(conf_id): conf}` from `col.decks.all_config()`, or None if unavailable."""
+    if col is None:
+        return None
+    decks = getattr(col, "decks", None)
+    if decks is None or not hasattr(decks, "all_config"):
+        return None
+    configs = decks.all_config()
+    if configs is None:
+        return {}
+    by_id: Dict[str, Dict[str, Any]] = {}
+    for conf in configs:
+        if isinstance(conf, dict) and conf.get("id") is not None:
+            by_id[str(conf.get("id"))] = conf
+    return by_id
+
+
+def _read_single_deck_config_per_day(col: Any, conf_id: str) -> Optional[int]:
+    """Reads back a preset's current `new.perDay` from Anki to verify persistence."""
+    decks = getattr(col, "decks", None)
+    if decks is None:
+        return None
+    if hasattr(decks, "get_config"):
+        try:
+            fresh = decks.get_config(int(conf_id))
+            if isinstance(fresh, dict):
+                new_sec = fresh.get("new")
+                if isinstance(new_sec, dict) and new_sec.get("perDay") is not None:
+                    return int(new_sec.get("perDay"))
+        except Exception:
+            pass
+    try:
+        by_id = _read_deck_configs_by_id(col)
+        if by_id is not None and conf_id in by_id:
+            new_sec = by_id[conf_id].get("new")
+            if isinstance(new_sec, dict) and new_sec.get("perDay") is not None:
+                return int(new_sec.get("perDay"))
+    except Exception:
+        pass
+    return None
+
+
+def _read_normal_decks_by_id(col: Any) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Returns `{str(deck_id): deck_dict}` for non-filtered decks via `col.decks.all()`."""
+    if col is None:
+        return None
+    decks = getattr(col, "decks", None)
+    if decks is None or not hasattr(decks, "all"):
+        return None
+    raw_decks = decks.all()
+    if raw_decks is None:
+        return {}
+    by_id: Dict[str, Dict[str, Any]] = {}
+    for d in raw_decks:
+        if isinstance(d, dict) and d.get("id") is not None and int(d.get("dyn", 0) or 0) != 1:
+            by_id[str(int(d["id"]))] = d
+    return by_id
+
+
+def _read_single_deck_new_limit(col: Any, deck_id: str) -> Optional[int]:
+    """Reads back a deck's per-deck `newLimit` override from Anki to verify persistence."""
+    decks = getattr(col, "decks", None)
+    if decks is None or not hasattr(decks, "get"):
+        return None
+    try:
+        fresh = decks.get(int(deck_id), default=False)
+        if isinstance(fresh, dict):
+            return _parse_saved_new_limit(fresh.get("newLimit"))
+    except Exception:
+        pass
+    return None
+
+
+def inspect_pending_limit_restore(
+    col: Any, vacation_cfg: Optional[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    """Detects deck presets or per-deck `newLimit` overrides still stuck at 0 after Vacation Mode ended.
+
+    Covers three real-world recovery cases without nagging users who manually choose 0:
+    1. `_restore_new_card_limits` failed or failed read-back verification for >= 1 preset or deck override;
+    2. Upgrade from an older version where restoration failed silently (no `limits_verified_restored`)
+       while `frozen_deck_limits` / `frozen_deck_new_overrides` still records a positive original value and live value == 0;
+    3. `freeze_new_cards` was enabled, `frozen_deck_limits` was empty, and an explicit
+       `empty_snapshot` / `collection_unavailable` issue was recorded with live presets at 0.
+    """
+    if not isinstance(vacation_cfg, dict) or vacation_cfg.get("active"):
+        return None
+    issue = vacation_cfg.get("limit_restore_issue")
+    has_issue = isinstance(issue, dict) and bool(issue)
+    if vacation_cfg.get("limits_verified_restored") is True and not has_issue:
+        return None
+    if not vacation_cfg.get("freeze_new_cards", False) and not has_issue:
+        return None
+
+    saved_raw = vacation_cfg.get("frozen_deck_limits")
+    saved_map: Dict[str, int] = {}
+    if isinstance(saved_raw, dict):
+        for k, v in saved_raw.items():
+            parsed = _parse_saved_new_limit(v)
+            if parsed is not None:
+                saved_map[str(k)] = parsed
+
+    saved_override_raw = vacation_cfg.get("frozen_deck_new_overrides")
+    saved_override_map: Dict[str, int] = {}
+    if isinstance(saved_override_raw, dict):
+        for k, v in saved_override_raw.items():
+            parsed = _parse_saved_new_limit(v)
+            if parsed is not None and parsed > 0:
+                saved_override_map[str(k)] = parsed
+
+    issue_errors: Dict[str, str] = {}
+    if has_issue:
+        for item in issue.get("failedPresets") or []:
+            if isinstance(item, dict) and item.get("id") is not None:
+                issue_errors[str(item.get("id"))] = str(item.get("error") or "")
+
+    try:
+        live_by_id = _read_deck_configs_by_id(col)
+    except Exception:
+        live_by_id = None
+    try:
+        live_decks_by_id = _read_normal_decks_by_id(col)
+    except Exception:
+        live_decks_by_id = None
+
+    if live_by_id is None:
+        if has_issue:
+            stored_failed = [
+                item for item in (issue.get("failedPresets") or []) if isinstance(item, dict)
+            ]
+            return {
+                "reason": str(issue.get("reason") or "collection_unavailable"),
+                "hasSavedLimits": bool(saved_map or saved_override_map),
+                "stuckPresets": stored_failed,
+                "failedCount": max(
+                    len(stored_failed),
+                    len([v for v in saved_map.values() if v > 0]) + len(saved_override_map),
+                ),
+            }
+        return None
+
+    if saved_map or saved_override_map:
+        stuck: List[Dict[str, Any]] = []
+        for conf_id, orig_limit in saved_map.items():
+            if orig_limit <= 0:
+                continue
+            conf = live_by_id.get(conf_id)
+            if conf is None:
+                continue
+            new_sec = conf.get("new") if isinstance(conf.get("new"), dict) else {}
+            actual = new_sec.get("perDay")
+            try:
+                actual_int = int(actual) if actual is not None else 0
+            except (TypeError, ValueError):
+                actual_int = 0
+            if actual_int == 0:
+                stuck.append({
+                    "id": conf_id,
+                    "name": str(conf.get("name") or f"#{conf_id}"),
+                    "target": orig_limit,
+                    "actual": 0,
+                    "error": issue_errors.get(conf_id, ""),
+                })
+        if live_decks_by_id is not None:
+            for did_str, orig_limit in saved_override_map.items():
+                deck = live_decks_by_id.get(did_str)
+                if deck is None:
+                    continue
+                actual_override = _parse_saved_new_limit(deck.get("newLimit"))
+                if actual_override == 0:
+                    stuck.append({
+                        "id": f"deck:{did_str}",
+                        "name": str(deck.get("name") or f"#{did_str}"),
+                        "target": orig_limit,
+                        "actual": 0,
+                        "error": issue_errors.get(f"deck:{did_str}", ""),
+                    })
+        if not stuck:
+            return None
+        return {
+            "reason": str((issue or {}).get("reason") or "restore_failed"),
+            "hasSavedLimits": True,
+            "stuckPresets": stuck,
+            "failedCount": len(stuck),
+        }
+
+    if has_issue:
+        zero_presets: List[Dict[str, Any]] = []
+        for conf_id, conf in live_by_id.items():
+            new_sec = conf.get("new") if isinstance(conf.get("new"), dict) else {}
+            actual = new_sec.get("perDay")
+            try:
+                actual_int = int(actual) if actual is not None else -1
+            except (TypeError, ValueError):
+                actual_int = -1
+            if actual_int == 0:
+                zero_presets.append({
+                    "id": conf_id,
+                    "name": str(conf.get("name") or f"#{conf_id}"),
+                    "target": 20,
+                    "actual": 0,
+                    "error": issue_errors.get(conf_id, ""),
+                })
+        if not zero_presets:
+            return None
+        return {
+            "reason": str(issue.get("reason") or "empty_snapshot"),
+            "hasSavedLimits": False,
+            "stuckPresets": zero_presets,
+            "failedCount": len(zero_presets),
+        }
+
+    return None
 
 
 class VacationService:
@@ -114,7 +364,7 @@ class VacationService:
         remaining_days = 0
         if is_active and end_date_str:
             try:
-                delta = (datetime.date.fromisoformat(end_date_str) - datetime.date.today()).days
+                delta = (datetime.date.fromisoformat(end_date_str) - logical_today(self.col)).days
                 remaining_days = max(1, delta + 1) if delta >= 0 else 0
             except Exception:
                 remaining_days = max(1, days)
@@ -129,6 +379,8 @@ class VacationService:
         if not rescue_history and last_receipt:
             rescue_history = [last_receipt]
 
+        pending_limit_restore = inspect_pending_limit_restore(self.col, vacation_cfg)
+
         return {
             "vacation": {
                 "isActive": is_active,
@@ -139,6 +391,7 @@ class VacationService:
                 "reason": reason,
                 "freezeNewCards": freeze_new,
                 "frozenDates": frozen_dates,
+                "pendingLimitRestore": pending_limit_restore,
             },
             "vacationHistory": vacation_history,
             "backlog": backlog_metrics,
@@ -151,6 +404,7 @@ class VacationService:
 
         Called by BridgeRouter before dispatching *any* action, so expiry no longer
         depends on the frontend ever calling `get_vacation_status` (which it does not).
+        Waits if the collection is not yet loaded so frozen deck limits are never skipped.
         Returns the end_vacation result on the day it fires, otherwise None.
         """
         cfg = self._get_config()
@@ -162,7 +416,9 @@ class VacationService:
             end_date = datetime.date.fromisoformat(end_str)
         except (ValueError, TypeError):
             return None
-        if (end_date - datetime.date.today()).days >= 0:
+        if (end_date - logical_today(self.col)).days >= 0:
+            return None
+        if self.col is None and state.get("freeze_new_cards", False):
             return None
         return self.end_vacation({"reason": "auto_expired"})
 
@@ -290,7 +546,7 @@ class VacationService:
         shift_reviews = bool(data.get("shiftReviewCards", True))
         freeze_streak = bool(data.get("freezeStreak", True))
 
-        today = datetime.date.today()
+        today = logical_today(self.col)
         start_date = today.isoformat()
         end_date = (today + datetime.timedelta(days=days - 1)).isoformat()
 
@@ -301,17 +557,34 @@ class VacationService:
                 frozen_dates.append(cur.isoformat())
 
         col = self.col
+        prior_vac = self._get_config().get("vacation_state") or {}
+        prior_saved_limits = (
+            prior_vac.get("frozen_deck_limits")
+            if isinstance(prior_vac, dict) and not prior_vac.get("limits_verified_restored")
+            else None
+        )
+        prior_saved_overrides = (
+            prior_vac.get("frozen_deck_new_overrides")
+            if isinstance(prior_vac, dict) and not prior_vac.get("limits_verified_restored")
+            else None
+        )
         shifted_card_count = 0
         shifted_cids: List[int] = []
         shifted_snapshot: Dict[str, Dict[str, int]] = {}
         frozen_deck_limits: Dict[str, int] = {}
+        frozen_deck_new_overrides: Dict[str, int] = {}
 
         if col is not None:
             undo_target = begin_undo_group(col, "Anki Studio · 开启休假")
             try_native_backup(self.mw, col)
 
             if freeze_new:
-                frozen_deck_limits = self._freeze_new_card_limits(col)
+                frozen_deck_limits = self._freeze_new_card_limits(
+                    col, prior_saved_limits=prior_saved_limits
+                )
+                frozen_deck_new_overrides = self._freeze_deck_new_overrides(
+                    col, prior_saved_overrides=prior_saved_overrides
+                )
 
             if shift_reviews:
                 shifted_card_count, shifted_cids, shifted_snapshot = self._shift_due_cards(col, days)
@@ -331,6 +604,9 @@ class VacationService:
             "reason": reason,
             "freeze_new_cards": freeze_new,
             "frozen_deck_limits": frozen_deck_limits,
+            "frozen_deck_new_overrides": frozen_deck_new_overrides,
+            "limits_verified_restored": False if freeze_new else True,
+            "limit_restore_issue": None,
             "frozen_dates": frozen_dates,
             "shifted_cids": [str(c) for c in shifted_cids],
             "shifted_card_count": shifted_card_count,
@@ -380,26 +656,129 @@ class VacationService:
             "vacationHistory": vacation_history,
         }
 
+    def _run_limit_restore_for_state(
+        self, col: Any, vacation_cfg: Dict[str, Any]
+    ) -> Tuple[int, bool, Optional[Dict[str, Any]], List[Dict[str, Any]], str]:
+        """Restores frozen deck limits and verifies every preset.
+
+        Returns `(restored_count, limit_restore_ok, issue_dict_or_none, failed_presets, warning_msg)`.
+        """
+        freeze_new = bool(vacation_cfg.get("freeze_new_cards", False))
+        frozen_deck_limits = vacation_cfg.get("frozen_deck_limits") or {}
+        frozen_deck_overrides = vacation_cfg.get("frozen_deck_new_overrides") or {}
+        has_saved_presets = isinstance(frozen_deck_limits, dict) and any(
+            (_parse_saved_new_limit(v) or 0) > 0 for v in frozen_deck_limits.values()
+        )
+        has_saved_overrides = isinstance(frozen_deck_overrides, dict) and any(
+            (_parse_saved_new_limit(v) or 0) > 0 for v in frozen_deck_overrides.values()
+        )
+        has_saved = has_saved_presets or has_saved_overrides
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        if col is None:
+            if freeze_new or has_saved:
+                issue = {
+                    "reason": "collection_unavailable",
+                    "failedPresets": [],
+                    "missingPresetIds": [],
+                    "recordedAt": now_str,
+                }
+                return (
+                    0,
+                    False,
+                    issue,
+                    [],
+                    "牌组集合暂不可用，未能恢复休假冻结的新卡限额，请在休假面板重试恢复。",
+                )
+            return 0, True, None, [], ""
+
+        if has_saved:
+            report = self._restore_new_card_limits(col, frozen_deck_limits)
+            override_report = self._restore_deck_new_overrides(col, frozen_deck_overrides)
+            restored_count = int(report["restoredCount"]) + int(override_report["restoredCount"])
+            failed_presets = list(report["failedPresets"]) + list(override_report["failedPresets"])
+            missing_ids = list(report["missingPresetIds"]) + list(override_report["missingPresetIds"])
+            if failed_presets:
+                names = "、".join(str(p.get("name") or f"#{p.get('id')}") for p in failed_presets)
+                issue = {
+                    "reason": "restore_failed",
+                    "failedPresets": failed_presets,
+                    "missingPresetIds": missing_ids,
+                    "recordedAt": now_str,
+                }
+                return (
+                    restored_count,
+                    False,
+                    issue,
+                    failed_presets,
+                    f"休假已结束，但有 {len(failed_presets)} 个牌组预设的新卡限额恢复失败（{names}），请点击重新恢复。",
+                )
+            return restored_count, True, None, [], ""
+
+        # Snapshot was empty even though freeze_new_cards was enabled: check if any live preset is stuck at 0.
+        if freeze_new:
+            try:
+                live_by_id = _read_deck_configs_by_id(col) or {}
+            except Exception:
+                live_by_id = {}
+            zero_presets: List[Dict[str, Any]] = []
+            for conf_id, conf in live_by_id.items():
+                new_sec = conf.get("new") if isinstance(conf.get("new"), dict) else {}
+                actual = new_sec.get("perDay")
+                try:
+                    actual_int = int(actual) if actual is not None else -1
+                except (TypeError, ValueError):
+                    actual_int = -1
+                if actual_int == 0:
+                    zero_presets.append({
+                        "id": conf_id,
+                        "name": str(conf.get("name") or f"#{conf_id}"),
+                        "target": 20,
+                        "actual": 0,
+                        "error": "empty_snapshot",
+                    })
+            if zero_presets:
+                names = "、".join(str(p["name"]) for p in zero_presets)
+                issue = {
+                    "reason": "empty_snapshot",
+                    "failedPresets": zero_presets,
+                    "missingPresetIds": [],
+                    "recordedAt": now_str,
+                }
+                return (
+                    0,
+                    False,
+                    issue,
+                    zero_presets,
+                    f"休假已结束，但原限额快照缺失；检测到 {len(zero_presets)} 个牌组预设仍为 0（{names}），请在休假面板手动恢复。",
+                )
+
+        return 0, True, None, [], ""
+
     # ---- End Vacation Mode (提前或按期结束休假) ----
 
     def end_vacation(self, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Ends vacation mode, restores deck new limits, and marks history as ended."""
+        """Ends vacation mode, restores deck new limits with verification, and marks history as ended."""
         cfg = self._get_config()
         vacation_cfg = cfg.get("vacation_state", {})
 
         is_active = bool(vacation_cfg.get("active", False))
-        frozen_deck_limits = vacation_cfg.get("frozen_deck_limits", {})
 
         col = self.col
-        restored_deck_count = 0
-        if col is not None and frozen_deck_limits:
-            restored_deck_count = self._restore_new_card_limits(col, frozen_deck_limits)
+        undo_target = begin_undo_group(col, "Anki Studio · 结束休假") if col is not None else None
+        restored_deck_count, limit_restore_ok, limit_issue, failed_presets, limit_warning = (
+            self._run_limit_restore_for_state(col, vacation_cfg)
+        )
+        if col is not None and restored_deck_count > 0:
             _save_col_if_legacy(col)
+        end_undo_group(col, undo_target)
 
         updated_state = dict(vacation_cfg)
         updated_state["active"] = False
         ended_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         updated_state["ended_at"] = ended_at
+        updated_state["limits_verified_restored"] = limit_restore_ok
+        updated_state["limit_restore_issue"] = limit_issue
 
         reason = str((data or {}).get("reason") or "")
         final_status = "completed" if reason == "auto_expired" else "ended_early"
@@ -415,7 +794,7 @@ class VacationService:
             "vacation_history": vacation_history,
         }
         if is_active and reason != "auto_expired":
-            today_iso = datetime.date.today().isoformat()
+            today_iso = logical_today(col).isoformat()
             own_frozen = [str(d) for d in (vacation_cfg.get("frozen_dates") or [])]
             unconsumed = {d for d in own_frozen if d >= today_iso}
             updated_state["frozen_dates"] = [d for d in own_frozen if d < today_iso]
@@ -433,11 +812,22 @@ class VacationService:
             except Exception:
                 pass
 
+        pending_limit_restore = inspect_pending_limit_restore(col, updated_state)
+        message = (
+            limit_warning
+            if not limit_restore_ok
+            else "已结束休假守护，欢迎归来！卡片学习限额已恢复正常。"
+        )
+
         return {
             "success": True,
             "wasActive": is_active,
             "restoredDeckCount": restored_deck_count,
-            "message": "已结束休假守护，欢迎归来！卡片学习限额已恢复正常。",
+            "limitRestoreOk": limit_restore_ok,
+            "limitRestoreFailedPresets": failed_presets,
+            "limitRestoreWarning": limit_warning,
+            "pendingLimitRestore": pending_limit_restore,
+            "message": message,
             "vacationHistory": vacation_history,
         }
 
@@ -474,15 +864,19 @@ class VacationService:
             except Exception as e:
                 print(f"[VacationService] cancel vacation card error: {e}")
 
-        frozen_deck_limits = vacation_cfg.get("frozen_deck_limits", {})
-        if col is not None and frozen_deck_limits:
-            self._restore_new_card_limits(col, frozen_deck_limits)
+        restored_deck_count, limit_restore_ok, limit_issue, failed_presets, limit_warning = (
+            self._run_limit_restore_for_state(col, vacation_cfg)
+        )
+        if col is not None and restored_deck_count > 0:
+            _save_col_if_legacy(col)
         end_undo_group(col, undo_target)
 
         cancelled_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         updated_state = dict(vacation_cfg)
         updated_state["active"] = False
         updated_state["cancelled_at"] = cancelled_at
+        updated_state["limits_verified_restored"] = limit_restore_ok
+        updated_state["limit_restore_issue"] = limit_issue
         own_frozen = [str(d) for d in vacation_cfg.get("frozen_dates", [])]
         cumulative = set(effective_frozen_dates(cfg)) - set(own_frozen)
         updated_state["frozen_dates"] = []
@@ -507,11 +901,175 @@ class VacationService:
             except Exception:
                 pass
 
+        pending_limit_restore = inspect_pending_limit_restore(col, updated_state)
+        message = (
+            limit_warning
+            if not limit_restore_ok
+            else f"已成功撤销本次休假，{restored_card_count} 张卡片已恢复原排期，学习限额已还原。"
+        )
+
         return {
             "success": True,
             "restoredCardCount": restored_card_count,
-            "message": f"已成功撤销本次休假，{restored_card_count} 张卡片已恢复原排期，学习限额已还原。",
+            "restoredDeckCount": restored_deck_count,
+            "limitRestoreOk": limit_restore_ok,
+            "limitRestoreFailedPresets": failed_presets,
+            "limitRestoreWarning": limit_warning,
+            "pendingLimitRestore": pending_limit_restore,
+            "message": message,
             "vacationHistory": vacation_history,
+        }
+
+    # ---- Manual Retry / Dismiss for Frozen Deck Limits ----
+
+    def restore_vacation_limits(self, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Manually retries restoring deck presets left at 0 after Vacation Mode ended."""
+        payload = data or {}
+        cfg = self._get_config()
+        vacation_cfg = dict(cfg.get("vacation_state") or {})
+        if vacation_cfg.get("active"):
+            return {
+                "success": False,
+                "limitRestoreOk": False,
+                "restoredDeckCount": 0,
+                "failedPresets": [],
+                "message": "当前仍处于休假模式中，请先结束休假再恢复限额。",
+            }
+
+        if bool(payload.get("dismiss", False)):
+            vacation_cfg["limits_verified_restored"] = True
+            vacation_cfg["limit_restore_issue"] = None
+            self._write_config({"vacation_state": vacation_cfg})
+            return {
+                "success": True,
+                "dismissed": True,
+                "limitRestoreOk": True,
+                "restoredDeckCount": 0,
+                "failedPresets": [],
+                "pendingLimitRestore": None,
+                "message": "已忽略限额恢复提示。",
+            }
+
+        col = self.col
+        if col is None:
+            return {
+                "success": False,
+                "limitRestoreOk": False,
+                "restoredDeckCount": 0,
+                "failedPresets": [],
+                "error": "Collection unavailable",
+                "message": "牌组集合暂不可用，请稍后重试。",
+            }
+
+        saved_limits = vacation_cfg.get("frozen_deck_limits") or {}
+        saved_overrides = vacation_cfg.get("frozen_deck_new_overrides") or {}
+        has_saved_presets = isinstance(saved_limits, dict) and any(
+            (_parse_saved_new_limit(v) or 0) > 0 for v in saved_limits.values()
+        )
+        has_saved_overrides = isinstance(saved_overrides, dict) and any(
+            (_parse_saved_new_limit(v) or 0) > 0 for v in saved_overrides.values()
+        )
+        has_saved = has_saved_presets or has_saved_overrides
+        use_default_fallback = bool(payload.get("useDefaultFallback", False))
+        fallback_limit = self._safe_int(payload.get("fallbackLimit"), 20, 1, 9999)
+
+        target_limits: Dict[str, int] = {}
+        target_overrides: Dict[str, int] = {}
+        if has_saved:
+            if isinstance(saved_limits, dict):
+                for k, v in saved_limits.items():
+                    parsed = _parse_saved_new_limit(v)
+                    if parsed is not None and parsed > 0:
+                        target_limits[str(k)] = parsed
+            if isinstance(saved_overrides, dict):
+                for k, v in saved_overrides.items():
+                    parsed = _parse_saved_new_limit(v)
+                    if parsed is not None and parsed > 0:
+                        target_overrides[str(k)] = parsed
+        elif use_default_fallback:
+            try:
+                live_by_id = _read_deck_configs_by_id(col) or {}
+            except Exception as e:
+                return {
+                    "success": False,
+                    "limitRestoreOk": False,
+                    "restoredDeckCount": 0,
+                    "failedPresets": [],
+                    "error": str(e),
+                    "message": f"读取牌组预设失败：{e}",
+                }
+            for conf_id, conf in live_by_id.items():
+                new_sec = conf.get("new") if isinstance(conf.get("new"), dict) else {}
+                actual = new_sec.get("perDay")
+                try:
+                    actual_int = int(actual) if actual is not None else -1
+                except (TypeError, ValueError):
+                    actual_int = -1
+                if actual_int == 0:
+                    target_limits[conf_id] = fallback_limit
+            live_decks = _read_normal_decks_by_id(col) or {}
+            for did_str, deck in live_decks.items():
+                if _parse_saved_new_limit(deck.get("newLimit")) == 0:
+                    target_overrides[did_str] = fallback_limit
+        else:
+            return {
+                "success": False,
+                "limitRestoreOk": False,
+                "restoredDeckCount": 0,
+                "failedPresets": [],
+                "reason": "empty_snapshot",
+                "message": "未找到休假前的原限额快照，请选择按默认 20 张/天恢复或手动调整牌组选项。",
+            }
+
+        undo_target = begin_undo_group(col, "Anki Studio · 恢复新卡限额")
+        report = self._restore_new_card_limits(col, target_limits)
+        override_report = self._restore_deck_new_overrides(col, target_overrides)
+        restored_count = int(report["restoredCount"]) + int(override_report["restoredCount"])
+        failed_presets = list(report["failedPresets"]) + list(override_report["failedPresets"])
+        missing_ids = list(report["missingPresetIds"]) + list(override_report["missingPresetIds"])
+        if restored_count > 0:
+            _save_col_if_legacy(col)
+        end_undo_group(col, undo_target)
+
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        if failed_presets:
+            names = "、".join(str(p.get("name") or f"#{p.get('id')}") for p in failed_presets)
+            vacation_cfg["limits_verified_restored"] = False
+            vacation_cfg["limit_restore_issue"] = {
+                "reason": "restore_failed",
+                "failedPresets": failed_presets,
+                "missingPresetIds": missing_ids,
+                "recordedAt": now_str,
+            }
+            self._write_config({"vacation_state": vacation_cfg})
+            return {
+                "success": False,
+                "limitRestoreOk": False,
+                "restoredDeckCount": restored_count,
+                "failedPresets": failed_presets,
+                "pendingLimitRestore": inspect_pending_limit_restore(col, vacation_cfg),
+                "error": failed_presets[0].get("error") or "restore_failed",
+                "message": f"仍有 {len(failed_presets)} 个牌组预设恢复失败：{names}",
+            }
+
+        vacation_cfg["limits_verified_restored"] = True
+        vacation_cfg["limit_restore_issue"] = None
+        self._write_config({"vacation_state": vacation_cfg})
+
+        mw = self.mw
+        if mw is not None and hasattr(mw, "reset"):
+            try:
+                mw.reset()
+            except Exception:
+                pass
+
+        return {
+            "success": True,
+            "limitRestoreOk": True,
+            "restoredDeckCount": restored_count,
+            "failedPresets": [],
+            "pendingLimitRestore": None,
+            "message": f"已恢复 {restored_count} 个牌组预设的每日新卡限额。",
         }
 
     def get_vacation_history(self, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -698,7 +1256,7 @@ class VacationService:
                 crt = getattr(col, "crt", int(time.time()))
                 sched_today = int((time.time() - crt) // 86400)
 
-            today_date = datetime.date.today()
+            today_date = logical_today(col)
             day_counts = {d: 0 for d in range(1, days + 1)}
             card_samples = []
             weekday_names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
@@ -1154,35 +1712,257 @@ class VacationService:
                 continue
         return restored
 
-    def _freeze_new_card_limits(self, col) -> Dict[str, int]:
-        """Temporarily records and sets new card limits to 0 across deck configs."""
+    def _freeze_new_card_limits(
+        self, col, prior_saved_limits: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, int]:
+        """Temporarily records and sets new card limits to 0 across deck presets.
+
+        Isolates each preset so a single failing preset cannot abort freezing or lose snapshots,
+        prefers `col.decks.update_config(conf)`, and preserves an un-restored positive limit from
+        a prior vacation instead of overwriting it with 0.
+        """
         saved_limits: Dict[str, int] = {}
         try:
-            if hasattr(col, "decks") and hasattr(col.decks, "all_config"):
-                for conf in col.decks.all_config():
-                    conf_id = str(conf.get("id"))
-                    new_per_day = conf.get("new", {}).get("perDay", 20)
-                    saved_limits[conf_id] = new_per_day
-                    conf.get("new", {})["perDay"] = 0
-                    if hasattr(col.decks, "save"):
-                        col.decks.save(conf)
-        except Exception:
-            pass
+            configs = list(col.decks.all_config()) if (hasattr(col, "decks") and hasattr(col.decks, "all_config")) else []
+        except Exception as e:
+            print(f"[VacationService] freeze deck configs read error: {e}")
+            return saved_limits
+
+        for conf in configs:
+            if not isinstance(conf, dict) or conf.get("id") is None:
+                continue
+            conf_id = str(conf.get("id"))
+            try:
+                if not isinstance(conf.get("new"), dict):
+                    conf["new"] = {}
+                raw_per_day = conf["new"].get("perDay", 20)
+                new_per_day = int(raw_per_day) if raw_per_day is not None else 20
+                if new_per_day == 0 and isinstance(prior_saved_limits, dict) and conf_id in prior_saved_limits:
+                    prior_val = _parse_saved_new_limit(prior_saved_limits.get(conf_id))
+                    if prior_val is not None and prior_val > 0:
+                        new_per_day = prior_val
+                saved_limits[conf_id] = max(0, min(9999, new_per_day))
+                conf["new"]["perDay"] = 0
+                _persist_deck_config(col, conf)
+            except Exception as e:
+                print(f"[VacationService] freeze preset {conf_id} failed: {e}")
+                continue
         return saved_limits
 
-    def _restore_new_card_limits(self, col, saved_limits: Dict[str, int]) -> int:
-        """Restores previously frozen new card limits."""
+    def _restore_new_card_limits(
+        self, col, saved_limits: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Restores previously frozen new card limits per preset and verifies read-back."""
+        normalized: Dict[str, int] = {}
+        if isinstance(saved_limits, dict):
+            for k, v in saved_limits.items():
+                parsed = _parse_saved_new_limit(v)
+                if parsed is not None:
+                    normalized[str(k)] = parsed
+
         restored = 0
+        failed_presets: List[Dict[str, Any]] = []
+        missing_preset_ids: List[str] = []
+
+        if not normalized:
+            return {
+                "expectedCount": 0,
+                "restoredCount": 0,
+                "failedPresets": [],
+                "missingPresetIds": [],
+            }
+
         try:
-            if hasattr(col, "decks") and hasattr(col.decks, "all_config"):
-                for conf in col.decks.all_config():
-                    conf_id = str(conf.get("id"))
-                    if conf_id in saved_limits:
-                        original_limit = saved_limits[conf_id]
-                        conf.get("new", {})["perDay"] = original_limit
-                        if hasattr(col.decks, "save"):
-                            col.decks.save(conf)
-                        restored += 1
-        except Exception:
-            pass
-        return restored
+            live_by_id = _read_deck_configs_by_id(col)
+        except Exception as e:
+            for conf_id, target in normalized.items():
+                failed_presets.append({
+                    "id": conf_id,
+                    "name": f"#{conf_id}",
+                    "target": target,
+                    "actual": None,
+                    "error": str(e),
+                })
+            return {
+                "expectedCount": len(normalized),
+                "restoredCount": 0,
+                "failedPresets": failed_presets,
+                "missingPresetIds": [],
+            }
+
+        if live_by_id is None:
+            for conf_id, target in normalized.items():
+                failed_presets.append({
+                    "id": conf_id,
+                    "name": f"#{conf_id}",
+                    "target": target,
+                    "actual": None,
+                    "error": "col.decks.all_config unavailable",
+                })
+            return {
+                "expectedCount": len(normalized),
+                "restoredCount": 0,
+                "failedPresets": failed_presets,
+                "missingPresetIds": [],
+            }
+
+        for conf_id, original_limit in normalized.items():
+            conf = live_by_id.get(conf_id)
+            if conf is None:
+                missing_preset_ids.append(conf_id)
+                continue
+            preset_name = str(conf.get("name") or f"#{conf_id}")
+            try:
+                if not isinstance(conf.get("new"), dict):
+                    conf["new"] = {}
+                conf["new"]["perDay"] = int(original_limit)
+                _persist_deck_config(col, conf)
+                actual_after = _read_single_deck_config_per_day(col, conf_id)
+                if actual_after is not None and actual_after != int(original_limit):
+                    failed_presets.append({
+                        "id": conf_id,
+                        "name": preset_name,
+                        "target": int(original_limit),
+                        "actual": actual_after,
+                        "error": f"verification mismatch (expected {original_limit}, got {actual_after})",
+                    })
+                    continue
+                restored += 1
+            except Exception as e:
+                print(f"[VacationService] restore preset {conf_id} ({preset_name}) failed: {e}")
+                actual_after = _read_single_deck_config_per_day(col, conf_id)
+                failed_presets.append({
+                    "id": conf_id,
+                    "name": preset_name,
+                    "target": int(original_limit),
+                    "actual": actual_after,
+                    "error": str(e),
+                })
+
+        return {
+            "expectedCount": len(normalized) - len(missing_preset_ids),
+            "restoredCount": restored,
+            "failedPresets": failed_presets,
+            "missingPresetIds": missing_preset_ids,
+        }
+
+    def _freeze_deck_new_overrides(
+        self, col, prior_saved_overrides: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, int]:
+        """Temporarily freezes positive per-deck `newLimit` overrides to 0 so they cannot bypass Vacation Mode."""
+        saved_overrides: Dict[str, int] = {}
+        decks_mgr = getattr(col, "decks", None)
+        if decks_mgr is None or not hasattr(decks_mgr, "all") or not hasattr(decks_mgr, "save"):
+            return saved_overrides
+        try:
+            raw_decks = list(decks_mgr.all() or [])
+        except Exception as e:
+            print(f"[VacationService] freeze deck overrides read error: {e}")
+            return saved_overrides
+
+        for deck in raw_decks:
+            if not isinstance(deck, dict) or deck.get("id") is None:
+                continue
+            if int(deck.get("dyn", 0) or 0) == 1:
+                continue
+            did_str = str(int(deck["id"]))
+            cur_limit = _parse_saved_new_limit(deck.get("newLimit"))
+            if cur_limit is None:
+                continue
+            orig_limit = cur_limit
+            if (
+                orig_limit == 0
+                and isinstance(prior_saved_overrides, dict)
+                and did_str in prior_saved_overrides
+            ):
+                prior_val = _parse_saved_new_limit(prior_saved_overrides.get(did_str))
+                if prior_val is not None and prior_val > 0:
+                    orig_limit = prior_val
+            if orig_limit <= 0:
+                continue
+            try:
+                saved_overrides[did_str] = orig_limit
+                deck["newLimit"] = 0
+                decks_mgr.save(deck)
+            except Exception as e:
+                print(f"[VacationService] freeze deck override {did_str} failed: {e}")
+                continue
+        return saved_overrides
+
+    def _restore_deck_new_overrides(
+        self, col, saved_overrides: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Restores previously frozen per-deck `newLimit` overrides and verifies read-back."""
+        normalized: Dict[str, int] = {}
+        if isinstance(saved_overrides, dict):
+            for k, v in saved_overrides.items():
+                parsed = _parse_saved_new_limit(v)
+                if parsed is not None and parsed > 0:
+                    normalized[str(k)] = parsed
+
+        if not normalized:
+            return {
+                "expectedCount": 0,
+                "restoredCount": 0,
+                "failedPresets": [],
+                "missingPresetIds": [],
+            }
+
+        decks_mgr = getattr(col, "decks", None)
+        live_by_id = _read_normal_decks_by_id(col)
+        restored = 0
+        failed_items: List[Dict[str, Any]] = []
+        missing_ids: List[str] = []
+
+        if decks_mgr is None or not hasattr(decks_mgr, "save") or live_by_id is None:
+            for did_str, target in normalized.items():
+                failed_items.append({
+                    "id": f"deck:{did_str}",
+                    "name": f"#{did_str}",
+                    "target": target,
+                    "actual": None,
+                    "error": "col.decks.save unavailable",
+                })
+            return {
+                "expectedCount": len(normalized),
+                "restoredCount": 0,
+                "failedPresets": failed_items,
+                "missingPresetIds": [],
+            }
+
+        for did_str, original_limit in normalized.items():
+            deck = live_by_id.get(did_str)
+            if deck is None:
+                missing_ids.append(f"deck:{did_str}")
+                continue
+            deck_name = str(deck.get("name") or f"#{did_str}")
+            try:
+                deck["newLimit"] = int(original_limit)
+                decks_mgr.save(deck)
+                actual_after = _read_single_deck_new_limit(col, did_str)
+                if actual_after is not None and actual_after != int(original_limit):
+                    failed_items.append({
+                        "id": f"deck:{did_str}",
+                        "name": deck_name,
+                        "target": int(original_limit),
+                        "actual": actual_after,
+                        "error": f"verification mismatch (expected {original_limit}, got {actual_after})",
+                    })
+                    continue
+                restored += 1
+            except Exception as e:
+                print(f"[VacationService] restore deck override {did_str} ({deck_name}) failed: {e}")
+                failed_items.append({
+                    "id": f"deck:{did_str}",
+                    "name": deck_name,
+                    "target": int(original_limit),
+                    "actual": _read_single_deck_new_limit(col, did_str),
+                    "error": str(e),
+                })
+
+        return {
+            "expectedCount": len(normalized) - len(missing_ids),
+            "restoredCount": restored,
+            "failedPresets": failed_items,
+            "missingPresetIds": missing_ids,
+        }

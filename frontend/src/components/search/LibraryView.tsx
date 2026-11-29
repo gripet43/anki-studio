@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ANKI_FLAG_PALETTE,
   CardFlagColor,
@@ -24,8 +24,14 @@ import {
   hasSubstantiveMediaPreview,
 } from '../../utils/mathRenderer';
 import { StudioSelect } from '../common/StudioSelect';
+import {
+  hasIllustrationPack,
+  SearchEmptyIllustration,
+} from '../common/ThemeIllustrations';
 import { Tooltip } from '../common/Tooltip';
-import { getClosestFromTarget } from '../../utils/domTarget';
+import { getClosestFromTarget, isTypingTarget } from '../../utils/domTarget';
+import { buildLibraryCustomStudyContext } from '../../utils/libraryCustomStudy';
+import { computeLibrarySelectionState } from '../../utils/librarySelection';
 import { resolveThemeMode } from '../../utils/themeTokens';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 
@@ -38,6 +44,41 @@ export const LIBRARY_SORT_OPTIONS: readonly LibrarySortOption[] = [
   'ivl_desc',
   'stability_asc',
   'front_asc',
+];
+
+export type LibraryStatusFilterKey =
+  | 'all'
+  | 'due'
+  | 'new'
+  | 'completed'
+  | 'review'
+  | 'suspended'
+  | 'buried';
+
+/**
+ * Distinct, theme-independent semantic dot indicators for every Library status filter.
+ * Uses fixed semantic status tokens (never `--brand`) so switching among the 8 accent
+ * palettes never causes two statuses to collide; `all` uses a hollow ring to distinguish
+ * the unfiltered meta-option from concrete card states like `buried`.
+ */
+export const LIBRARY_STATUS_DOT_CLASSES: Record<LibraryStatusFilterKey, string> = {
+  all: 'border-[1.5px] border-[var(--text-muted)] bg-transparent',
+  due: 'bg-[var(--status-info)]',
+  new: 'bg-[var(--status-warning)]',
+  completed: 'bg-[var(--status-success)]',
+  review: 'bg-[var(--status-violet)]',
+  suspended: 'bg-[var(--status-danger)]',
+  buried: 'bg-[var(--text-muted)]',
+};
+
+const LIBRARY_STATUS_FILTER_KEYS: readonly LibraryStatusFilterKey[] = [
+  'all',
+  'due',
+  'new',
+  'completed',
+  'review',
+  'suspended',
+  'buried',
 ];
 
 function compareNewestCardIds(aId: string, bId: string): number {
@@ -147,6 +188,7 @@ export const LibraryView: React.FC = () => {
     libraryLoadingMore,
     libraryViewMode,
     librarySelectionMode,
+    libraryCustomStudyPickMode,
     librarySearchQuery,
     libraryVisibleCount,
     filterStatus,
@@ -156,9 +198,23 @@ export const LibraryView: React.FC = () => {
     filterDeckId,
     librarySortBy,
     selectedCardIds,
+    libraryAllFilteredSelected,
+    librarySelectingAllMatching,
+    libraryExpandedSelectedCardIds,
+    cmdKOpen,
+    quickAddOpen,
+    editingCardData,
+    settingsOpen,
+    vacationModalOpen,
+    icuModalOpen,
+    customStudyModalOpen,
+    supportPromptModalOpen,
+    studyGoalsModalOpen,
     decks,
     theme,
     systemDark,
+    accentColor,
+    showIllustrations,
     resolvedLang,
   } = useAppStore();
 
@@ -199,6 +255,16 @@ export const LibraryView: React.FC = () => {
   const [activeBatchModal, setActiveBatchModal] = useState<
     'none' | 'addTag' | 'removeTag' | 'findReplace' | 'moveDeck' | 'setFlag' | 'confirmDelete'
   >('none');
+  const [batchMoreOpen, setBatchMoreOpen] = useState(false);
+  const batchMorePopoverId = useId();
+  const batchToolbarRef = useRef<HTMLDivElement>(null);
+  const batchMoreAnchorRef = useRef<HTMLButtonElement>(null);
+  const batchMorePopoverRef = useRef<HTMLDivElement>(null);
+  const selectionBarCheckboxRef = useRef<HTMLInputElement>(null);
+  const tableHeaderCheckboxRef = useRef<HTMLInputElement>(null);
+  const [selectionAnnouncement, setSelectionAnnouncement] = useState('');
+  const supportsNativeFocusGroup =
+    typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
   const [cardMenuId, setCardMenuId] = useState<string | null>(null);
   const [subcardPopoverId, setSubcardPopoverId] = useState<string | null>(null);
   const [cardMenuTagDraft, setCardMenuTagDraft] = useState('');
@@ -216,6 +282,64 @@ export const LibraryView: React.FC = () => {
       setBatchTargetDeckId(decks[0].id);
     }
   }, [decks, batchTargetDeckId]);
+
+  const closeBatchMorePopover = useCallback(() => {
+    const el = batchMorePopoverRef.current;
+    if (!el) return;
+    try {
+      if (el.matches?.(':popover-open')) {
+        el.hidePopover();
+      }
+    } catch {
+      // Ignore environments without Popover API
+    }
+    setBatchMoreOpen(false);
+  }, []);
+
+  const syncBatchMoreFallbackPosition = useCallback(() => {
+    const popoverEl = batchMorePopoverRef.current;
+    const anchorEl = batchMoreAnchorRef.current;
+    if (!popoverEl || !anchorEl || typeof window === 'undefined') return;
+    const supportsAnchor =
+      typeof CSS !== 'undefined' &&
+      typeof CSS.supports === 'function' &&
+      CSS.supports('position-area', 'block-start') &&
+      CSS.supports('anchor-name', '--lib-batch-anchor');
+    if (supportsAnchor) {
+      popoverEl.style.removeProperty('top');
+      popoverEl.style.removeProperty('left');
+      return;
+    }
+    const rect = anchorEl.getBoundingClientRect();
+    const popRect = popoverEl.getBoundingClientRect();
+    const popWidth = popRect.width || 184;
+    const popHeight = popRect.height || 180;
+    const margin = 8;
+    const isRtlDir =
+      typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
+    let left = isRtlDir ? rect.left : rect.right - popWidth;
+    left = Math.max(margin, Math.min(left, window.innerWidth - popWidth - margin));
+    const above = rect.top - popHeight - margin >= margin;
+    const top = above
+      ? rect.top - popHeight - margin
+      : Math.min(rect.bottom + margin, window.innerHeight - popHeight - margin);
+    popoverEl.style.left = `${Math.round(left)}px`;
+    popoverEl.style.top = `${Math.round(Math.max(margin, top))}px`;
+  }, []);
+
+  useEffect(() => {
+    const popEl = batchMorePopoverRef.current;
+    if (!popEl) return;
+    const onToggle = (ev: Event) => {
+      const nextOpen = (ev as ToggleEvent).newState === 'open';
+      setBatchMoreOpen(nextOpen);
+      if (nextOpen) {
+        syncBatchMoreFallbackPosition();
+      }
+    };
+    popEl.addEventListener('toggle', onToggle);
+    return () => popEl.removeEventListener('toggle', onToggle);
+  }, [selectedCardIds.length > 0, syncBatchMoreFallbackPosition]);
 
   // Close custom dropdowns when clicking outside
   useEffect(() => {
@@ -425,7 +549,11 @@ export const LibraryView: React.FC = () => {
     librarySortBy,
   ]);
 
-  const visibleCards = filteredCards.slice(0, libraryVisibleCount);
+  const visibleCards = useMemo(
+    () => filteredCards.slice(0, libraryVisibleCount),
+    [filteredCards, libraryVisibleCount]
+  );
+  const visibleCardIds = useMemo(() => visibleCards.map((c) => c.id), [visibleCards]);
   const totalMatchedCount = isAnkiNativeEnv()
     ? librarySearching
       ? filteredCards.length
@@ -443,11 +571,251 @@ export const LibraryView: React.FC = () => {
     librarySortBy,
   });
 
-  const selectedObjects = libraryCards.filter((c) => selectedCardIds.includes(c.id));
+  const selectedIdSet = useMemo(() => new Set(selectedCardIds), [selectedCardIds]);
+  const selectionState = useMemo(
+    () =>
+      computeLibrarySelectionState({
+        visibleCardIds,
+        selectedCardIds,
+        totalMatchedCount,
+        allFilteredSelected: libraryAllFilteredSelected,
+      }),
+    [visibleCardIds, selectedCardIds, totalMatchedCount, libraryAllFilteredSelected]
+  );
+
+  const selectedObjects = useMemo(
+    () => libraryCards.filter((c) => selectedIdSet.has(c.id)),
+    [libraryCards, selectedIdSet]
+  );
   const allSelectedSuspended =
     selectedObjects.length > 0 && selectedObjects.every((c) => c.suspended);
   const allSelectedBuried =
     selectedObjects.length > 0 && selectedObjects.every((c) => c.buried || c.status === 'buried');
+
+  // Keep native indeterminate checkbox visual state synced in both selection bar and table header
+  useEffect(() => {
+    if (selectionBarCheckboxRef.current) {
+      selectionBarCheckboxRef.current.indeterminate = selectionState.isIndeterminate;
+    }
+    if (tableHeaderCheckboxRef.current) {
+      tableHeaderCheckboxRef.current.indeterminate = selectionState.isIndeterminate;
+    }
+  }, [
+    selectionState.isIndeterminate,
+    librarySelectionMode,
+    libraryViewMode,
+    isSyncPending,
+    visibleCards.length,
+  ]);
+
+  const handleToggleSelectAllVisible = useCallback(() => {
+    if (visibleCardIds.length === 0) return;
+    if (selectionState.allVisibleSelected) {
+      appActions.clearCardSelection();
+      setSelectionAnnouncement(t('deselectAllCards'));
+    } else {
+      appActions.toggleSelectAllVisibleCards(visibleCardIds);
+      setSelectionAnnouncement(
+        t('selectedCountBadge', { n: visibleCardIds.length.toLocaleString() })
+      );
+    }
+  }, [visibleCardIds, selectionState.allVisibleSelected, resolvedLang]);
+
+  const handleSelectAllMatching = useCallback(async () => {
+    const ok = await appActions.selectAllFilteredLibraryCards(filteredCards.map((c) => c.id));
+    if (ok) {
+      setSelectionAnnouncement(
+        t('allMatchingSelectedBadge', { total: totalMatchedCount.toLocaleString() })
+      );
+    }
+  }, [filteredCards, totalMatchedCount, resolvedLang]);
+
+  // Multi-select keyboard shortcuts: Cmd/Ctrl+A selects all visible (or upgrades to all matching),
+  // Esc follows layered exit: dropdowns/menus -> batch sub-panel -> clear selection -> exit multi-select.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const hasGlobalOverlay =
+        cmdKOpen ||
+        quickAddOpen ||
+        Boolean(editingCardData) ||
+        settingsOpen ||
+        vacationModalOpen ||
+        icuModalOpen ||
+        customStudyModalOpen ||
+        supportPromptModalOpen ||
+        studyGoalsModalOpen ||
+        Boolean(document.querySelector('dialog[open]'));
+      if (hasGlobalOverlay) return;
+
+      const typing = isTypingTarget(e.target);
+
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'a' &&
+        librarySelectionMode &&
+        activeBatchModal === 'none' &&
+        !typing &&
+        !isSyncPending &&
+        visibleCardIds.length > 0
+      ) {
+        e.preventDefault();
+        if (!selectionState.allVisibleSelected) {
+          appActions.selectVisibleLibraryCards(visibleCardIds);
+          setSelectionAnnouncement(
+            t('selectedCountBadge', { n: visibleCardIds.length.toLocaleString() })
+          );
+        } else if (selectionState.canSelectAllMatching && !librarySelectingAllMatching) {
+          void handleSelectAllMatching();
+        }
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        const hasLocalDropdown =
+          statusDropdownOpen ||
+          diffDropdownOpen ||
+          flagDropdownOpen ||
+          tagDropdownOpen ||
+          deckDropdownOpen ||
+          sortDropdownOpen ||
+          cardMenuId !== null ||
+          subcardPopoverId !== null;
+        if (hasLocalDropdown) {
+          e.preventDefault();
+          e.stopPropagation();
+          setStatusDropdownOpen(false);
+          setDiffDropdownOpen(false);
+          setFlagDropdownOpen(false);
+          setTagDropdownOpen(false);
+          setDeckDropdownOpen(false);
+          setSortDropdownOpen(false);
+          setCardMenuId(null);
+          setSubcardPopoverId(null);
+          return;
+        }
+        if (batchMoreOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeBatchMorePopover();
+          return;
+        }
+        if (activeBatchModal !== 'none') {
+          e.preventDefault();
+          e.stopPropagation();
+          setActiveBatchModal('none');
+          return;
+        }
+        if (!typing && selectedCardIds.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          appActions.clearCardSelection();
+          setSelectionAnnouncement(t('deselectAllCards'));
+          return;
+        }
+        if (!typing && librarySelectionMode) {
+          e.preventDefault();
+          e.stopPropagation();
+          appActions.setLibrarySelectionMode(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    cmdKOpen,
+    quickAddOpen,
+    editingCardData,
+    settingsOpen,
+    vacationModalOpen,
+    icuModalOpen,
+    customStudyModalOpen,
+    supportPromptModalOpen,
+    studyGoalsModalOpen,
+    librarySelectionMode,
+    activeBatchModal,
+    isSyncPending,
+    visibleCardIds,
+    selectionState.allVisibleSelected,
+    selectionState.canSelectAllMatching,
+    librarySelectingAllMatching,
+    handleSelectAllMatching,
+    statusDropdownOpen,
+    diffDropdownOpen,
+    flagDropdownOpen,
+    tagDropdownOpen,
+    deckDropdownOpen,
+    sortDropdownOpen,
+    cardMenuId,
+    subcardPopoverId,
+    batchMoreOpen,
+    closeBatchMorePopover,
+    selectedCardIds.length,
+    resolvedLang,
+  ]);
+
+  // Roving tabindex fallback for floating batch toolbar when native `focusgroup` is unsupported
+  useEffect(() => {
+    if (supportsNativeFocusGroup || selectedCardIds.length === 0) return;
+    const bar = batchToolbarRef.current;
+    if (!bar) return;
+    const getItems = () =>
+      Array.from(bar.querySelectorAll<HTMLElement>('[data-batch-toolbar-item="true"]')).filter(
+        (el) => !el.hasAttribute('disabled')
+      );
+    const items = getItems();
+    if (!items.length) return;
+    const hasZero = items.some((el) => el.tabIndex === 0);
+    if (!hasZero) {
+      items.forEach((el, idx) => {
+        el.tabIndex = idx === 0 ? 0 : -1;
+      });
+    }
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as HTMLElement | null;
+      const curItems = getItems();
+      if (target && curItems.includes(target)) {
+        curItems.forEach((el) => {
+          el.tabIndex = el === target ? 0 : -1;
+        });
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const curItems = getItems();
+      if (!curItems.length) return;
+      const idx = curItems.indexOf(document.activeElement as HTMLElement);
+      if (idx < 0) return;
+      const rtl = getComputedStyle(bar).direction === 'rtl';
+      let nextIdx: number | null = null;
+      if (e.key === 'ArrowRight') nextIdx = (idx + (rtl ? -1 : 1) + curItems.length) % curItems.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx + (rtl ? 1 : -1) + curItems.length) % curItems.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = curItems.length - 1;
+      if (nextIdx !== null) {
+        e.preventDefault();
+        curItems.forEach((el, i) => {
+          el.tabIndex = i === nextIdx ? 0 : -1;
+        });
+        curItems[nextIdx].focus();
+      }
+    };
+    bar.addEventListener('focusin', onFocusIn);
+    bar.addEventListener('keydown', onKeyDown);
+    return () => {
+      bar.removeEventListener('focusin', onFocusIn);
+      bar.removeEventListener('keydown', onKeyDown);
+    };
+  }, [
+    supportsNativeFocusGroup,
+    selectedCardIds.length,
+    allSelectedBuried,
+    allSelectedSuspended,
+    selectionState.allVisibleSelected,
+    selectionState.canSelectAllMatching,
+    librarySelectingAllMatching,
+  ]);
 
   const selectedCardTags = useMemo(() => {
     const s = new Set<string>();
@@ -590,6 +958,44 @@ export const LibraryView: React.FC = () => {
     </div>
   ) : null;
 
+  const handleOpenCustomStudyFromLibrary = () => {
+    const flagLabel =
+      filterFlag === 'flagged'
+        ? t('anyFlaggedOption')
+        : activeFlagSpec
+        ? t(`flagShort_${filterFlag}` as any)
+        : undefined;
+    const ctx = buildLibraryCustomStudyContext({
+      selectedCardIds,
+      preExpandedCardIds: libraryExpandedSelectedCardIds,
+      libraryCards,
+      query: librarySearchQuery,
+      status: filterStatus,
+      difficulty: filterDifficulty,
+      flag: filterFlag,
+      tag: filterTag,
+      deckId: filterDeckId,
+      sortBy: librarySortBy,
+      filteredCount: totalMatchedCount,
+      labels: {
+        deckName: activeDeckObj?.name,
+        statusLabel: filterStatus !== 'all' ? statusLabels[filterStatus] : undefined,
+        difficultyLabel:
+          filterDifficulty !== 'all' ? difficultyLabels[filterDifficulty] : undefined,
+        flagLabel,
+      },
+    });
+    if (ctx) {
+      appActions.openCustomStudyModal(
+        'library',
+        filterDeckId !== 'all' ? filterDeckId : undefined,
+        ctx
+      );
+    } else {
+      appActions.openCustomStudyModal('mistakes');
+    }
+  };
+
   return (
     <div className="flex-1 h-screen overflow-y-auto px-8 py-6 flex flex-col justify-between relative select-none">
       <div className="space-y-5 pb-24">
@@ -639,6 +1045,7 @@ export const LibraryView: React.FC = () => {
 
             <button
               type="button"
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={() => appActions.setLibrarySelectionMode(!librarySelectionMode)}
               aria-pressed={librarySelectionMode}
               className={`min-h-9 py-1.5 px-3.5 rounded-xl border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
@@ -717,6 +1124,48 @@ export const LibraryView: React.FC = () => {
           </div>
         </header>
 
+        {libraryCustomStudyPickMode && (
+          <div
+            role="status"
+            className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 text-[12px] ${
+              isDark
+                ? 'bg-[var(--brand-soft)]/45 border-[var(--brand-border)] text-[#EAEAF2]'
+                : 'bg-[var(--brand-soft)]/60 border-[var(--brand-border)] text-[#1D1D1F]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <svg
+                className="w-4 h-4 text-[var(--brand-text)] shrink-0"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <circle cx="12" cy="12" r="4" />
+              </svg>
+              <span className="leading-snug tabular-nums">
+                {selectedCardIds.length > 0
+                  ? t('libraryCustomStudyPickBannerSelected', { n: selectedCardIds.length })
+                  : t('libraryCustomStudyPickBannerEmpty')}
+              </span>
+            </div>
+            <Tooltip variant="compact" content={t('close')}>
+              <button
+                type="button"
+                aria-label={t('close')}
+                onClick={() => appActions.dismissLibraryCustomStudyPickMode()}
+                className="w-6 h-6 rounded-lg flex items-center justify-center text-[#8E8E93] hover:text-current hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
+              >
+                <CloseIcon className="w-3.5 h-3.5" />
+              </button>
+            </Tooltip>
+          </div>
+        )}
+
         {/* Faceted Filter Pills Bar — Status, Difficulty, 7-Color Flag, Tag, Deck */}
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2.5 flex-wrap">
@@ -738,18 +1187,9 @@ export const LibraryView: React.FC = () => {
                 }`}
               >
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    filterStatus === 'due'
-                      ? 'bg-[var(--brand)]'
-                      : filterStatus === 'new'
-                      ? 'bg-[var(--status-warning)]'
-                      : filterStatus === 'completed'
-                      ? 'bg-[var(--status-success)]'
-                      : filterStatus === 'review'
-                      ? 'bg-[var(--brand)]'
-                      : filterStatus === 'suspended'
-                      ? 'bg-[var(--status-warning)]'
-                      : 'bg-[#8E8E93]'
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    LIBRARY_STATUS_DOT_CLASSES[filterStatus as LibraryStatusFilterKey] ||
+                    LIBRARY_STATUS_DOT_CLASSES.all
                   }`}
                 />
                 <span>
@@ -786,46 +1226,41 @@ export const LibraryView: React.FC = () => {
                       </button>
                     </div>
                   )}
-                  {(
-                    [
-                      { key: 'all', dot: 'bg-[#8E8E93]' },
-                      { key: 'due', dot: 'bg-[var(--brand)]' },
-                      { key: 'new', dot: 'bg-[var(--status-warning)]' },
-                      { key: 'completed', dot: 'bg-[var(--status-success)]' },
-                      { key: 'review', dot: 'bg-[var(--brand)]' },
-                      { key: 'suspended', dot: 'bg-[var(--status-warning)]' },
-                      { key: 'buried', dot: 'bg-[#8E8E93]' },
-                    ] as const
-                  ).map((opt) => {
-                    const isSelected = filterStatus === opt.key;
-                    const cnt = statusCountsMap[opt.key] ?? 0;
+                  {LIBRARY_STATUS_FILTER_KEYS.map((statusKey) => {
+                    const isSelected = filterStatus === statusKey;
+                    const cnt = statusCountsMap[statusKey] ?? 0;
+                    const dotClass = LIBRARY_STATUS_DOT_CLASSES[statusKey];
                     return (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        onClick={() => {
-                          appActions.searchLibraryDebounced({ status: opt.key });
-                          setStatusDropdownOpen(false);
-                        }}
-                        className={`w-full px-3 py-2 rounded-xl text-[12px] flex items-center justify-between cursor-pointer transition-colors ${
-                          isSelected
-                            ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
-                            : isDark
-                            ? 'hover:bg-white/5'
-                            : 'hover:bg-[#F4F4F6]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className={`w-2 h-2 rounded-full ${opt.dot}`} />
-                          <span>{statusLabels[opt.key]}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="px-1.5 py-0.5 rounded-md bg-black/5 dark:bg-white/5 text-[10px] text-[#8E8E93]">
-                            {cnt}
-                          </span>
-                          {isSelected && <CheckIcon className="w-3.5 h-3.5 text-[var(--brand-text)]" strokeWidth={2.4} />}
-                        </div>
-                      </button>
+                      <React.Fragment key={statusKey}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            appActions.searchLibraryDebounced({ status: statusKey });
+                            setStatusDropdownOpen(false);
+                          }}
+                          className={`w-full px-3 py-2 rounded-xl text-[12px] flex items-center justify-between cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                              : isDark
+                              ? 'hover:bg-white/5'
+                              : 'hover:bg-[#F4F4F6]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
+                            <span>{statusLabels[statusKey]}</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="px-1.5 py-0.5 rounded-md bg-black/5 dark:bg-white/5 text-[10px] text-[#8E8E93] tabular-nums">
+                              {cnt}
+                            </span>
+                            {isSelected && <CheckIcon className="w-3.5 h-3.5 text-[var(--brand-text)]" strokeWidth={2.4} />}
+                          </div>
+                        </button>
+                        {statusKey === 'all' && (
+                          <div className="my-1 border-t border-black/5 dark:border-white/5" />
+                        )}
+                      </React.Fragment>
                     );
                   })}
                 </div>
@@ -1337,9 +1772,31 @@ export const LibraryView: React.FC = () => {
               + 弱化小字标签「排序」/ 强化当前值 的排印差异，让层级关系一眼可读。 */}
           <div className="flex items-center gap-2.5 ms-auto">
             {hasNarrowingFilter && (
-              <span className={`text-[12px] ${subText}`}>
+              <span className={`text-[12px] tabular-nums ${subText}`}>
                 {t('matchedCountText', { n: totalMatchedCount.toLocaleString() })}
               </span>
+            )}
+            {hasNarrowingFilter && totalMatchedCount > 0 && selectedCardIds.length === 0 && (
+              <button
+                type="button"
+                onClick={handleOpenCustomStudyFromLibrary}
+                className="h-7 px-2.5 rounded-full border border-[var(--brand-border)] bg-[var(--brand-soft)]/65 text-[var(--brand-text)] hover:bg-[var(--brand-soft)] text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+              >
+                <svg
+                  className="w-3 h-3 shrink-0"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="10" />
+                  <circle cx="12" cy="12" r="4" />
+                </svg>
+                <span>{t('customStudyEntryBtn')}</span>
+              </button>
             )}
 
             {/* 竖线只在「匹配计数」存在时出现：此时它分隔的是两段文字；
@@ -1455,6 +1912,117 @@ export const LibraryView: React.FC = () => {
           </div>
         </div>
 
+        {/* Multi-Select Mode Action Strip — Select All Visible, Cross-Page Select All Matching & Clear */}
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {selectionAnnouncement}
+        </div>
+        {librarySelectionMode && !isSyncPending && visibleCards.length > 0 && (
+          <div
+            role="region"
+            aria-label={t('multiSelectMode')}
+            className={`library-selection-bar rounded-xl border px-3.5 py-2 flex items-center justify-between flex-wrap gap-2 text-[12px] ${
+              selectedCardIds.length > 0
+                ? isDark
+                  ? 'bg-[var(--brand-soft)]/35 border-[var(--brand-border)] text-white'
+                  : 'bg-[var(--brand-soft)]/45 border-[var(--brand-border)] text-[#1D1D1F]'
+                : cardSurface
+            }`}
+          >
+            <div className="flex items-center flex-wrap gap-2.5 min-w-0">
+              <Tooltip
+                variant="compact"
+                content={
+                  selectionState.allVisibleSelected
+                    ? t('deselectAllCards')
+                    : totalMatchedCount > visibleCards.length
+                    ? t('selectAllVisibleCards', { n: visibleCards.length.toLocaleString() })
+                    : t('selectAllCards')
+                }
+                shortcut="Cmd+A"
+              >
+                <label className="library-select-all-toggle inline-flex items-center gap-2 cursor-pointer font-medium select-none">
+                  <input
+                    ref={selectionBarCheckboxRef}
+                    type="checkbox"
+                    checked={selectionState.allVisibleSelected}
+                    onChange={handleToggleSelectAllVisible}
+                    aria-label={
+                      selectionState.allVisibleSelected
+                        ? t('deselectAllCards')
+                        : t('selectAllCards')
+                    }
+                    className="rounded cursor-pointer w-4 h-4 accent-[var(--brand)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
+                  />
+                  <span className="tabular-nums">
+                    {selectionState.allVisibleSelected
+                      ? t('deselectAllCards')
+                      : totalMatchedCount > visibleCards.length
+                      ? t('selectAllVisibleCards', { n: visibleCards.length.toLocaleString() })
+                      : `${t('selectAllCards')} (${visibleCards.length.toLocaleString()})`}
+                  </span>
+                </label>
+              </Tooltip>
+
+              {selectedCardIds.length > 0 && (
+                <>
+                  <span aria-hidden="true" className="opacity-35">·</span>
+                  <span
+                    className={`tabular-nums ${
+                      selectionState.isAllMatchingSelected && totalMatchedCount > visibleCards.length
+                        ? 'font-semibold text-[var(--brand-text)]'
+                        : subText
+                    }`}
+                  >
+                    {selectionState.isAllMatchingSelected && totalMatchedCount > visibleCards.length
+                      ? t('allMatchingSelectedBadge', {
+                          total: totalMatchedCount.toLocaleString(),
+                        })
+                      : t('selectedCountBadge', {
+                          n: selectedCardIds.length.toLocaleString(),
+                        })}
+                  </span>
+                </>
+              )}
+
+              {selectionState.canSelectAllMatching && (
+                <button
+                  type="button"
+                  disabled={librarySelectingAllMatching}
+                  aria-busy={librarySelectingAllMatching}
+                  onClick={() => void handleSelectAllMatching()}
+                  className="library-select-all-matching-btn"
+                >
+                  {librarySelectingAllMatching ? (
+                    <>
+                      <SpinnerIcon className="w-3 h-3 motion-safe:animate-spin" />
+                      <span>{t('selectingAllMatchingCards')}</span>
+                    </>
+                  ) : (
+                    <span>
+                      {t('selectAllMatchingCards', {
+                        total: totalMatchedCount.toLocaleString(),
+                      })}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {selectedCardIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  appActions.clearCardSelection();
+                  setSelectionAnnouncement(t('deselectAllCards'));
+                }}
+                className="btn-ghost !h-7 !px-2.5 !text-[11.5px] shrink-0"
+              >
+                {t('clearCardSelectionBtn')}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Skeleton Loading & Cloud Sync State */}
         {isSyncPending ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4.5">
@@ -1482,25 +2050,29 @@ export const LibraryView: React.FC = () => {
           <div
             className={`rounded-2xl border p-12 text-center flex flex-col items-center justify-center space-y-3.5 ${cardSurface}`}
           >
-            <div
-              className={`w-14 h-14 rounded-2xl flex items-center justify-center ${
-                isDark ? 'bg-white/5 text-[#8E8E93]' : 'bg-black/5 text-[#8E8E93]'
-              }`}
-            >
-              <svg
-                className="w-6 h-6 opacity-75"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+            {hasIllustrationPack(accentColor, showIllustrations) ? (
+              <SearchEmptyIllustration accentColor={accentColor} isDark={isDark} />
+            ) : (
+              <div
+                className={`w-14 h-14 rounded-2xl flex items-center justify-center ${
+                  isDark ? 'bg-white/5 text-[#8E8E93]' : 'bg-black/5 text-[#8E8E93]'
+                }`}
               >
-                <circle cx="11" cy="11" r="8" />
-                <line x1="21" y1="21" x2="16.65" y2="16.65" />
-              </svg>
-            </div>
+                <svg
+                  className="w-6 h-6 opacity-75"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+              </div>
+            )}
             <div className="text-[16px] font-semibold tracking-tight">
               {t('emptyLibraryTitle')}
             </div>
@@ -1523,7 +2095,7 @@ export const LibraryView: React.FC = () => {
           <>
             <div className="library-card-grid">
               {visibleCards.map((card, cardIndex) => {
-                const isSelected = selectedCardIds.includes(card.id);
+                const isSelected = selectedIdSet.has(card.id);
                 const isSuspended = card.suspended || card.status === 'suspended';
                 const isBuried = card.buried || card.status === 'buried';
                 const cardFlagNum = ((card.flags || 0) & 7) as CardFlagColor;
@@ -1609,15 +2181,15 @@ export const LibraryView: React.FC = () => {
                               )}
 
                               {isSuspended ? (
-                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-warning-soft)] text-[var(--status-warning)] shrink-0">
+                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-danger-soft)] text-[var(--status-danger-text)] shrink-0">
                                   {t('statusSuspended')}
                                 </span>
                               ) : isBuried ? (
-                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-black/5 dark:bg-white/10 text-[#555558] dark:text-[#A1A1A6] shrink-0">
+                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-black/5 dark:bg-white/10 text-[var(--text-secondary)] shrink-0">
                                   {t('statusBuried')}
                                 </span>
                               ) : card.status === 'new' ? (
-                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-info-soft)] text-[var(--status-info)] shrink-0">
+                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-warning-soft)] text-[var(--status-warning-text)] shrink-0">
                                   {t('statusNew')}
                                 </span>
                               ) : null}
@@ -2030,7 +2602,36 @@ export const LibraryView: React.FC = () => {
                     }`}
                   >
                     {librarySelectionMode && (
-                      <th className="py-3 px-4 w-12">{t('selectColHeader')}</th>
+                      <th className="py-3 px-4 w-12">
+                        <Tooltip
+                          variant="compact"
+                          content={
+                            selectionState.allVisibleSelected
+                              ? t('deselectAllCards')
+                              : totalMatchedCount > visibleCards.length
+                              ? t('selectAllVisibleCards', {
+                                  n: visibleCards.length.toLocaleString(),
+                                })
+                              : t('selectAllCards')
+                          }
+                          shortcut="Cmd+A"
+                        >
+                          <label className="inline-flex items-center justify-center min-w-6 min-h-6 cursor-pointer">
+                            <input
+                              ref={tableHeaderCheckboxRef}
+                              type="checkbox"
+                              checked={selectionState.allVisibleSelected}
+                              onChange={handleToggleSelectAllVisible}
+                              aria-label={
+                                selectionState.allVisibleSelected
+                                  ? t('deselectAllCards')
+                                  : t('selectAllCards')
+                              }
+                              className="rounded cursor-pointer w-4 h-4 accent-[var(--brand)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
+                            />
+                          </label>
+                        </Tooltip>
+                      </th>
                     )}
                     <th
                       onClick={() =>
@@ -2077,7 +2678,7 @@ export const LibraryView: React.FC = () => {
                 </thead>
                 <tbody>
                   {visibleCards.map((card) => {
-                    const isSelected = selectedCardIds.includes(card.id);
+                    const isSelected = selectedIdSet.has(card.id);
                     const isSuspended = card.suspended || card.status === 'suspended';
                     const isBuried = card.buried || card.status === 'buried';
                     const cardFlagNum = ((card.flags || 0) & 7) as CardFlagColor;
@@ -2229,11 +2830,11 @@ export const LibraryView: React.FC = () => {
                         <td className={`py-3 px-4 text-[12px] ${subText}`}>
                           <div className="flex items-center gap-1.5">
                             {isSuspended ? (
-                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-warning-soft)] text-[var(--status-warning)]">
+                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--status-danger-soft)] text-[var(--status-danger-text)]">
                                 {t('statusSuspended')}
                               </span>
                             ) : isBuried ? (
-                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-black/5 dark:bg-white/10 text-[#555558] dark:text-[#A1A1A6]">
+                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-black/5 dark:bg-white/10 text-[var(--text-secondary)]">
                                 {t('statusBuried')}
                               </span>
                             ) : (
@@ -2241,10 +2842,12 @@ export const LibraryView: React.FC = () => {
                                 <span
                                   className={`w-1.5 h-1.5 rounded-full ${
                                     card.status === 'due'
-                                      ? 'bg-[var(--status-danger)]'
+                                      ? LIBRARY_STATUS_DOT_CLASSES.due
                                       : card.status === 'new'
-                                      ? 'bg-[var(--status-info)]'
-                                      : 'bg-[var(--status-success)]'
+                                      ? LIBRARY_STATUS_DOT_CLASSES.new
+                                      : card.status === 'completed'
+                                      ? LIBRARY_STATUS_DOT_CLASSES.completed
+                                      : LIBRARY_STATUS_DOT_CLASSES.review
                                   }`}
                                 />
                                 <span>{card.dueText}</span>
@@ -2334,10 +2937,10 @@ export const LibraryView: React.FC = () => {
 
       {/* Floating Batch Operations Bar */}
       {selectedCardIds.length > 0 && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2.5">
+        <div className="library-batch-dock">
           {activeBatchModal === 'setFlag' && (
             <div
-              className={`px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2 ${
+              className={`pointer-events-auto max-w-full flex-wrap px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2 ${
                 isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
               }`}
             >
@@ -2383,7 +2986,7 @@ export const LibraryView: React.FC = () => {
 
           {activeBatchModal === 'addTag' && (
             <div
-              className={`px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2.5 ${
+              className={`pointer-events-auto max-w-full flex-wrap px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2.5 ${
                 isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
               }`}
             >
@@ -2423,7 +3026,7 @@ export const LibraryView: React.FC = () => {
 
           {activeBatchModal === 'removeTag' && (
             <div
-              className={`px-4 py-3 rounded-2xl border shadow-xl flex flex-col gap-2 min-w-[340px] ${
+              className={`pointer-events-auto max-w-full px-4 py-3 rounded-2xl border shadow-xl flex flex-col gap-2 min-w-[340px] ${
                 isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
               }`}
             >
@@ -2480,7 +3083,7 @@ export const LibraryView: React.FC = () => {
 
           {activeBatchModal === 'findReplace' && (
             <div
-              className={`px-4 py-3.5 rounded-2xl border shadow-xl flex flex-col gap-2.5 min-w-[440px] ${
+              className={`pointer-events-auto max-w-full px-4 py-3.5 rounded-2xl border shadow-xl flex flex-col gap-2.5 min-w-[440px] ${
                 isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
               }`}
             >
@@ -2571,7 +3174,7 @@ export const LibraryView: React.FC = () => {
 
           {activeBatchModal === 'moveDeck' && (
             <div
-              className={`px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2.5 ${
+              className={`pointer-events-auto max-w-full flex-wrap px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-2.5 ${
                 isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
               }`}
             >
@@ -2617,7 +3220,7 @@ export const LibraryView: React.FC = () => {
 
           {activeBatchModal === 'confirmDelete' && (
             <div
-              className={`px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-3 ${
+              className={`pointer-events-auto max-w-full flex-wrap px-4 py-3 rounded-2xl border shadow-xl flex items-center gap-3 ${
                 isDark ? 'bg-[#1E1F28] border-[var(--status-danger)]/40 text-white' : 'bg-white border-[var(--status-danger)]/40 text-[#1D1D1F]'
               }`}
             >
@@ -2625,14 +3228,16 @@ export const LibraryView: React.FC = () => {
                 {t('confirmBatchDeletePrompt', { n: selectedCardIds.length })}
               </span>
               <button
+                type="button"
                 onClick={handleConfirmBatchDelete}
-                className="h-8 px-3.5 rounded-xl bg-[var(--status-danger)] text-white text-[12px] font-semibold cursor-pointer"
+                className="h-8 px-3.5 rounded-xl bg-[var(--status-danger)] text-white text-[12px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
               >
                 {t('confirm')}
               </button>
               <button
+                type="button"
                 onClick={() => setActiveBatchModal('none')}
-                className="text-xs text-[#8E8E93] cursor-pointer px-1"
+                className="text-xs text-[#8E8E93] cursor-pointer px-1 whitespace-nowrap shrink-0"
               >
                 {t('cancel')}
               </button>
@@ -2640,131 +3245,274 @@ export const LibraryView: React.FC = () => {
           )}
 
           <div
-            className={`h-12 px-4 rounded-2xl border shadow-[0_12px_36px_rgba(0,0,0,0.12)] flex items-center gap-4 ${
+            ref={batchToolbarRef}
+            role="toolbar"
+            aria-label={t('selectedCountBadge', { n: selectedCardIds.length })}
+            {...({ focusgroup: 'toolbar wrap' } as Record<string, unknown>)}
+            className={`library-batch-toolbar rounded-2xl border shadow-[0_12px_36px_rgba(0,0,0,0.12)] ${
               isDark ? 'bg-[#1E1F28] border-[#323442] text-white' : 'bg-white border-[#E5E5EA] text-[#1D1D1F]'
             }`}
           >
-            <span className="px-3 py-1 rounded-lg bg-[var(--brand-soft)] text-[var(--brand-text)] text-[12px] font-semibold">
-              {t('selectedCountBadge', { n: selectedCardIds.length })}
+            <span className="px-2.5 py-1 rounded-lg bg-[var(--brand-soft)] text-[var(--brand-text)] text-[12px] font-semibold tabular-nums whitespace-nowrap shrink-0">
+              {t('selectedCountBadge', { n: selectedCardIds.length.toLocaleString() })}
             </span>
 
-            {allSelectedBuried ? (
+            {visibleCards.length > 0 && (
               <button
-                onClick={() => appActions.executeBatchAction('unbury')}
-                className="text-[13px] font-medium hover:text-[var(--brand-text)] cursor-pointer transition-colors"
-              >
-                {t('batchUnbury')}
-              </button>
-            ) : (
-              <>
-                <button
-                  onClick={() =>
-                    appActions.executeBatchAction(allSelectedSuspended ? 'unsuspend' : 'suspend')
+                type="button"
+                data-batch-toolbar-item="true"
+                disabled={librarySelectingAllMatching}
+                aria-busy={librarySelectingAllMatching}
+                onClick={() => {
+                  closeBatchMorePopover();
+                  if (!selectionState.allVisibleSelected) {
+                    handleToggleSelectAllVisible();
+                  } else if (selectionState.canSelectAllMatching) {
+                    void handleSelectAllMatching();
+                  } else {
+                    appActions.clearCardSelection();
+                    setSelectionAnnouncement(t('deselectAllCards'));
                   }
-                  className="text-[13px] font-medium hover:text-[var(--brand-text)] cursor-pointer transition-colors"
-                >
-                  {allSelectedSuspended ? t('batchUnsuspend') : t('batchSuspend')}
-                </button>
-                {!allSelectedSuspended && (
-                  <button
-                    onClick={() => appActions.executeBatchAction('bury')}
-                    className="text-[13px] font-medium hover:text-[var(--brand-text)] cursor-pointer transition-colors"
-                  >
-                    {t('batchBury')}
-                  </button>
-                )}
-              </>
+                }}
+                className="library-batch-action font-medium text-[var(--brand-text)] transition-colors tabular-nums"
+              >
+                {librarySelectingAllMatching
+                  ? t('selectingAllMatchingCards')
+                  : !selectionState.allVisibleSelected
+                  ? t('selectAllCards')
+                  : selectionState.canSelectAllMatching
+                  ? t('selectAllMatchingCards', { total: totalMatchedCount.toLocaleString() })
+                  : t('deselectAllCards')}
+              </button>
             )}
 
             <button
-              onClick={() =>
-                setActiveBatchModal((prev) => (prev === 'setFlag' ? 'none' : 'setFlag'))
-              }
-              className={`text-[13px] font-medium cursor-pointer transition-colors ${
-                activeBatchModal === 'setFlag'
-                  ? 'text-[var(--brand-text)] font-bold'
-                  : 'hover:text-[var(--brand-text)]'
-              }`}
+              type="button"
+              data-batch-toolbar-item="true"
+              onClick={() => {
+                closeBatchMorePopover();
+                handleOpenCustomStudyFromLibrary();
+              }}
+              className="h-8 px-3 rounded-xl bg-[var(--brand)] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-95 transition-opacity whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
             >
-              {t('flagFilterLabel')}
+              <svg
+                className="w-3 h-3 fill-current shrink-0"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <polygon points="6 4 20 12 6 20 6 4" />
+              </svg>
+              <span>{t('customStudyEntryBtn')}</span>
             </button>
 
-            <button
-              onClick={() =>
-                setActiveBatchModal((prev) => (prev === 'addTag' ? 'none' : 'addTag'))
-              }
-              className={`text-[13px] font-medium cursor-pointer transition-colors ${
-                activeBatchModal === 'addTag' ? 'text-[var(--brand-text)] font-bold' : 'hover:text-[var(--brand-text)]'
-              }`}
-            >
-              {t('batchAddTag')}
-            </button>
+            <span role="separator" aria-orientation="vertical" className="library-batch-sep" />
+
+            <div role="group" aria-label={t('navLibrary')} className="library-batch-group">
+              {allSelectedBuried ? (
+                <button
+                  type="button"
+                  data-batch-toolbar-item="true"
+                  onClick={() => {
+                    closeBatchMorePopover();
+                    appActions.executeBatchAction('unbury');
+                  }}
+                  className="library-batch-action font-medium transition-colors"
+                >
+                  {t('batchUnbury')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-batch-toolbar-item="true"
+                  onClick={() => {
+                    closeBatchMorePopover();
+                    appActions.executeBatchAction(allSelectedSuspended ? 'unsuspend' : 'suspend');
+                  }}
+                  className="library-batch-action font-medium transition-colors"
+                >
+                  {allSelectedSuspended ? t('batchUnsuspend') : t('batchSuspend')}
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-batch-toolbar-item="true"
+                aria-expanded={activeBatchModal === 'setFlag'}
+                onClick={() => {
+                  closeBatchMorePopover();
+                  setActiveBatchModal((prev) => (prev === 'setFlag' ? 'none' : 'setFlag'));
+                }}
+                className={`library-batch-action font-medium transition-colors ${
+                  activeBatchModal === 'setFlag'
+                    ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                    : ''
+                }`}
+              >
+                {t('flagFilterLabel')}
+              </button>
+
+              <button
+                type="button"
+                data-batch-toolbar-item="true"
+                aria-expanded={activeBatchModal === 'addTag'}
+                onClick={() => {
+                  closeBatchMorePopover();
+                  setActiveBatchModal((prev) => (prev === 'addTag' ? 'none' : 'addTag'));
+                }}
+                className={`library-batch-action font-medium transition-colors ${
+                  activeBatchModal === 'addTag'
+                    ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                    : ''
+                }`}
+              >
+                {t('batchAddTag')}
+              </button>
+
+              <button
+                type="button"
+                data-batch-toolbar-item="true"
+                aria-expanded={activeBatchModal === 'moveDeck'}
+                onClick={() => {
+                  closeBatchMorePopover();
+                  setActiveBatchModal((prev) => (prev === 'moveDeck' ? 'none' : 'moveDeck'));
+                }}
+                className={`library-batch-action font-medium transition-colors ${
+                  activeBatchModal === 'moveDeck'
+                    ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                    : ''
+                }`}
+              >
+                {t('batchMoveDeck')}
+              </button>
+
+              <Tooltip
+                variant="compact"
+                content={t('moreCardActions')}
+                disabled={batchMoreOpen}
+              >
+                <button
+                  ref={batchMoreAnchorRef}
+                  type="button"
+                  data-batch-toolbar-item="true"
+                  popoverTarget={batchMorePopoverId}
+                  aria-label={t('moreCardActions')}
+                  aria-expanded={batchMoreOpen}
+                  style={{ ['anchorName' as string]: '--library-batch-more-anchor' }}
+                  className={`library-batch-action px-2 font-medium transition-colors ${
+                    batchMoreOpen ||
+                    activeBatchModal === 'removeTag' ||
+                    activeBatchModal === 'findReplace'
+                      ? 'bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                      : ''
+                  }`}
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <circle cx="5" cy="12" r="1.7" />
+                    <circle cx="12" cy="12" r="1.7" />
+                    <circle cx="19" cy="12" r="1.7" />
+                  </svg>
+                </button>
+              </Tooltip>
+
+              <button
+                type="button"
+                data-batch-toolbar-item="true"
+                aria-expanded={activeBatchModal === 'confirmDelete'}
+                onClick={() => {
+                  closeBatchMorePopover();
+                  setActiveBatchModal((prev) =>
+                    prev === 'confirmDelete' ? 'none' : 'confirmDelete'
+                  );
+                }}
+                className={`library-batch-action library-batch-action--danger font-medium text-[var(--status-danger)] transition-colors ${
+                  activeBatchModal === 'confirmDelete'
+                    ? 'bg-[var(--status-danger-soft)] font-semibold'
+                    : ''
+                }`}
+              >
+                {t('batchDelete')}
+              </button>
+            </div>
+
+            <span role="separator" aria-orientation="vertical" className="library-batch-sep" />
 
             <button
-              onClick={() =>
-                setActiveBatchModal((prev) => (prev === 'removeTag' ? 'none' : 'removeTag'))
-              }
-              className={`text-[13px] font-medium cursor-pointer transition-colors ${
+              type="button"
+              data-batch-toolbar-item="true"
+              onClick={() => {
+                closeBatchMorePopover();
+                setActiveBatchModal('none');
+                appActions.clearCardSelection();
+              }}
+              className="library-batch-action text-[12px] text-[#8E8E93] transition-colors"
+            >
+              {t('cancel')}
+            </button>
+          </div>
+
+          <div
+            ref={batchMorePopoverRef}
+            id={batchMorePopoverId}
+            popover="auto"
+            className={`library-batch-more-popover min-w-[176px] p-1.5 rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.2)] backdrop-blur-xl space-y-0.5 ${popoverSurface}`}
+          >
+            {!allSelectedBuried && !allSelectedSuspended && (
+              <button
+                type="button"
+                onClick={() => {
+                  closeBatchMorePopover();
+                  appActions.executeBatchAction('bury');
+                }}
+                className={`w-full px-3 py-2 rounded-xl text-[12.5px] font-medium text-start whitespace-nowrap cursor-pointer transition-colors ${
+                  isDark ? 'hover:bg-white/6' : 'hover:bg-[#F4F4F6]'
+                }`}
+              >
+                {t('batchBury')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                closeBatchMorePopover();
+                setActiveBatchModal((prev) => (prev === 'removeTag' ? 'none' : 'removeTag'));
+              }}
+              className={`w-full px-3 py-2 rounded-xl text-[12.5px] font-medium text-start whitespace-nowrap cursor-pointer transition-colors ${
                 activeBatchModal === 'removeTag'
-                  ? 'text-[var(--brand-text)] font-bold'
-                  : 'hover:text-[var(--brand-text)]'
+                  ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                  : isDark
+                  ? 'hover:bg-white/6'
+                  : 'hover:bg-[#F4F4F6]'
               }`}
             >
               {t('batchRemoveTag')}
             </button>
-
             <button
-              onClick={() =>
-                setActiveBatchModal((prev) => (prev === 'findReplace' ? 'none' : 'findReplace'))
-              }
-              className={`text-[13px] font-medium cursor-pointer transition-colors ${
+              type="button"
+              onClick={() => {
+                closeBatchMorePopover();
+                setActiveBatchModal((prev) => (prev === 'findReplace' ? 'none' : 'findReplace'));
+              }}
+              className={`w-full px-3 py-2 rounded-xl text-[12.5px] font-medium text-start whitespace-nowrap cursor-pointer transition-colors ${
                 activeBatchModal === 'findReplace'
-                  ? 'text-[var(--brand-text)] font-bold'
-                  : 'hover:text-[var(--brand-text)]'
+                  ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] font-semibold'
+                  : isDark
+                  ? 'hover:bg-white/6'
+                  : 'hover:bg-[#F4F4F6]'
               }`}
             >
               {t('batchFindReplace')}
             </button>
-
             <button
-              onClick={() => appActions.executeBatchAction('resetProgress')}
-              className="text-[13px] font-medium hover:text-[var(--brand-text)] cursor-pointer transition-colors"
-            >
-              {t('batchResetProgress')}
-            </button>
-
-            <button
-              onClick={() =>
-                setActiveBatchModal((prev) => (prev === 'moveDeck' ? 'none' : 'moveDeck'))
-              }
-              className={`text-[13px] font-medium cursor-pointer transition-colors ${
-                activeBatchModal === 'moveDeck' ? 'text-[var(--brand-text)] font-bold' : 'hover:text-[var(--brand-text)]'
+              type="button"
+              onClick={() => {
+                closeBatchMorePopover();
+                appActions.executeBatchAction('resetProgress');
+              }}
+              className={`w-full px-3 py-2 rounded-xl text-[12.5px] font-medium text-start whitespace-nowrap cursor-pointer transition-colors ${
+                isDark ? 'hover:bg-white/6' : 'hover:bg-[#F4F4F6]'
               }`}
             >
-              {t('batchMoveDeck')}
-            </button>
-
-            <button
-              onClick={() =>
-                setActiveBatchModal((prev) =>
-                  prev === 'confirmDelete' ? 'none' : 'confirmDelete'
-                )
-              }
-              className="text-[13px] font-medium text-[var(--status-danger)] hover:opacity-80 cursor-pointer transition-colors"
-            >
-              {t('batchDelete')}
-            </button>
-
-            <div className={`w-[1px] h-4 ${isDark ? 'bg-[#323442]' : 'bg-[#E5E5EA]'}`} />
-
-            <button
-              onClick={() => {
-                setActiveBatchModal('none');
-                appActions.clearCardSelection();
-              }}
-              className="text-[12px] text-[#8E8E93] hover:text-[var(--brand-text)] cursor-pointer"
-            >
-              {t('cancel')}
+              {t('batchResetProgress')}
             </button>
           </div>
         </div>

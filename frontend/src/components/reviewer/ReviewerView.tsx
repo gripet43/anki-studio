@@ -20,6 +20,7 @@ import { formatShortcut, translate } from '../../i18n/translations';
 import { usePresence } from '../../hooks/usePresence';
 import {
   appActions,
+  getActiveSnoozedEntriesForSession,
   getAppState,
   setAppState,
   showToast,
@@ -43,6 +44,7 @@ import {
   hasScrollableHorizontalAncestor,
   type NativeWheelPhase,
   resetSwipeForCardChange,
+  type ReviewSwipeAction,
   SPRING_BACK_DURATION_MS,
   stepNativeWheelPhase,
   stepSwipeRelease,
@@ -63,7 +65,11 @@ import {
 } from '../common/ThemeIllustrations';
 import { Tooltip } from '../common/Tooltip';
 import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, CloseIcon } from '../common/Icons';
-import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
+import {
+  handleWindowDoubleClick,
+  isNonDragTarget,
+  startWindowDrag,
+} from '../../utils/windowDrag';
 import { LightboxTarget, ReviewerImageLightbox } from './ReviewerImageLightbox';
 import { SandboxCardFrame } from './SandboxCardFrame';
 
@@ -223,6 +229,8 @@ export const ReviewerView: React.FC = () => {
     reviewQueue,
     currentCardIndex,
     isSessionComplete,
+    reviewLoading,
+    reviewLoadError,
     isPreviewSession,
     isCardFlipped,
     sessionTotalTimeMs,
@@ -254,13 +262,19 @@ export const ReviewerView: React.FC = () => {
     reviewContentScale,
     reviewDockPosition,
     reviewSwipeGestures,
+    reviewSwipeLeftAction,
+    reviewSwipeRightAction,
     supportPrompt,
+    whatsNewModalOpen,
+    whatsNewShownThisSession,
     zenMode,
     dashboard,
     undoStack,
     dayBoundary,
     pendingDayRollover,
     reviewSessionDayKey,
+    snoozedCards,
+    scopedSessionCardIds,
   } = useAppStore();
 
   const resolvedTheme = resolveThemeMode(theme, systemDark);
@@ -273,6 +287,9 @@ export const ReviewerView: React.FC = () => {
   const isSideDock = reviewDockPosition === 'side';
 
   const currentCard = reviewQueue[currentCardIndex] || reviewQueue[0];
+  const cardInstanceKey = currentCard
+    ? `${currentCard.id}:${sessionStudiedCount}:${currentCardIndex}`
+    : '';
   const canUndo = undoStack.length > 0;
 
   const [fieldsDraft, setFieldsDraft] = useState<Record<string, string>>(currentCard?.fields || {});
@@ -289,12 +306,20 @@ export const ReviewerView: React.FC = () => {
   const [displayPopoverOpen, setDisplayPopoverOpen] = useState(false);
   const [audioPopoverOpen, setAudioPopoverOpen] = useState(false);
   const [lightboxTarget, setLightboxTarget] = useState<LightboxTarget | null>(null);
-  const [swipingDir, setSwipingDir] = useState<'left' | 'right' | null>(null);
+  const [pendingSwipe, setPendingSwipe] = useState<{
+    dir: 'left' | 'right';
+    cardKey: string;
+  } | null>(null);
+  const swipingDir: 'left' | 'right' | null =
+    pendingSwipe && pendingSwipe.cardKey === cardInstanceKey ? pendingSwipe.dir : null;
   const [swipeFromGesture, setSwipeFromGesture] = useState(false);
   const [gestureFlyPose, setGestureFlyPose] = useState<SwipeVisualPose | null>(null);
   const [gestureFlyDurMs, setGestureFlyDurMs] = useState<number>(175);
   const swipeMachineRef = useRef(createSwipeGestureState());
   const swipeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const swipeAttemptSeqRef = useRef<number>(0);
+  const answerInFlightRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
   const springTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wheelSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nativeWatchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -445,7 +470,9 @@ export const ReviewerView: React.FC = () => {
       dragRafRef.current = null;
     }
     pendingPoseRef.current = null;
-    setSwipingDir(null);
+    swipeAttemptSeqRef.current += 1;
+    answerInFlightRef.current = false;
+    setPendingSwipe(null);
     setSwipeFromGesture(false);
     setGestureFlyPose(null);
     setGestureFlyDurMs(175);
@@ -456,7 +483,7 @@ export const ReviewerView: React.FC = () => {
     }
     lastCardChangeReasonRef.current = 'other';
     if (dockFooterRef.current) {
-      dockFooterRef.current.dataset.gestureActiveSide = 'none';
+      dockFooterRef.current.dataset.gestureActiveAction = 'none';
     }
     if (pullPillRef.current) {
       pullPillRef.current.style.opacity = '0';
@@ -504,7 +531,7 @@ export const ReviewerView: React.FC = () => {
         setActiveFieldKey(keys[0]);
       }
     }
-  }, [currentCard, editingField]);
+  }, [currentCard, cardInstanceKey, isSessionComplete, editingField]);
 
   useEffect(() => {
     if (inlineEditing) {
@@ -512,7 +539,9 @@ export const ReviewerView: React.FC = () => {
         clearTimeout(swipeTimerRef.current);
         swipeTimerRef.current = null;
       }
-      setSwipingDir(null);
+      swipeAttemptSeqRef.current += 1;
+      answerInFlightRef.current = false;
+      setPendingSwipe(null);
       if (activeInputRef.current) {
         activeInputRef.current.focus();
       }
@@ -521,7 +550,7 @@ export const ReviewerView: React.FC = () => {
 
   const clearDragOverlaysDom = useCallback((keepStampsAndGlow: boolean) => {
     if (dockFooterRef.current) {
-      dockFooterRef.current.dataset.gestureActiveSide = 'none';
+      dockFooterRef.current.dataset.gestureActiveAction = 'none';
     }
     const pill = pullPillRef.current;
     if (pill) {
@@ -635,8 +664,12 @@ export const ReviewerView: React.FC = () => {
         }
 
         if (dockFooterRef.current) {
-          dockFooterRef.current.dataset.gestureActiveSide =
-            pose.overThreshold && (isLeft || isRight) ? (pose.direction as string) : 'none';
+          dockFooterRef.current.dataset.gestureActiveAction =
+            pose.overThreshold && isLeft
+              ? gestureGuardRef.current.reviewSwipeLeftAction
+              : pose.overThreshold && isRight
+              ? gestureGuardRef.current.reviewSwipeRightAction
+              : 'none';
         }
 
         const pill = pullPillRef.current;
@@ -649,7 +682,7 @@ export const ReviewerView: React.FC = () => {
       } else if (!flipped && pose.axis === 'pull_flip') {
         if (cardGlowGoodRef.current) cardGlowGoodRef.current.style.opacity = '0';
         if (cardGlowAgainRef.current) cardGlowAgainRef.current.style.opacity = '0';
-        if (dockFooterRef.current) dockFooterRef.current.dataset.gestureActiveSide = 'none';
+        if (dockFooterRef.current) dockFooterRef.current.dataset.gestureActiveAction = 'none';
         const pill = pullPillRef.current;
         if (pill) {
           const showPill = pose.progress > 0.08;
@@ -697,7 +730,7 @@ export const ReviewerView: React.FC = () => {
     if (stampGoodRef.current) stampGoodRef.current.style.opacity = '0';
     if (stampAgainRef.current) stampAgainRef.current.style.opacity = '0';
     if (cardHeaderMetaRef.current) cardHeaderMetaRef.current.style.opacity = '';
-    if (dockFooterRef.current) dockFooterRef.current.dataset.gestureActiveSide = 'none';
+    if (dockFooterRef.current) dockFooterRef.current.dataset.gestureActiveAction = 'none';
     const pill = pullPillRef.current;
     if (pill) {
       pill.style.opacity = '0';
@@ -752,7 +785,7 @@ export const ReviewerView: React.FC = () => {
 
   useLayoutEffect(() => {
     resetDragDomImmediate();
-  }, [currentCard?.id, resetDragDomImmediate]);
+  }, [cardInstanceKey, resetDragDomImmediate]);
 
   const gestureGuardRef = useRef({
     isSessionComplete,
@@ -763,6 +796,8 @@ export const ReviewerView: React.FC = () => {
     popoverOpen: flagPopoverOpen || displayPopoverOpen || audioPopoverOpen,
     swipingDir,
     reviewSwipeGestures,
+    reviewSwipeLeftAction,
+    reviewSwipeRightAction,
   });
   gestureGuardRef.current = {
     isSessionComplete,
@@ -773,12 +808,23 @@ export const ReviewerView: React.FC = () => {
     popoverOpen: flagPopoverOpen || displayPopoverOpen || audioPopoverOpen,
     swipingDir,
     reviewSwipeGestures,
+    reviewSwipeLeftAction,
+    reviewSwipeRightAction,
   };
 
   const triggerRateWithSwipe = useCallback(
     (ease: 1 | 2 | 3 | 4, gesturePose?: SwipeVisualPose | null, velocityX?: number) => {
-      if (swipingDir || gestureGuardRef.current.swipingDir) return;
+      if (
+        swipingDir ||
+        gestureGuardRef.current.swipingDir ||
+        answerInFlightRef.current ||
+        !cardInstanceKey
+      ) {
+        return;
+      }
       const fromGesture = Boolean(gesturePose);
+      const attemptId = ++swipeAttemptSeqRef.current;
+      const targetCardKey = cardInstanceKey;
       if (fromGesture) {
         appActions.trackFeature('swipe_gesture');
       }
@@ -787,7 +833,16 @@ export const ReviewerView: React.FC = () => {
         if (fromGesture) {
           lastCardChangeReasonRef.current = 'gesture';
         }
-        appActions.answerCurrentCard(ease);
+        answerInFlightRef.current = true;
+        void (async () => {
+          try {
+            await appActions.answerCurrentCard(ease);
+          } finally {
+            if (mountedRef.current && swipeAttemptSeqRef.current === attemptId) {
+              answerInFlightRef.current = false;
+            }
+          }
+        })();
         return;
       }
       if (springTimerRef.current) {
@@ -797,7 +852,7 @@ export const ReviewerView: React.FC = () => {
       if (!fromGesture) {
         resetDragDomImmediate();
       } else if (dockFooterRef.current) {
-        dockFooterRef.current.dataset.gestureActiveSide = 'none';
+        dockFooterRef.current.dataset.gestureActiveAction = 'none';
       }
       lastCardChangeReasonRef.current = fromGesture ? 'gesture' : 'other';
       setSwipeFromGesture(fromGesture);
@@ -811,7 +866,7 @@ export const ReviewerView: React.FC = () => {
       const flyDurationMs = fromGesture ? computeSwipeFlyDurationMs(velocityX ?? 0) : 260;
       setGestureFlyDurMs(flyDurationMs);
       gestureGuardRef.current.swipingDir = dir;
-      setSwipingDir(dir);
+      setPendingSwipe({ dir, cardKey: targetCardKey });
       swipeTimerRef.current = setTimeout(() => {
         swipeTimerRef.current = null;
         if (dragRafRef.current !== null) {
@@ -831,14 +886,27 @@ export const ReviewerView: React.FC = () => {
           preserveCooldown: fromGesture,
         });
         lastCardChangeReasonRef.current = 'already_reset';
-        setSwipingDir(null);
-        setSwipeFromGesture(false);
-        setGestureFlyPose(null);
-        setGestureFlyDurMs(175);
-        appActions.answerCurrentCard(ease);
+        // Keep the finished card parked off-screen (animation-fill-mode: both) while async native
+        // IPC (`answer_card` + `continueReviewSession`) is in flight so it never rebounds onto the
+        // stage for a frame before the next card or Session Complete screen mounts.
+        answerInFlightRef.current = true;
+        void (async () => {
+          try {
+            await appActions.answerCurrentCard(ease);
+          } finally {
+            if (mountedRef.current && swipeAttemptSeqRef.current === attemptId) {
+              answerInFlightRef.current = false;
+              gestureGuardRef.current.swipingDir = null;
+              setPendingSwipe((prev) => (prev?.cardKey === targetCardKey ? null : prev));
+              setSwipeFromGesture(false);
+              setGestureFlyPose(null);
+              setGestureFlyDurMs(175);
+            }
+          }
+        })();
       }, flyDurationMs);
     },
-    [swipingDir, resetDragDomImmediate]
+    [swipingDir, cardInstanceKey, resetDragDomImmediate]
   );
 
   const applySwipeReleaseDecision = useCallback(
@@ -1009,11 +1077,16 @@ export const ReviewerView: React.FC = () => {
           const m = swipeMachineRef.current;
           if (!m.nativePhaseInFlight) return;
           m.nativePhaseInFlight = false;
+          const g = gestureGuardRef.current;
           const decision = stepSwipeRelease(
             m,
-            gestureGuardRef.current.isCardFlipped,
+            g.isCardFlipped,
             performance.now(),
-            false
+            false,
+            {
+              left: g.reviewSwipeLeftAction,
+              right: g.reviewSwipeRightAction,
+            }
           );
           applySwipeReleaseRef.current(decision);
         }, watchdogMs);
@@ -1026,7 +1099,11 @@ export const ReviewerView: React.FC = () => {
           swipeMachineRef.current,
           g.isCardFlipped,
           performance.now(),
-          !swipeMachineRef.current.nativeWheelActive
+          !swipeMachineRef.current.nativeWheelActive,
+          {
+            left: g.reviewSwipeLeftAction,
+            right: g.reviewSwipeRightAction,
+          }
         );
         applySwipeReleaseRef.current(decision);
       }, WHEEL_SILENCE_RELEASE_MS);
@@ -1193,7 +1270,8 @@ export const ReviewerView: React.FC = () => {
         isBlocked() &&
         detail.phase !== 'begin' &&
         detail.phase !== 'end' &&
-        detail.phase !== 'mouse'
+        detail.phase !== 'mouse' &&
+        detail.phase !== 'touchpad'
       ) {
         return;
       }
@@ -1202,7 +1280,11 @@ export const ReviewerView: React.FC = () => {
         detail.phase,
         Boolean(detail.inverted),
         g.isCardFlipped,
-        performance.now()
+        performance.now(),
+        {
+          left: g.reviewSwipeLeftAction,
+          right: g.reviewSwipeRightAction,
+        }
       );
       applySwipeReleaseRef.current(decision);
     };
@@ -1411,16 +1493,41 @@ export const ReviewerView: React.FC = () => {
         setAppState({ optionKeyHeld: true });
       }
 
-      const { settingsOpen, cmdKOpen, quickAddOpen, supportPromptModalOpen } = getAppState();
-      if (settingsOpen || cmdKOpen || quickAddOpen || supportPromptModalOpen) {
+      const {
+        settingsOpen,
+        cmdKOpen,
+        quickAddOpen,
+        editingCardData,
+        customStudyModalOpen,
+        vacationModalOpen,
+        icuModalOpen,
+        supportPromptModalOpen,
+        studyGoalsModalOpen,
+      } = getAppState();
+      if (
+        settingsOpen ||
+        cmdKOpen ||
+        quickAddOpen ||
+        editingCardData ||
+        customStudyModalOpen ||
+        vacationModalOpen ||
+        icuModalOpen ||
+        supportPromptModalOpen ||
+        studyGoalsModalOpen
+      ) {
         return;
       }
 
-      if (isSessionComplete || !currentCard) {
+      if (reviewLoading || reviewLoadError || isSessionComplete || !currentCard) {
         if (e.key === 'Escape') {
           e.preventDefault();
           appActions.exitReview();
-        } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        } else if (
+          !reviewLoading &&
+          !reviewLoadError &&
+          (e.metaKey || e.ctrlKey) &&
+          e.key.toLowerCase() === 'z'
+        ) {
           e.preventDefault();
           appActions.undoLastReview();
         }
@@ -1579,6 +1686,21 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
+      if (
+        e.key.toLowerCase() === 's' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !zenMode &&
+        !lightboxTarget
+      ) {
+        e.preventDefault();
+        if (currentCard) {
+          appActions.snoozeCurrentReviewCard();
+        }
+        return;
+      }
+
       if (e.key === 'Tab') {
         e.preventDefault();
         if (!isCardFlipped) {
@@ -1646,6 +1768,8 @@ export const ReviewerView: React.FC = () => {
     answerButtonMode,
     isCardFlipped,
     isSessionComplete,
+    reviewLoading,
+    reviewLoadError,
     currentCard,
     resolvedLang,
     lightboxTarget,
@@ -1659,6 +1783,7 @@ export const ReviewerView: React.FC = () => {
     reviewContentScale,
     reviewStageWidth,
     triggerRateWithSwipe,
+    zenMode,
   ]);
 
   useEffect(() => {
@@ -1712,7 +1837,11 @@ export const ReviewerView: React.FC = () => {
   // 组件卸载（返回首页 / 切页签 / 完成复习）时兜底停掉原生音频：
   // 音频由 Anki 的 AVPlayer 播放，不随 React 组件销毁而停止。
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      swipeAttemptSeqRef.current += 1;
+      answerInFlightRef.current = false;
       if (swipeTimerRef.current) clearTimeout(swipeTimerRef.current);
       appActions.stopAudio();
     };
@@ -1742,7 +1871,7 @@ export const ReviewerView: React.FC = () => {
       supportModalTriggeredRef.current = false;
       return;
     }
-    if (supportModalTriggeredRef.current) {
+    if (supportModalTriggeredRef.current || whatsNewModalOpen || whatsNewShownThisSession) {
       return;
     }
     const eligible = shouldTriggerSupportPromptModal({
@@ -1759,17 +1888,35 @@ export const ReviewerView: React.FC = () => {
       return;
     }
     const timer = window.setTimeout(() => {
-      const { settingsOpen, cmdKOpen, quickAddOpen, zenMode: liveZen } = getAppState();
-      if (settingsOpen || cmdKOpen || quickAddOpen || liveZen) {
+      const {
+        settingsOpen,
+        cmdKOpen,
+        quickAddOpen,
+        studyGoalsModalOpen,
+        whatsNewModalOpen: liveWhatsNewOpen,
+        whatsNewShownThisSession: liveWhatsNewShown,
+        zenMode: liveZen,
+      } = getAppState();
+      if (
+        settingsOpen ||
+        cmdKOpen ||
+        quickAddOpen ||
+        studyGoalsModalOpen ||
+        liveWhatsNewOpen ||
+        liveWhatsNewShown ||
+        liveZen
+      ) {
         return;
       }
       supportModalTriggeredRef.current = true;
-      appActions.openSupportPromptModal(false);
+      appActions.openSupportPromptModal(false, 'review');
     }, 800);
     return () => window.clearTimeout(timer);
   }, [
     isSessionComplete,
     supportPrompt,
+    whatsNewModalOpen,
+    whatsNewShownThisSession,
     streakDaysForPrompt,
     sessionStudiedCount,
     accuracyPct,
@@ -1779,20 +1926,193 @@ export const ReviewerView: React.FC = () => {
     envInfo.studioVersion,
   ]);
 
-  // ============== SESSION COMPLETE CELEBRATION SCREEN (Light & Dark Adapted) ==============
-  if (isSessionComplete || !currentCard) {
+  const [snoozeClockMs, setSnoozeClockMs] = useState<number>(() => Date.now());
+  const activeSnoozedEntries = useMemo(
+    () => getActiveSnoozedEntriesForSession(getAppState(), snoozeClockMs),
+    [snoozedCards, scopedSessionCardIds, reviewScopeDeckId, activeDeckId, isPreviewSession, decks, snoozeClockMs]
+  );
+
+  useEffect(() => {
+    if (!(isSessionComplete || !currentCard)) return;
+    if (activeSnoozedEntries.length === 0) return;
+    setSnoozeClockMs(Date.now());
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setSnoozeClockMs(now);
+      appActions.wakeDueSnoozedCards(now);
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [isSessionComplete, currentCard, activeSnoozedEntries.length]);
+
+  // ============== REVIEW QUEUE LOADING / ERROR STATES (Never fake Session Complete) ==============
+  if (reviewLoading) {
     return (
-      <div className={`fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ui-view-enter ${screenBg}`}>
+      <div className={`fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ${screenBg}`}>
         <header
+          onMouseDown={startWindowDrag}
+          onDoubleClick={handleWindowDoubleClick}
           className={`reviewer-header relative ${
             isMac ? 'ps-[82px] pe-7' : 'px-7'
-          } flex items-center justify-between gap-4 border-b ${
+          } flex items-center justify-between gap-4 border-b select-none cursor-default ${
             isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
           }`}
         >
           <div className="flex items-center gap-3.5 min-w-0">
             <button
               type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => appActions.exitReview()}
+              aria-label={t('backBtn')}
+              className={`reviewer-toolbar-btn w-8 h-8 rounded-xl border flex items-center justify-center cursor-pointer ${headerBtnSurface}`}
+            >
+              <ChevronLeftIcon className="w-4 h-4 rtl:rotate-180" strokeWidth={2.1} />
+            </button>
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold truncate">
+                {effectiveTargetDeck?.name || t('navStudy')}
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+                {t('reviewLoadingCards')}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <main className="reviewer-complete-main">
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-col items-center gap-3.5 text-center px-6"
+          >
+            <div
+              aria-hidden="true"
+              className="w-8 h-8 rounded-full border-2 border-[var(--border-subtle)] border-t-[var(--brand)] motion-safe:animate-spin"
+            />
+            <p className="text-[13.5px] font-medium text-[var(--text-secondary)]">
+              {t('reviewLoadingCards')}
+            </p>
+          </div>
+        </main>
+        <div className="h-11 shrink-0" />
+      </div>
+    );
+  }
+
+  if (reviewLoadError) {
+    return (
+      <div className={`fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ${screenBg}`}>
+        <header
+          onMouseDown={startWindowDrag}
+          onDoubleClick={handleWindowDoubleClick}
+          className={`reviewer-header relative ${
+            isMac ? 'ps-[82px] pe-7' : 'px-7'
+          } flex items-center justify-between gap-4 border-b select-none cursor-default ${
+            isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
+          }`}
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => appActions.exitReview()}
+              aria-label={t('backBtn')}
+              className={`reviewer-toolbar-btn w-8 h-8 rounded-xl border flex items-center justify-center cursor-pointer ${headerBtnSurface}`}
+            >
+              <ChevronLeftIcon className="w-4 h-4 rtl:rotate-180" strokeWidth={2.1} />
+            </button>
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold truncate">
+                {effectiveTargetDeck?.name || t('navStudy')}
+              </div>
+              <div className="text-[11px] text-[var(--status-danger-text)] mt-0.5 truncate">
+                {t('reviewLoadFailedTitle')}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <main className="reviewer-complete-main">
+          <article
+            role="alert"
+            className={`reviewer-card-shell reviewer-complete-card ui-card-enter rounded-[24px] border ${cardContainerSurface}`}
+          >
+            <div
+              aria-hidden="true"
+              className="w-14 h-14 rounded-2xl bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[var(--status-danger-text)] flex items-center justify-center"
+            >
+              <svg
+                className="w-6 h-6"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            </div>
+            <header className="reviewer-complete-header">
+              <h2 className="reviewer-complete-title">{t('reviewLoadFailedTitle')}</h2>
+              <p className="reviewer-complete-sub selectable-text break-words">
+                {reviewLoadError}
+              </p>
+            </header>
+            <footer className="reviewer-complete-actions">
+              <button
+                type="button"
+                onClick={() =>
+                  appActions.startReview(
+                    reviewScopeDeckId || activeDeckId || undefined,
+                    false,
+                    isPreviewSession
+                  )
+                }
+                style={{ backgroundColor: brandHex }}
+                className="reviewer-complete-btn reviewer-complete-btn--primary"
+              >
+                {t('retryBtn')}
+              </button>
+              <button
+                type="button"
+                onClick={() => appActions.exitReview()}
+                className="reviewer-complete-btn reviewer-complete-btn--secondary"
+              >
+                {t('backToDashboard')}
+              </button>
+            </footer>
+          </article>
+        </main>
+        <div className="h-11 shrink-0" />
+      </div>
+    );
+  }
+
+  // ============== SESSION COMPLETE CELEBRATION SCREEN (Light & Dark Adapted) ==============
+  if (isSessionComplete || !currentCard) {
+    const snoozedCount = activeSnoozedEntries.length;
+    const nextSnoozeMins =
+      snoozedCount > 0
+        ? Math.max(1, Math.ceil((activeSnoozedEntries[0].dueAtMs - snoozeClockMs) / 60000))
+        : 0;
+    return (
+      <div className={`fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ${screenBg}`}>
+        <header
+          onMouseDown={startWindowDrag}
+          onDoubleClick={handleWindowDoubleClick}
+          className={`reviewer-header relative ${
+            isMac ? 'ps-[82px] pe-7' : 'px-7'
+          } flex items-center justify-between gap-4 border-b select-none cursor-default ${
+            isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
+          }`}
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={() => appActions.exitReview()}
               aria-label={t('backBtn')}
               className={`reviewer-toolbar-btn w-8 h-8 rounded-xl border flex items-center justify-center cursor-pointer ${headerBtnSurface}`}
@@ -1811,6 +2131,7 @@ export const ReviewerView: React.FC = () => {
 
           <button
             type="button"
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={() => appActions.undoLastReview()}
             className={`reviewer-toolbar-btn h-8 px-3 rounded-lg border text-[12px] cursor-pointer shrink-0 ${headerBtnSurface}`}
           >
@@ -1831,7 +2152,7 @@ export const ReviewerView: React.FC = () => {
         </header>
 
         <main className="reviewer-complete-main">
-          <article className={`reviewer-card-shell reviewer-complete-card rounded-[24px] border ${cardContainerSurface}`}>
+          <article className={`reviewer-card-shell reviewer-complete-card ui-card-enter rounded-[24px] border ${cardContainerSurface}`}>
             {hasIllustrationPack(accentColor, showIllustrations) ? (
               <CelebrationIllustration accentColor={accentColor} isDark={isDark} />
             ) : (
@@ -1894,6 +2215,43 @@ export const ReviewerView: React.FC = () => {
                 <div className="reviewer-complete-stat-label">{t('sessionAvgTimeLabel')}</div>
               </div>
             </div>
+
+            {snoozedCount > 0 && !isNewDayReady && (
+              <div
+                role="status"
+                className={`w-full rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 text-[12px] ${
+                  isDark
+                    ? 'bg-white/[0.03] border-white/[0.09] text-[#D8DAE5]'
+                    : 'bg-[#F8F8FA] border-[#E6E6EC] text-[#3A3A40]'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <svg
+                    className="w-4 h-4 shrink-0 text-[var(--brand-text)]"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="12" cy="12" r="10" />
+                    <polyline points="12 6 12 12 16 14" />
+                  </svg>
+                  <span className="tabular-nums leading-snug text-start">
+                    {t('snoozedCompleteBanner', { n: snoozedCount, mins: nextSnoozeMins })}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => appActions.resumeSnoozedCardsNow()}
+                  className="shrink-0 h-7 px-2.5 rounded-lg bg-[var(--brand-soft)] text-[var(--brand-text)] border border-[var(--brand-border)] text-[11.5px] font-semibold cursor-pointer hover:opacity-90 transition-opacity tabular-nums"
+                >
+                  {t('resumeSnoozedNowBtn', { n: snoozedCount })}
+                </button>
+              </div>
+            )}
 
             <footer className="reviewer-complete-actions">
               {isNewDayReady ? (
@@ -2083,7 +2441,7 @@ export const ReviewerView: React.FC = () => {
       grade: 2 as const,
       labelKey: 'rateHard' as const,
       prediction: currentCard.predictions.hard,
-      extraClass: '',
+      extraClass: 'reviewer-cta-hard',
       toneClass:
         'bg-[var(--status-warning-soft)] border-[var(--status-warning)]/35 hover:border-[var(--status-warning)] text-[var(--status-warning-text)]',
       shortcut: '2',
@@ -2101,18 +2459,50 @@ export const ReviewerView: React.FC = () => {
       grade: 4 as const,
       labelKey: 'rateEasy' as const,
       prediction: currentCard.predictions.easy,
-      extraClass: '',
+      extraClass: 'reviewer-cta-easy',
       toneClass:
         'bg-[var(--status-info-soft)] border-[var(--status-info)]/35 hover:border-[var(--status-info)] text-[var(--status-info-text)]',
       shortcut: '4',
     },
   ];
 
-  const renderBackButton = (stopDrag = false) => (
+  const resolveSwipeVisual = (action: ReviewSwipeAction) => {
+    switch (action) {
+      case 'again':
+        return {
+          tone: 'again' as const,
+          label: t('rateAgain'),
+          prediction: currentCard.predictions?.again || '',
+        };
+      case 'hard':
+        return {
+          tone: 'hard' as const,
+          label: t('rateHard'),
+          prediction: currentCard.predictions?.hard || '',
+        };
+      case 'easy':
+        return {
+          tone: 'easy' as const,
+          label: t('rateEasy'),
+          prediction: currentCard.predictions?.easy || '',
+        };
+      case 'good':
+      default:
+        return {
+          tone: 'good' as const,
+          label: t('rateGood'),
+          prediction: currentCard.predictions?.good || '',
+        };
+    }
+  };
+  const leftSwipeVisual = resolveSwipeVisual(reviewSwipeLeftAction);
+  const rightSwipeVisual = resolveSwipeVisual(reviewSwipeRightAction);
+
+  const renderBackButton = (compact = false) => (
     <Tooltip variant="compact" content={t('backBtn')} side="bottom">
       <button
         type="button"
-        onMouseDown={stopDrag ? (e) => e.stopPropagation() : undefined}
+        onMouseDown={(e) => e.stopPropagation()}
         onClick={() => {
           if (inlineEditing) {
             setFieldsDraft({ ...originalFieldsDraft });
@@ -2123,7 +2513,7 @@ export const ReviewerView: React.FC = () => {
         }}
         aria-label={t('backBtn')}
         className={`reviewer-toolbar-btn ${
-          stopDrag ? 'w-7 h-7 rounded-lg' : 'w-8 h-8 rounded-xl'
+          compact ? 'w-7 h-7 rounded-lg' : 'w-8 h-8 rounded-xl'
         } border flex items-center justify-center cursor-pointer transition-colors shrink-0 ${headerBtnSurface}`}
       >
         <ChevronLeftIcon className="w-4 h-4 rtl:rotate-180" strokeWidth={2.1} />
@@ -2296,6 +2686,8 @@ export const ReviewerView: React.FC = () => {
                 id={audioPopoverId}
                 ref={audioPopoverRef}
                 popover="auto"
+                onMouseDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
                 onToggle={(e) => {
                   const el = e.currentTarget;
                   const open =
@@ -2478,6 +2870,8 @@ export const ReviewerView: React.FC = () => {
                 id={flagPopoverId}
                 ref={flagPopoverRef}
                 popover="auto"
+                onMouseDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
                 onToggle={(e) => {
                   const el = e.currentTarget;
                   const open =
@@ -2552,6 +2946,8 @@ export const ReviewerView: React.FC = () => {
                 id={displayPopoverId}
                 ref={displayPopoverRef}
                 popover="auto"
+                onMouseDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
                 onToggle={(e) => {
                   const el = e.currentTarget;
                   const open =
@@ -2831,9 +3227,11 @@ export const ReviewerView: React.FC = () => {
 
   const bottomHeaderNode = (
       <header
+        onMouseDown={startWindowDrag}
+        onDoubleClick={handleWindowDoubleClick}
         className={`reviewer-header relative ${
           isMac ? 'ps-[82px] pe-7' : 'px-7'
-        } flex items-center justify-between gap-4 border-b ${
+        } flex items-center justify-between gap-4 border-b select-none cursor-default ${
           isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
         }`}
       >
@@ -2858,6 +3256,7 @@ export const ReviewerView: React.FC = () => {
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={() => {
                   setFieldsDraft({ ...originalFieldsDraft });
                   appActions.exitInlineEdit();
@@ -2873,6 +3272,7 @@ export const ReviewerView: React.FC = () => {
 
               <button
                 type="button"
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={() => {
                   commitInlineChanges();
                   appActions.exitInlineEdit();
@@ -2916,6 +3316,7 @@ export const ReviewerView: React.FC = () => {
                         <button
                           type="button"
                           data-toolbar-item="true"
+                          onMouseDown={(e) => e.stopPropagation()}
                           onClick={() => appActions.playAudio(manualAudioFiles)}
                           className={`reviewer-toolbar-btn h-full px-2.5 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
                             playingAudioFile
@@ -2964,6 +3365,7 @@ export const ReviewerView: React.FC = () => {
                           ref={audioAnchorRef}
                           type="button"
                           data-toolbar-item="true"
+                          onMouseDown={(e) => e.stopPropagation()}
                           popoverTarget={audioPopoverId}
                           aria-label={t('reviewAudioQuickBtn')}
                           aria-expanded={audioPopoverOpen}
@@ -3007,6 +3409,7 @@ export const ReviewerView: React.FC = () => {
                         ref={audioAnchorRef}
                         type="button"
                         data-toolbar-item="true"
+                        onMouseDown={(e) => e.stopPropagation()}
                         popoverTarget={audioPopoverId}
                         aria-label={t('reviewAudioQuickBtn')}
                         aria-expanded={audioPopoverOpen}
@@ -3057,6 +3460,7 @@ export const ReviewerView: React.FC = () => {
                       ref={flagAnchorRef}
                       type="button"
                       data-toolbar-item="true"
+                      onMouseDown={(e) => e.stopPropagation()}
                       popoverTarget={flagPopoverId}
                       aria-label={
                         activeFlagSpec
@@ -3118,6 +3522,7 @@ export const ReviewerView: React.FC = () => {
                       ref={displayAnchorRef}
                       type="button"
                       data-toolbar-item="true"
+                      onMouseDown={(e) => e.stopPropagation()}
                       popoverTarget={displayPopoverId}
                       aria-label={t('reviewDisplayBtn')}
                       aria-expanded={displayPopoverOpen}
@@ -3142,6 +3547,7 @@ export const ReviewerView: React.FC = () => {
                     <button
                       type="button"
                       data-toolbar-item="true"
+                      onMouseDown={(e) => e.stopPropagation()}
                       onClick={() => {
                         if (currentCard) appActions.openCardEditor(currentCard);
                       }}
@@ -3159,6 +3565,7 @@ export const ReviewerView: React.FC = () => {
                     <button
                       type="button"
                       data-toolbar-item="true"
+                      onMouseDown={(e) => e.stopPropagation()}
                       onClick={() => setAppState((prev) => ({ inspectorOpen: !prev.inspectorOpen }))}
                       aria-label={t('cardInfoTitle')}
                       aria-expanded={inspectorOpen}
@@ -3186,6 +3593,26 @@ export const ReviewerView: React.FC = () => {
         {renderProgressBar()}
       </header>
   );
+
+  const isSideStageTopDragTarget = (e: React.MouseEvent<HTMLDivElement>): boolean => {
+    if (!isSideDock) return false;
+    if (isNonDragTarget(e.target) || getClosestFromTarget(e.target, '.reviewer-card-shell')) {
+      return false;
+    }
+    const stageEl = e.currentTarget;
+    const rect = stageEl.getBoundingClientRect();
+    if (e.clientY - rect.top > 44) return false;
+    const scrollbarWidth = Math.max(0, rect.width - stageEl.clientWidth);
+    if (scrollbarWidth > 0) {
+      const isRtlDir =
+        typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
+      const hitScrollbar = isRtlDir
+        ? e.clientX < rect.left + scrollbarWidth
+        : e.clientX >= rect.left + stageEl.clientWidth;
+      if (hitScrollbar) return false;
+    }
+    return true;
+  };
 
   const cardStageMainNode = (
         <main className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -3235,6 +3662,20 @@ export const ReviewerView: React.FC = () => {
             data-shifted={isSideDock ? 'false' : inspectorOpen ? 'true' : 'false'}
             data-mac={isSideDock ? (isMac ? 'true' : 'false') : undefined}
             data-stage-width={isSideDock ? reviewStageWidth : undefined}
+            onMouseDown={
+              isSideDock
+                ? (e) => {
+                    if (isSideStageTopDragTarget(e)) startWindowDrag(e);
+                  }
+                : undefined
+            }
+            onDoubleClick={
+              isSideDock
+                ? (e) => {
+                    if (isSideStageTopDragTarget(e)) handleWindowDoubleClick(e);
+                  }
+                : undefined
+            }
             className={`reviewer-stage-shift reviewer-gesture-stage relative z-10 flex-1 overflow-y-auto overflow-x-hidden px-6 ${
               isSideDock
                 ? 'reviewer-side-stage'
@@ -3257,7 +3698,7 @@ export const ReviewerView: React.FC = () => {
               {/* Floating Flashcard — Strict Light/Dark Adaptation + Trackpad Drag & Directional Swipe-Out */}
               <div
                 ref={cardShellRef}
-                key={currentCard.id}
+                key={cardInstanceKey}
                 data-reviewer-swipe={swipingDir || 'none'}
                 data-swipe-from-gesture={swipeFromGesture ? 'true' : 'false'}
                 data-swipe-axis="idle"
@@ -3265,6 +3706,9 @@ export const ReviewerView: React.FC = () => {
                 data-swipe-threshold="false"
                 onClick={handleCardMediaClick}
                 onDoubleClick={(e) => {
+                  if (inlineEditing || isTypingTarget(e.target)) {
+                    return;
+                  }
                   const target = e.target as HTMLElement | null;
                   if (
                     (target && target.tagName === 'IMG') ||
@@ -3301,23 +3745,23 @@ export const ReviewerView: React.FC = () => {
                 <div
                   ref={cardGlowGoodRef}
                   aria-hidden="true"
-                  className="reviewer-swipe-glow reviewer-swipe-glow--good"
+                  className={`reviewer-swipe-glow reviewer-swipe-glow--${rightSwipeVisual.tone}`}
                 />
                 <div
                   ref={cardGlowAgainRef}
                   aria-hidden="true"
-                  className="reviewer-swipe-glow reviewer-swipe-glow--again"
+                  className={`reviewer-swipe-glow reviewer-swipe-glow--${leftSwipeVisual.tone}`}
                 />
                 <div
                   ref={stampGoodRef}
                   aria-hidden="true"
                   data-stamp-side="left"
                   data-visible="false"
-                  className="reviewer-swipe-stamp reviewer-swipe-stamp--good"
+                  className={`reviewer-swipe-stamp reviewer-swipe-stamp--${rightSwipeVisual.tone}`}
                 >
-                  <span>{t('rateGood')}</span>
-                  {currentCard.predictions?.good ? (
-                    <span className="reviewer-swipe-stamp-ivl">{currentCard.predictions.good}</span>
+                  <span>{rightSwipeVisual.label}</span>
+                  {rightSwipeVisual.prediction ? (
+                    <span className="reviewer-swipe-stamp-ivl">{rightSwipeVisual.prediction}</span>
                   ) : null}
                 </div>
                 <div
@@ -3325,11 +3769,11 @@ export const ReviewerView: React.FC = () => {
                   aria-hidden="true"
                   data-stamp-side="right"
                   data-visible="false"
-                  className="reviewer-swipe-stamp reviewer-swipe-stamp--again"
+                  className={`reviewer-swipe-stamp reviewer-swipe-stamp--${leftSwipeVisual.tone}`}
                 >
-                  <span>{t('rateAgain')}</span>
-                  {currentCard.predictions?.again ? (
-                    <span className="reviewer-swipe-stamp-ivl">{currentCard.predictions.again}</span>
+                  <span>{leftSwipeVisual.label}</span>
+                  {leftSwipeVisual.prediction ? (
+                    <span className="reviewer-swipe-stamp-ivl">{leftSwipeVisual.prediction}</span>
                   ) : null}
                 </div>
             {inlineEditing ? (
@@ -3538,7 +3982,7 @@ export const ReviewerView: React.FC = () => {
 
                   <span className="text-[11px] text-[var(--text-secondary)]">
                     {t('fsrsPredictHeader', {
-                      ivl: (currentCard.predictions?.good || '').replace('后', ''),
+                      ivl: (currentCard.predictions?.good || '').replace(/[后後]$/, ''),
                     })}
                   </span>
                 </div>
@@ -3551,10 +3995,13 @@ export const ReviewerView: React.FC = () => {
                       frontHtml={currentCard.sandboxFrontHtml || currentCard.frontHtml}
                       backHtml={currentCard.sandboxBackHtml || currentCard.backHtml}
                       cssText={currentCard.sandboxCss || ''}
+                      headHtml={currentCard.sandboxHeadHtml || ''}
+                      sandboxFonts={currentCard.sandboxFonts}
                       mediaHttpBaseUrl={currentCard.sandboxMediaBaseUrl || envInfo.mediaHttpBaseUrl}
                       preloadScripts={currentCard.sandboxPreloadScripts}
                       isFlipped={isCardFlipped}
                       isDark={isDark}
+                      platform={envInfo.platform}
                       audioFiles={currentCard.audioFiles}
                       frontAudioFiles={currentCard.frontAudioFiles}
                       backAudioFiles={currentCard.backAudioFiles}
@@ -3797,7 +4244,7 @@ export const ReviewerView: React.FC = () => {
   const bottomFooterNode = !inlineEditing && (
         <footer
           ref={dockFooterRef}
-          data-gesture-active-side="none"
+          data-gesture-active-action="none"
           data-shifted={inspectorOpen ? 'true' : 'false'}
           className={`reviewer-bottom-dock reviewer-stage-shift shrink-0 px-6 py-2.5 flex items-center justify-center border-t backdrop-blur-md z-10 ${
             isDark ? 'border-white/[0.06]' : 'border-[var(--border-subtle)]'
@@ -3862,7 +4309,7 @@ export const ReviewerView: React.FC = () => {
   const sideControlRailNode = (
     <aside
       ref={dockFooterRef}
-      data-gesture-active-side="none"
+      data-gesture-active-action="none"
       aria-label={t('moreCardActions')}
       className={`reviewer-side-rail shrink-0 h-full relative flex flex-col border-s backdrop-blur-md z-20 ${
         isDark ? 'border-white/[0.07]' : 'border-[var(--border-subtle)]'
@@ -3872,7 +4319,7 @@ export const ReviewerView: React.FC = () => {
       <div
         onMouseDown={startWindowDrag}
         onDoubleClick={handleWindowDoubleClick}
-        className={`relative px-3.5 pt-3.5 pb-3.5 flex flex-col gap-2.5 border-b ${
+        className={`relative px-3.5 pt-3.5 pb-3.5 flex flex-col gap-2.5 border-b select-none cursor-default ${
           isDark ? 'border-white/[0.06]' : 'border-[var(--border-subtle)]'
         }`}
       >
@@ -4382,6 +4829,43 @@ export const ReviewerView: React.FC = () => {
               }`}
             >
               <div className="grid grid-cols-2 gap-1.5">
+                {/* 0. Skip Card (30m) — full-width primary secondary action inside ··· menu */}
+                <Tooltip
+                  variant="compact"
+                  content={t('skipCard30mTooltip')}
+                  shortcut="S"
+                  triggerClassName="w-full col-span-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingForget(false);
+                      setConfirmingDelete(false);
+                      appActions.snoozeCurrentReviewCard();
+                    }}
+                    aria-label={t('skipCard30mBtn')}
+                    className={`w-full h-8 px-2.5 rounded-lg border text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 min-w-0 transition-[background-color,border-color,color,opacity] focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2 ${inspectorActionIdle}`}
+                  >
+                    <svg
+                      className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)] rtl:scale-x-[-1]"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polygon points="5 4 15 12 5 20 5 4" />
+                      <line x1="19" y1="5" x2="19" y2="19" />
+                    </svg>
+                    <span className="truncate">{t('skipCard30mBtn')}</span>
+                    {showShortcutHints && (
+                      <span className="font-mono text-[9.5px] opacity-60 shrink-0">S</span>
+                    )}
+                  </button>
+                </Tooltip>
+
                 {/* 1. Undo */}
                 <Tooltip
                   variant="compact"

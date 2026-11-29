@@ -16,6 +16,13 @@ import {
 } from '../../i18n/translations';
 import { appActions, setAppState, useAppStore } from '../../stores/useAppStore';
 import { buildDeckScales } from '../../utils/deckPalette';
+import {
+  formatGoalDateShort,
+  getGoalCapsuleTone,
+  hasGoalPacingWarning,
+  resolveLocalLogicalDate,
+  selectPrimaryStudyGoal,
+} from '../../utils/studyGoals';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import {
@@ -23,6 +30,7 @@ import {
   GreetingVignette,
   hasIllustrationPack,
   ThemedDeckEmblem,
+  VacationNapIllustration,
 } from '../common/ThemeIllustrations';
 import { StreakFlameBackdrop } from './StreakFlameBackdrop';
 import { SyncStatusPill } from './SyncStatusPill';
@@ -238,21 +246,40 @@ export const DashboardView: React.FC = () => {
     }
   };
 
-  const wowChangeStr = String(dashboard.heatmap.wowChange || '');
-  const wowToneClass =
-    wowChangeStr.includes('+') && !/\+0(?:\.0+)?%/.test(wowChangeStr)
+  const rawWowDeltaPct = dashboard.heatmap.wowDeltaPct;
+  const hasNumericWowDelta =
+    typeof rawWowDeltaPct === 'number' && Number.isFinite(rawWowDeltaPct);
+  const wowChangeStr = hasNumericWowDelta
+    ? t('vsPrev7Days', {
+        delta: `${rawWowDeltaPct >= 0 ? '+' : ''}${rawWowDeltaPct}%`,
+      })
+    : String(dashboard.heatmap.wowChange || '');
+  const wowToneClass = hasNumericWowDelta
+    ? rawWowDeltaPct > 0
       ? 'dashboard-chart-pill--success'
-      : wowChangeStr.includes('-')
+      : rawWowDeltaPct < 0
       ? 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
-      : 'dashboard-chart-pill';
+      : 'dashboard-chart-pill'
+    : wowChangeStr.includes('+') && !/\+0(?:\.0+)?%/.test(wowChangeStr)
+    ? 'dashboard-chart-pill--success'
+    : wowChangeStr.includes('-')
+    ? 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+    : 'dashboard-chart-pill';
   const displayName = dashboard.userName
     ? /[\u4e00-\u9fff]/.test(dashboard.greeting)
       ? `，${dashboard.userName}`
       : `, ${dashboard.userName}`
     : '';
   const formattedDateDisplay = useMemo(
-    () => dashboard.dateDisplay.replace(/(\d+)\s*月\s*(\d+)\s*日\s+/, '$1 月 $2 日 · '),
+    () => dashboard.dateDisplay.replace(/(\d+)\s*月\s*(\d+)\s*日(?:\s*·)?(\s+)/, '$1月$2日 '),
     [dashboard.dateDisplay]
+  );
+  const studyGoalsList = dashboard.studyGoals?.goals || [];
+  const studyGoalLogicalDate =
+    dashboard.studyGoals?.logicalDate || resolveLocalLogicalDate(null);
+  const primaryStudyGoal = useMemo(
+    () => selectPrimaryStudyGoal(studyGoalsList),
+    [studyGoalsList]
   );
   const dueReviewParts = useMemo(
     () => t('dueReviewPill', { n: '__N__' }).split('__N__'),
@@ -346,34 +373,244 @@ export const DashboardView: React.FC = () => {
         className="dashboard-header flex flex-wrap items-center justify-between gap-4 select-none cursor-default"
       >
         <div className="min-w-[180px] flex-1 flex items-center gap-2">
-          <div className="shrink-0 max-w-full">
+          <div className="shrink-0 max-w-full md:min-w-[228px]">
             <h1 className="text-[22px] sm:text-[24px] font-bold tracking-tight max-w-full text-balance leading-tight">
               {dashboard.greeting}
               {displayName}
             </h1>
-            {isSyncPending ? (
-              <div className="flex items-center gap-2 mt-1.5">
-                <span className="w-2 h-2 rounded-full bg-[var(--status-warning)] motion-safe:animate-ping shrink-0" />
-                <span className="text-[12px] font-medium text-[var(--status-warning)] tracking-tight">
-                  {syncing ? t('syncingAnkiWebAria') : t('loadingLocalCollection')}
-                </span>
+            <div className="mt-1.5 grid items-center min-h-[24px]">
+              {/* Keep dashboard-date-row in flow (invisible during sync states) so the greeting
+                  block keeps identical width & height across syncing → syncJustFinished → idle
+                  and the adjacent GreetingVignette cat illustration never jumps. */}
+              <div
+                aria-hidden={isSyncPending || syncJustFinished || undefined}
+                className={`col-start-1 row-start-1 dashboard-date-row flex items-center gap-3 flex-wrap ${
+                  isSyncPending || syncJustFinished
+                    ? 'invisible pointer-events-none select-none'
+                    : ''
+                }`}
+              >
+                <p className={`dashboard-date-text text-[13px] ${subText} font-medium tabular-nums`}>
+                  {formattedDateDisplay}
+                </p>
+                {!(isVacationActive && !peekNormalDashboard) && (
+                  primaryStudyGoal ? (() => {
+                    const goalTone = getGoalCapsuleTone(primaryStudyGoal);
+                    const goalWarn = hasGoalPacingWarning(primaryStudyGoal);
+                    const countdownText =
+                      primaryStudyGoal.isToday || primaryStudyGoal.daysLeft === 0
+                        ? t('studyGoalTodayShort')
+                        : primaryStudyGoal.isPassed || primaryStudyGoal.daysLeft < 0
+                        ? t('studyGoalPassedShort')
+                        : t('studyGoalDaysLeftShort', { n: primaryStudyGoal.daysLeft });
+                    const { pacing } = primaryStudyGoal;
+                    const verdictText = !pacing.hasBoundDecks
+                      ? t('studyGoalHoverVerdictUnbound')
+                      : pacing.status === 'completed'
+                      ? t('studyGoalHoverVerdictCompleted')
+                      : primaryStudyGoal.isPassed || primaryStudyGoal.daysLeft <= 0
+                      ? t('studyGoalHoverVerdictPassed')
+                      : goalWarn
+                      ? t('studyGoalHoverVerdictBehind', { n: pacing.suggestedNewPerDayTotal })
+                      : t('studyGoalHoverVerdictOnTrack');
+
+                    const isCountdownActive =
+                      !primaryStudyGoal.isToday &&
+                      !primaryStudyGoal.isPassed &&
+                      primaryStudyGoal.daysLeft > 0;
+                    const headerParts = isCountdownActive
+                      ? t('studyGoalHeaderCountdown', {
+                          title: '__TITLE__',
+                          n: '__N__',
+                        })
+                          .split(/(__TITLE__|__N__)/g)
+                          .filter(Boolean)
+                      : null;
+
+                    return (
+                      <>
+                        <span aria-hidden="true" className="dashboard-date-divider" />
+                        <HoverCard
+                          size="md"
+                          side="bottom"
+                          align="start"
+                          offset={8}
+                          ariaLabel={primaryStudyGoal.title}
+                          content={
+                            <div className="space-y-2.5 text-[11.5px]">
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-[var(--text-primary)] break-words leading-snug">
+                                    {primaryStudyGoal.title}
+                                  </div>
+                                  <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                                    {t('studyGoalHoverTargetDate')}:{' '}
+                                    {formatGoalDateShort(
+                                      primaryStudyGoal.targetDate,
+                                      resolvedLang,
+                                      studyGoalLogicalDate
+                                    )}
+                                  </div>
+                                </div>
+                                <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold tabular-nums bg-[var(--brand-soft)] text-[var(--brand-text)] shrink-0">
+                                  {countdownText}
+                                </span>
+                              </div>
+
+                              {pacing.hasBoundDecks && (
+                                <div className="space-y-1.5 pt-1.5 border-t border-[var(--border-subtle)]">
+                                  <div className="w-full h-1.5 rounded-full bg-[var(--dashboard-track)] overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full"
+                                      style={{
+                                        width: `${Math.max(
+                                          pacing.studiedPct,
+                                          pacing.studiedCount > 0 ? 4 : 0
+                                        )}%`,
+                                        backgroundColor:
+                                          pacing.status === 'completed'
+                                            ? 'var(--status-success)'
+                                            : 'var(--brand)',
+                                      }}
+                                    />
+                                  </div>
+                                  <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                                    <span className="text-[var(--text-secondary)]">
+                                      {t('studyGoalHoverProgress')}{' '}
+                                      <strong className="text-[var(--text-primary)]">
+                                        {pacing.studiedPct}%
+                                      </strong>
+                                    </span>
+                                    <span className="text-[var(--text-secondary)]">
+                                      {t('studyGoalHoverUnseenNew')}{' '}
+                                      <strong className="text-[var(--text-primary)]">
+                                        {pacing.unseenNew.toLocaleString()}
+                                      </strong>
+                                    </span>
+                                  </div>
+                                  {pacing.unseenNew > 0 && pacing.estimatedFinishDate && (
+                                    <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                                      {t('studyGoalHoverEstFinish')}:{' '}
+                                      {formatGoalDateShort(
+                                        pacing.estimatedFinishDate,
+                                        resolvedLang,
+                                        studyGoalLogicalDate
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              <div
+                                className={`text-[11px] font-medium leading-snug ${
+                                  goalWarn
+                                    ? 'text-[var(--status-warning-text)]'
+                                    : pacing.status === 'completed' || pacing.status === 'on_track'
+                                    ? 'text-[var(--status-success-text)]'
+                                    : 'text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                {verdictText}
+                              </div>
+                            </div>
+                          }
+                        >
+                          <button
+                            type="button"
+                            data-tone={goalTone}
+                            tabIndex={isSyncPending || syncJustFinished ? -1 : undefined}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={() =>
+                              appActions.openStudyGoalsModal(primaryStudyGoal.id, 'overview')
+                            }
+                            className="dashboard-goal-pill"
+                          >
+                            {headerParts ? (
+                              headerParts.map((part, idx) =>
+                                part === '__TITLE__' ? (
+                                  <span
+                                    key={idx}
+                                    className="dashboard-goal-pill-title min-w-0 truncate"
+                                  >
+                                    {primaryStudyGoal.title}
+                                  </span>
+                                ) : part === '__N__' ? (
+                                  <span
+                                    key={idx}
+                                    className="dashboard-goal-pill-days tabular-nums shrink-0"
+                                  >
+                                    {primaryStudyGoal.daysLeft}
+                                  </span>
+                                ) : (
+                                  <span key={idx} className="dashboard-goal-pill-meta shrink-0">
+                                    {part}
+                                  </span>
+                                )
+                              )
+                            ) : (
+                              <>
+                                <span className="dashboard-goal-pill-title min-w-0 truncate">
+                                  {primaryStudyGoal.title}
+                                </span>
+                                <span className="dashboard-goal-pill-meta shrink-0"> </span>
+                                <span className="dashboard-goal-pill-days shrink-0">
+                                  {countdownText}
+                                </span>
+                              </>
+                            )}
+                            {goalWarn && (
+                              <>
+                                {' '}
+                                <span
+                                  aria-hidden="true"
+                                  className="ms-1.5 w-1.5 h-1.5 rounded-full bg-[var(--status-warning)] shrink-0"
+                                />
+                                <span className="sr-only">{verdictText}</span>
+                              </>
+                            )}
+                          </button>
+                        </HoverCard>
+                      </>
+                    );
+                  })() : (
+                    <button
+                      type="button"
+                      tabIndex={isSyncPending || syncJustFinished ? -1 : undefined}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={() => appActions.openStudyGoalsModal(null, 'create')}
+                      aria-label={t('studyGoalAddTriggerAria')}
+                      className="dashboard-goal-empty-trigger"
+                    >
+                      {t('studyGoalAddInlineBtn')}
+                    </button>
+                  )
+                )}
               </div>
-            ) : syncJustFinished ? (
-              <div className="flex items-center gap-1.5 mt-1.5 animate-sync-reveal">
-                <svg className="w-3.5 h-3.5 text-[var(--status-success)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polyline points="20 6 9 17 4 12" className="animate-draw-check" />
-                </svg>
-                <span className="text-[12px] font-semibold text-[var(--status-success)] tracking-tight">
-                  {t('syncCompleted')}
-                </span>
-              </div>
-            ) : (
-              <p className={`text-[13px] ${subText} mt-1.5 font-medium`}>
-                {formattedDateDisplay}
-              </p>
-            )}
+
+              {isSyncPending ? (
+                <div className="col-start-1 row-start-1 flex items-center gap-2 min-w-0">
+                  <span className="w-2 h-2 rounded-full bg-[var(--status-warning)] motion-safe:animate-ping shrink-0" />
+                  <span className="text-[12px] font-medium text-[var(--status-warning)] tracking-tight truncate">
+                    {syncing ? t('syncingAnkiWebAria') : t('loadingLocalCollection')}
+                  </span>
+                </div>
+              ) : syncJustFinished ? (
+                <div className="col-start-1 row-start-1 flex items-center gap-1.5 animate-sync-reveal min-w-0">
+                  <svg className="w-3.5 h-3.5 text-[var(--status-success)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12" className="animate-draw-check" />
+                  </svg>
+                  <span className="text-[12px] font-semibold text-[var(--status-success)] tracking-tight truncate">
+                    {t('syncCompleted')}
+                  </span>
+                </div>
+              ) : null}
+            </div>
           </div>
-          <GreetingVignette accentColor={accentColor} isDark={isDark} />
+          <GreetingVignette
+            accentColor={accentColor}
+            isDark={isDark}
+            allDone={!isInitialSyncing && totalPending === 0 && dashboard.todayStats.completed > 0}
+          />
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 shrink-0 ms-auto">
@@ -427,8 +664,11 @@ export const DashboardView: React.FC = () => {
             }}
           />
 
-          {/* Bespoke Minimalist Zen Sanctuary Illustration */}
+          {/* Bespoke Minimalist Zen Sanctuary Illustration (Cat Nap when illustrations enabled) */}
           <div className="relative mb-6 select-none">
+            {hasIllustrationPack(accentColor, showIllustrations) ? (
+              <VacationNapIllustration accentColor={accentColor} isDark={isDark} />
+            ) : (
             <svg
               width="240"
               height="152"
@@ -568,6 +808,7 @@ export const DashboardView: React.FC = () => {
               <circle cx="184" cy="70" r="2" fill="currentColor" className="text-[var(--brand)] opacity-45" />
               <circle cx="116" cy="34" r="1.5" fill="currentColor" className="text-[var(--status-warning)] opacity-55" />
             </svg>
+            )}
           </div>
 
           {/* Serene Headline & Single-Line Whisper Status */}
@@ -960,6 +1201,30 @@ export const DashboardView: React.FC = () => {
                             </button>
                           </>
                         )}
+                        {dashboard.vacation?.pendingLimitRestore &&
+                          dashboard.vacation.pendingLimitRestore.failedCount > 0 && (
+                            <>
+                              <span aria-hidden="true" className="text-[var(--text-muted)] opacity-55 select-none">
+                                •
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => appActions.openVacationModal('status')}
+                                className="dashboard-stat-pill px-2 py-0.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap bg-[var(--status-warning-soft)] text-[var(--status-warning-text)] border border-[var(--status-warning)]/35 hover:opacity-90 cursor-pointer"
+                              >
+                                <svg className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                                  <line x1="12" y1="9" x2="12" y2="13" />
+                                  <line x1="12" y1="17" x2="12.01" y2="17" />
+                                </svg>
+                                <span>
+                                  {t('vacationLimitRestoreDashboardPill', {
+                                    n: dashboard.vacation.pendingLimitRestore.failedCount,
+                                  })}
+                                </span>
+                              </button>
+                            </>
+                          )}
                       </div>
                     )}
                   </div>
@@ -1296,8 +1561,16 @@ export const DashboardView: React.FC = () => {
                         <div className="flex min-w-0 items-center gap-3.5 text-[11.5px]">
                           {!deckHasWork ? (
                             <span className={`flex min-w-0 items-center gap-1.5 truncate ${subText}`}>
-                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-success)] opacity-75" />
-                              <span className="truncate">{t('noDueTodayTitle')}</span>
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  deck.totalCards > 0
+                                    ? 'bg-[var(--status-success)] opacity-75'
+                                    : 'bg-[var(--text-muted)] opacity-50'
+                                }`}
+                              />
+                              <span className="truncate">
+                                {deck.totalCards > 0 ? t('deckDoneToday') : t('deckEmptyNoCards')}
+                              </span>
                             </span>
                           ) : (
                             <>
@@ -1337,10 +1610,25 @@ export const DashboardView: React.FC = () => {
                               </svg>
                             </button>
                           </Tooltip>
-                          <Tooltip variant="compact" content={deckHasWork ? t('startTodayStudy') : t('studyTomorrow')}>
+                          <Tooltip
+                            variant="compact"
+                            content={
+                              deckHasWork
+                                ? t('startTodayStudy')
+                                : deck.totalCards > 0
+                                ? t('studyTomorrow')
+                                : t('deckEmptyNoCards')
+                            }
+                          >
                             <button
                               type="button"
-                              aria-label={`${deck.name} · ${deckHasWork ? t('startTodayStudy') : t('studyTomorrow')}`}
+                              aria-label={`${deck.name} · ${
+                                deckHasWork
+                                  ? t('startTodayStudy')
+                                  : deck.totalCards > 0
+                                  ? t('studyTomorrow')
+                                  : t('deckEmptyNoCards')
+                              }`}
                               aria-disabled={!deckHasWork || undefined}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -1605,7 +1893,7 @@ export const DashboardView: React.FC = () => {
                     </div>
                     <div className="ms-auto">
                       <span className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold tabular-nums whitespace-nowrap ${wowToneClass}`}>
-                        {dashboard.heatmap.wowChange}
+                        {wowChangeStr}
                       </span>
                     </div>
                   </div>

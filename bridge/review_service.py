@@ -9,8 +9,10 @@ and instant undo.
 
 from __future__ import annotations
 
+import base64
 import html
 from html.parser import HTMLParser
+import mimetypes
 import os
 import re
 import time
@@ -21,30 +23,48 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .day_rollover import refresh_scheduler_if_needed
 from .media_utils import (
     CLOZE_RE,
+    METADATA_FIELD_LOWER,
     NativeRender,
     SandboxRender,
     _av_filenames,
+    _resolve_media_subpath,
+    compare_typed_answer_html,
     convert_furigana_to_ruby,
+    encrypted_card_placeholder,
+    extract_av_tokens,
     extract_native_io_extra_html,
     find_sandbox_preload_scripts,
     get_media_dir,
     get_media_http_base_url,
+    has_model_css_script,
     is_custom_styled_cloze_model,
     iter_cloze_spans,
+    looks_like_opaque_ciphertext,
+    model_has_script_code,
     plain_text_of,
+    read_sandbox_font_base64,
     render_cloze_html,
     render_native_card_sides,
     render_native_image_occlusion,
     render_sandbox_card_sides,
     resolve_front_field_name,
+    resolve_media_for_sandbox,
     resolve_media_img_src_for_webview,
     resolve_replace_front_on_flip,
+    resolve_type_answer_tags,
     restore_rendered_io_rects,
+    sanitize_card_fragment_html,
     sanitize_rendered_card_html,
     split_card_side_audio,
     split_native_cloze_answer,
+    strip_front_side_from_answer,
     style_native_cloze_spans,
     wrap_card_with_styles,
+)
+
+_DYNAMIC_SCRIPT_LOADER_RE = re.compile(
+    r"""createElement\s*\(\s*['"]script['"]\s*\)""",
+    flags=re.I,
 )
 
 
@@ -66,14 +86,45 @@ IO_RECT_SPAN_RE = re.compile(
 )
 STYLE_ATTR_RE = re.compile(r'\bstyle\s*=\s*(["\'])(.*?)\1', flags=re.I)
 
+_KATEX_WOFF2_FONT_SPECS: List[Tuple[str, str, str, str]] = [
+    ("KaTeX_AMS-Regular.woff2", "KaTeX_AMS", "normal", "400"),
+    ("KaTeX_Caligraphic-Bold.woff2", "KaTeX_Caligraphic", "normal", "700"),
+    ("KaTeX_Caligraphic-Regular.woff2", "KaTeX_Caligraphic", "normal", "400"),
+    ("KaTeX_Fraktur-Bold.woff2", "KaTeX_Fraktur", "normal", "700"),
+    ("KaTeX_Fraktur-Regular.woff2", "KaTeX_Fraktur", "normal", "400"),
+    ("KaTeX_Main-Bold.woff2", "KaTeX_Main", "normal", "700"),
+    ("KaTeX_Main-BoldItalic.woff2", "KaTeX_Main", "italic", "700"),
+    ("KaTeX_Main-Italic.woff2", "KaTeX_Main", "italic", "400"),
+    ("KaTeX_Main-Regular.woff2", "KaTeX_Main", "normal", "400"),
+    ("KaTeX_Math-BoldItalic.woff2", "KaTeX_Math", "italic", "700"),
+    ("KaTeX_Math-Italic.woff2", "KaTeX_Math", "italic", "400"),
+    ("KaTeX_SansSerif-Bold.woff2", '"KaTeX_SansSerif"', "normal", "700"),
+    ("KaTeX_SansSerif-Italic.woff2", '"KaTeX_SansSerif"', "italic", "400"),
+    ("KaTeX_SansSerif-Regular.woff2", '"KaTeX_SansSerif"', "normal", "400"),
+    ("KaTeX_Script-Regular.woff2", "KaTeX_Script", "normal", "400"),
+    ("KaTeX_Size1-Regular.woff2", "KaTeX_Size1", "normal", "400"),
+    ("KaTeX_Size2-Regular.woff2", "KaTeX_Size2", "normal", "400"),
+    ("KaTeX_Size3-Regular.woff2", "KaTeX_Size3", "normal", "400"),
+    ("KaTeX_Size4-Regular.woff2", "KaTeX_Size4", "normal", "400"),
+    ("KaTeX_Typewriter-Regular.woff2", "KaTeX_Typewriter", "normal", "400"),
+]
+_KATEX_FONT_CSS_CACHE: Dict[str, Tuple[str, int]] = {}
+
 
 class ReviewService:
     """Service managing active review sessions, rich HTML/media/audio, FSRS predictions, and undo stack."""
 
-    def __init__(self, col_getter, mw_getter=None, lang_getter: Optional[Callable[[], str]] = None):
+    def __init__(
+        self,
+        col_getter,
+        mw_getter=None,
+        lang_getter: Optional[Callable[[], str]] = None,
+        search_service=None,
+    ):
         self._get_col = col_getter
         self._get_mw = mw_getter or (lambda: None)
         self._get_lang = lang_getter or (lambda: "zh-CN")
+        self.search_service = search_service
 
     @property
     def col(self):
@@ -89,6 +140,7 @@ class ReviewService:
         col = self.col
         if col is None:
             return {"cards": [], "totalDue": 0, "isPreviewOnly": False}
+        self._last_serialize_error = ""
         refresh_scheduler_if_needed(col)
 
         deck_id = data.get("deckId")
@@ -99,6 +151,41 @@ class ReviewService:
                 pass
 
         return self.get_review_queue(data)
+
+    def _serialize_cids_batch(
+        self,
+        col,
+        selected_cids: List[int],
+        lang: str,
+        is_preview_only: bool,
+        initial_batch_size: Optional[int] = None,
+    ) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """Serializes either the full queue or an initial first-paint slice + remaining IDs."""
+        if (
+            initial_batch_size is not None
+            and initial_batch_size > 0
+            and initial_batch_size < len(selected_cids)
+        ):
+            first_cids = selected_cids[:initial_batch_size]
+            remaining_cids = [str(int(c)) for c in selected_cids[initial_batch_size:]]
+        else:
+            first_cids = selected_cids
+            remaining_cids = []
+
+        prev_cache = getattr(self, "_active_batch_cache", None)
+        self._active_batch_cache = {}
+        try:
+            cards_out = [
+                c
+                for c in (
+                    self._serialize_review_card(col, cid, lang, is_preview_only)
+                    for cid in first_cids
+                )
+                if c is not None
+            ]
+        finally:
+            self._active_batch_cache = prev_cache
+        return cards_out, remaining_cids
 
     def get_review_queue(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
         """
@@ -111,22 +198,82 @@ class ReviewService:
         lang = data.get("language") or self._get_lang()
         if col is None:
             return {"cards": [], "totalDue": 0, "isPreviewOnly": False}
+        self._last_serialize_error = ""
         refresh_scheduler_if_needed(col)
 
         deck_id = data.get("deckId")
-        limit = max(1, int(data.get("limit") or 100))
+        limit = max(1, min(500, int(data.get("limit") or 100)))
+        raw_initial = data.get("initialBatchSize")
+        initial_batch_size: Optional[int] = None
+        if raw_initial not in (None, "", 0):
+            try:
+                parsed_initial = int(raw_initial)
+                if parsed_initial > 0:
+                    initial_batch_size = max(1, min(limit, parsed_initial))
+            except Exception:
+                initial_batch_size = None
         include_preview = bool(data.get("includePreviewWhenEmpty", False))
         explicit_cids = data.get("cardIds")
+        only_intraday_learning = bool(data.get("onlyIntradayLearning", False))
+        explicit_preview = bool(data.get("isPreviewOnly", False))
 
         if isinstance(explicit_cids, list) and len(explicit_cids) > 0:
-            selected_cids = [int(c) for c in explicit_cids if str(c).isdigit()][:limit]
-            cards_out = [self._serialize_review_card(col, cid, lang, False) for cid in selected_cids]
-            return {
+            deduped_cids: List[int] = []
+            seen_explicit = set()
+            for raw_cid in explicit_cids:
+                s_cid = str(raw_cid or "").strip()
+                if s_cid.isdigit():
+                    cid_int = int(s_cid)
+                    if cid_int not in seen_explicit:
+                        seen_explicit.add(cid_int)
+                        deduped_cids.append(cid_int)
+
+            if only_intraday_learning:
+                today_sched = (
+                    int(getattr(col.sched, "today", 0) or 0)
+                    if hasattr(col, "sched")
+                    else 0
+                )
+                learning_entries: List[Tuple[int, int, int]] = []
+                for idx, cid_int in enumerate(deduped_cids):
+                    try:
+                        c_obj = col.get_card(cid_int)
+                    except Exception:
+                        c_obj = None
+                    if c_obj is None:
+                        continue
+                    c_queue = int(getattr(c_obj, "queue", 0) or 0)
+                    c_due = int(getattr(c_obj, "due", 0) or 0)
+                    # queue == 1: intraday learning / relearning (unix ts)
+                    # queue == 3: day-learning (only include if due today)
+                    if c_queue == 1 or (c_queue == 3 and c_due <= today_sched):
+                        learning_entries.append((c_due, idx, cid_int))
+                learning_entries.sort(key=lambda item: (item[0], item[1]))
+                selected_cids = [item[2] for item in learning_entries[:limit]]
+            else:
+                selected_cids = deduped_cids[:limit]
+
+            cards_out, remaining_cids = self._serialize_cids_batch(
+                col,
+                selected_cids,
+                lang,
+                explicit_preview,
+                initial_batch_size=initial_batch_size,
+            )
+            res_explicit: Dict[str, Any] = {
                 "deckId": str(deck_id) if deck_id else "all",
-                "totalDue": len(selected_cids),
-                "isPreviewOnly": False,
-                "cards": [c for c in cards_out if c is not None],
+                "totalDue": len(selected_cids) if remaining_cids else len(cards_out),
+                "isPreviewOnly": explicit_preview,
+                "cards": cards_out,
             }
+            if remaining_cids:
+                res_explicit["remainingCardIds"] = remaining_cids
+            if selected_cids and not cards_out:
+                res_explicit["error"] = (
+                    getattr(self, "_last_serialize_error", "")
+                    or "Failed to serialize review cards"
+                )
+            return res_explicit
 
         # Anki 原生 v3 调度器才是「下一张卡是哪张」的唯一真实源：它决定 gather /
         # sort order、每日新卡与复习上限、相邻卡埋没与筛选牌组顺序。过去这里用
@@ -135,15 +282,27 @@ class ReviewService:
         #（例文卡，正面 1 条例句）。用户看到的就是「同一张卡，我们的正面多出例句」。
         native_cids = self._native_queued_cids(col, deck_id, limit)
         if native_cids is not None and (native_cids or not include_preview):
-            native_cards = [
-                self._serialize_review_card(col, cid, lang, False) for cid in native_cids
-            ]
-            return {
+            native_cards, remaining_cids = self._serialize_cids_batch(
+                col,
+                native_cids,
+                lang,
+                False,
+                initial_batch_size=initial_batch_size,
+            )
+            res_native: Dict[str, Any] = {
                 "deckId": str(deck_id) if deck_id else "all",
                 "totalDue": len(native_cids),
                 "isPreviewOnly": False,
-                "cards": [c for c in native_cards if c is not None],
+                "cards": native_cards,
             }
+            if remaining_cids:
+                res_native["remainingCardIds"] = remaining_cids
+            if native_cids and not native_cards:
+                res_native["error"] = (
+                    getattr(self, "_last_serialize_error", "")
+                    or "Failed to serialize review cards"
+                )
+            return res_native
 
         deck_clause = ""
         if deck_id and str(deck_id).isdigit():
@@ -169,14 +328,28 @@ class ReviewService:
 
         total_in_session = len(combined_cids)
         selected_cids = combined_cids[:limit]
-        cards_out = [self._serialize_review_card(col, cid, lang, is_preview_only) for cid in selected_cids]
+        cards_out, remaining_cids = self._serialize_cids_batch(
+            col,
+            selected_cids,
+            lang,
+            is_preview_only,
+            initial_batch_size=initial_batch_size,
+        )
 
-        return {
+        res_fallback: Dict[str, Any] = {
             "deckId": str(deck_id) if deck_id else "all",
             "totalDue": total_in_session,
             "isPreviewOnly": is_preview_only,
-            "cards": [c for c in cards_out if c is not None],
+            "cards": cards_out,
         }
+        if remaining_cids:
+            res_fallback["remainingCardIds"] = remaining_cids
+        if selected_cids and not cards_out:
+            res_fallback["error"] = (
+                getattr(self, "_last_serialize_error", "")
+                or "Failed to serialize review cards"
+            )
+        return res_fallback
 
     def _native_queued_cids_all_decks(self, col, limit: int) -> Optional[List[int]]:
         """跨顶层牌组合并 Anki 原生队列（首页「开始今日学习」使用）。
@@ -300,12 +473,32 @@ class ReviewService:
         sort_order = str(data.get("sortOrder", "") or "").strip()
         if not sort_order:
             sort_order = (
-                "lapses_desc"
-                if preset == "mistakes"
-                else ("due_asc" if preset in ("ahead", "extra_new") else "ivl_asc")
+                "keep_order"
+                if preset == "library"
+                else (
+                    "lapses_desc"
+                    if preset == "mistakes"
+                    else ("due_asc" if preset in ("ahead", "extra_new") else "ivl_asc")
+                )
             )
 
-        is_preview_only = bool(data.get("isPreviewOnly", True))
+        default_preview = False if preset == "library" else True
+        is_preview_only = bool(data.get("isPreviewOnly", default_preview))
+
+        raw_card_ids = data.get("cardIds")
+        card_ids: List[int] = []
+        if isinstance(raw_card_ids, list):
+            seen_cids = set()
+            for item in raw_card_ids:
+                s_item = str(item or "").strip()
+                if s_item.isdigit():
+                    cid_int = int(s_item)
+                    if cid_int not in seen_cids:
+                        seen_cids.add(cid_int)
+                        card_ids.append(cid_int)
+
+        raw_lib_filter = data.get("libraryFilter")
+        library_filter = raw_lib_filter if isinstance(raw_lib_filter, dict) else None
 
         deck_clause = ""
         target_dids: Optional[set] = None
@@ -333,6 +526,145 @@ class ReviewService:
             "is_preview_only": is_preview_only,
             "deck_clause": deck_clause,
             "target_dids": target_dids,
+            "card_ids": card_ids,
+            "library_filter": library_filter,
+        }
+
+    @staticmethod
+    def _parse_custom_study_limit(data: Dict[str, Any], preset: str) -> int:
+        raw_limit = data.get("limit")
+        if raw_limit == "all":
+            return 500
+        if raw_limit is None and preset == "library":
+            return 500
+        try:
+            return max(1, min(500, int(raw_limit or 30)))
+        except Exception:
+            return 500 if preset == "library" else 30
+
+    def _resolve_library_custom_study(
+        self,
+        col,
+        params: Dict[str, Any],
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Resolves `preset == "library"` from either explicit checked `cardIds`
+        or an active `libraryFilter` payload. Automatically excludes suspended
+        cards (`queue == -1`), preserves exact selection/library order when
+        `sortOrder == "keep_order"`, and computes a card-state breakdown.
+        """
+        raw_cids: List[int] = list(params.get("card_ids") or [])
+        if not raw_cids and params.get("library_filter") is not None:
+            search_svc = self.search_service
+            if search_svc is None:
+                from .search_service import SearchService
+                search_svc = SearchService(self._get_col, self._get_lang)
+            raw_cids = search_svc.resolve_filtered_cids(params["library_filter"])
+
+        breakdown = {
+            "new": 0,
+            "learning": 0,
+            "dueReview": 0,
+            "aheadReview": 0,
+            "skippedSuspended": 0,
+        }
+        if not raw_cids:
+            return {
+                "totalMatched": 0,
+                "selectedCids": [],
+                "breakdown": breakdown,
+            }
+
+        today_sched = (
+            int(getattr(col.sched, "today", 0) or 0)
+            if hasattr(col, "sched")
+            else 0
+        )
+
+        # Fetch lightweight metadata via single batched SQL query on real Anki SQLite,
+        # falling back to col.get_card() on lightweight mock collections.
+        meta_by_cid: Dict[int, Tuple[int, int, int, int, int]] = {}
+        used_sql = False
+        if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
+            try:
+                for start in range(0, len(raw_cids), 500):
+                    chunk = raw_cids[start : start + 500]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = col.db.all(
+                        f"SELECT id, type, queue, due, ivl, lapses FROM cards WHERE id IN ({placeholders})",
+                        *chunk,
+                    )
+                    for r in rows:
+                        meta_by_cid[int(r[0])] = (
+                            int(r[1] or 0),
+                            int(r[2] or 0),
+                            int(r[3] or 0),
+                            int(r[4] or 0),
+                            int(r[5] or 0),
+                        )
+                used_sql = True
+            except Exception:
+                meta_by_cid.clear()
+                used_sql = False
+
+        if not used_sql:
+            for cid in raw_cids:
+                try:
+                    c_obj = col.get_card(int(cid))
+                except Exception:
+                    c_obj = None
+                if c_obj is None:
+                    continue
+                meta_by_cid[int(cid)] = (
+                    int(getattr(c_obj, "type", 0) or 0),
+                    int(getattr(c_obj, "queue", 0) or 0),
+                    int(getattr(c_obj, "due", 0) or 0),
+                    int(getattr(c_obj, "ivl", 0) or 0),
+                    int(getattr(c_obj, "lapses", 0) or 0),
+                )
+
+        # Preserve order, filter suspended cards, and tally state breakdown.
+        eligible: List[Tuple[int, int, int, int, int]] = []  # (orig_idx, cid, due, ivl, lapses)
+        for orig_idx, cid in enumerate(raw_cids):
+            meta = meta_by_cid.get(int(cid))
+            if meta is None:
+                continue
+            c_type, c_queue, c_due, c_ivl, c_lapses = meta
+            if c_queue == -1:
+                breakdown["skippedSuspended"] += 1
+                continue
+
+            if c_queue == 0 or (c_queue in (-2, -3) and c_type == 0):
+                breakdown["new"] += 1
+            elif c_queue in (1, 3) or (c_queue in (-2, -3) and c_type in (1, 3)):
+                breakdown["learning"] += 1
+            elif c_due <= today_sched:
+                breakdown["dueReview"] += 1
+            else:
+                breakdown["aheadReview"] += 1
+
+            eligible.append((orig_idx, int(cid), c_due, c_ivl, c_lapses))
+
+        sort_order = params.get("sort_order", "keep_order")
+        if sort_order == "lapses_desc":
+            eligible.sort(key=lambda item: (-item[4], item[3], item[0]))
+        elif sort_order == "ivl_asc":
+            eligible.sort(key=lambda item: (item[3], -item[4], item[0]))
+        elif sort_order == "due_asc":
+            eligible.sort(key=lambda item: (item[2], item[0]))
+        elif sort_order == "random":
+            import random
+            rng = random.Random(int(time.time() * 1000) & 0xFFFFFFFF)
+            rng.shuffle(eligible)
+        # else keep_order: preserve exact input/Library order
+
+        total_matched = len(eligible)
+        selected_slice = eligible[:limit] if limit is not None else eligible
+        return {
+            "totalMatched": total_matched,
+            "selectedCids": [item[1] for item in selected_slice],
+            "breakdown": breakdown,
         }
 
     def _query_custom_study_sql(
@@ -653,8 +985,18 @@ class ReviewService:
         col = self.col
         if col is None:
             return {"success": False, "totalMatched": 0, "count": 0}
-        limit = max(1, min(200, int(data.get("limit") or 30)))
         params = self._parse_custom_study_params(col, data)
+        limit = self._parse_custom_study_limit(data, params["preset"])
+        if params["preset"] == "library":
+            resolved = self._resolve_library_custom_study(col, params, limit=limit)
+            total_matched = resolved["totalMatched"]
+            return {
+                "success": True,
+                "totalMatched": total_matched,
+                "count": min(limit, total_matched),
+                "isPreviewOnly": params["is_preview_only"],
+                "breakdown": resolved["breakdown"],
+            }
         sql_res = self._query_custom_study_sql(col, params, count_only=True)
         if sql_res is not None:
             total_matched = sql_res[0]
@@ -688,37 +1030,94 @@ class ReviewService:
                 "error": "Collection unavailable",
             }
 
-        limit = max(1, min(200, int(data.get("limit") or 30)))
         params = self._parse_custom_study_params(col, data)
-        sql_res = self._query_custom_study_sql(col, params, count_only=False, limit=limit)
-        if sql_res is not None:
-            total_matched, selected_cids = sql_res
+        limit = self._parse_custom_study_limit(data, params["preset"])
+        breakdown = None
+        if params["preset"] == "library":
+            resolved = self._resolve_library_custom_study(col, params, limit=limit)
+            total_matched = resolved["totalMatched"]
+            selected_cids = resolved["selectedCids"]
             is_preview_only = params["is_preview_only"]
+            breakdown = resolved["breakdown"]
         else:
-            cids, is_preview_only = self._collect_custom_study_cids(col, data)
-            total_matched = len(cids)
-            selected_cids = cids[:limit]
-        cards_out = [
-            c
-            for c in (
-                self._serialize_review_card(col, cid, lang, is_preview_only)
-                for cid in selected_cids
-            )
-            if c is not None
-        ]
-        return {
+            sql_res = self._query_custom_study_sql(col, params, count_only=False, limit=limit)
+            if sql_res is not None:
+                total_matched, selected_cids = sql_res
+                is_preview_only = params["is_preview_only"]
+            else:
+                cids, is_preview_only = self._collect_custom_study_cids(col, data)
+                total_matched = len(cids)
+                selected_cids = cids[:limit]
+        raw_initial = data.get("initialBatchSize")
+        initial_batch_size: Optional[int] = None
+        if raw_initial not in (None, "", 0):
+            try:
+                parsed_initial = int(raw_initial)
+                if parsed_initial > 0:
+                    initial_batch_size = max(1, min(limit, parsed_initial))
+            except Exception:
+                initial_batch_size = None
+        cards_out, remaining_cids = self._serialize_cids_batch(
+            col,
+            selected_cids,
+            lang,
+            is_preview_only,
+            initial_batch_size=initial_batch_size,
+        )
+        all_card_ids = [str(cid) for cid in selected_cids] if cards_out else []
+        result = {
             "success": True,
             "preset": str(data.get("preset", "mistakes") or "mistakes"),
             "deckId": str(data.get("deckId") or "all"),
             "totalMatched": total_matched,
-            "count": len(cards_out),
+            "count": len(all_card_ids),
             "isPreviewOnly": is_preview_only,
-            "cardIds": [str(c["id"]) for c in cards_out],
+            "cardIds": all_card_ids,
             "cards": cards_out,
         }
+        if remaining_cids:
+            result["remainingCardIds"] = remaining_cids
+        if breakdown is not None:
+            result["breakdown"] = breakdown
+        return result
+
+    def _resolve_av_tags_for_playback(self, col, tokens: List[str]):
+        tags = []
+        render_cache: Dict[int, Any] = {}
+        try:
+            from anki.sound import SoundOrVideoTag
+        except Exception:
+            SoundOrVideoTag = None  # type: ignore
+
+        for tok in tokens:
+            if tok.startswith("anki-tts:") and col is not None:
+                parts = tok.split(":")
+                if len(parts) == 4 and parts[1].isdigit() and parts[3].isdigit():
+                    cid = int(parts[1])
+                    side = parts[2].lower()
+                    idx = int(parts[3])
+                    try:
+                        out = render_cache.get(cid)
+                        if out is None:
+                            c_obj = col.get_card(cid)
+                            out = c_obj.render_output()
+                            render_cache[cid] = out
+                        raw_tags = (
+                            getattr(out, "question_av_tags", None)
+                            if side == "q"
+                            else getattr(out, "answer_av_tags", None)
+                        ) or []
+                        if 0 <= idx < len(raw_tags):
+                            tags.append(raw_tags[idx])
+                    except Exception:
+                        pass
+                continue
+            if SoundOrVideoTag is not None:
+                tags.append(SoundOrVideoTag(filename=tok))
+        return tags
 
     def play_audio(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Plays one or more audio files sequentially from Anki's collection.media using aqt.sound."""
+        """Plays one or more audio files (and native ``TTSTag`` tokens) via aqt.sound."""
         payload = data or {}
         raw_list = payload.get("filenames")
         filenames: List[str] = []
@@ -737,6 +1136,7 @@ class ReviewService:
         col = self.col
         media_dir = self._get_media_dir(col)
         full_path = os.path.join(media_dir, filename) if media_dir else filename
+        has_tts_token = any(f.startswith("anki-tts:") for f in filenames)
 
         played = False
         try:
@@ -744,21 +1144,20 @@ class ReviewService:
 
             player = getattr(aqt.sound, "av_player", None)
             if player is not None:
-                if len(filenames) > 1 and hasattr(player, "play_tags"):
+                if (len(filenames) > 1 or has_tts_token) and hasattr(player, "play_tags"):
                     try:
-                        from anki.sound import SoundOrVideoTag
-
-                        tags = [SoundOrVideoTag(filename=f) for f in filenames]
-                        if hasattr(player, "stop_and_clear_queue"):
-                            player.stop_and_clear_queue()
-                        player.play_tags(tags)
-                        played = True
+                        tags = self._resolve_av_tags_for_playback(col, filenames)
+                        if tags:
+                            if hasattr(player, "stop_and_clear_queue"):
+                                player.stop_and_clear_queue()
+                            player.play_tags(tags)
+                            played = True
                     except Exception:
                         played = False
-                if not played and hasattr(player, "play_file"):
+                if not played and not has_tts_token and hasattr(player, "play_file"):
                     player.play_file(filename)
                     played = True
-            elif hasattr(aqt.sound, "play"):
+            elif not has_tts_token and hasattr(aqt.sound, "play"):
                 aqt.sound.play(filename)
                 played = True
         except Exception:
@@ -768,8 +1167,161 @@ class ReviewService:
             "played": played,
             "filename": filename,
             "filenames": filenames,
-            "fileUrl": Path(full_path).as_uri() if os.path.isabs(full_path) else filename,
+            "fileUrl": (
+                ""
+                if filename.startswith("anki-tts:")
+                else (Path(full_path).as_uri() if os.path.isabs(full_path) else filename)
+            ),
         }
+
+    def compare_typed_answer(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Compares a typed answer against expected text using native ``col.compare_answer``."""
+        payload = data or {}
+        expected = str(payload.get("expected", "") or "")
+        typed = str(payload.get("typed", "") or "")
+        combining = bool(payload.get("combining", True))
+        if not expected and self.col is not None:
+            raw_cid = str(payload.get("cardId", "") or "").strip()
+            if raw_cid.isdigit():
+                try:
+                    card = self.col.get_card(int(raw_cid))
+                    raw_out = card.render_output() if hasattr(card, "render_output") else None
+                    raw_a = str(getattr(raw_out, "answer_text", "") or "")
+                    if "[[type:" in raw_a.lower():
+                        resolved = resolve_type_answer_tags(
+                            raw_a, card, is_question_side=False, col=self.col, for_sandbox=True
+                        )
+                        exp_m = re.search(r'data-typeans-expected="([^"]*)"', resolved)
+                        comb_m = re.search(r'data-typeans-combining="([01])"', resolved)
+                        if exp_m:
+                            expected = html.unescape(exp_m.group(1))
+                        if comb_m:
+                            combining = comb_m.group(1) == "1"
+                except Exception:
+                    pass
+        return {
+            "html": compare_typed_answer_html(
+                self.col, expected, typed, combining=combining
+            )
+        }
+
+    def read_sandbox_media(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Reads a relative file strictly within ``col.media.dir()`` for sandboxed template ``fetch``/``XHR``."""
+        payload = data or {}
+        rel_path = str(payload.get("path") or payload.get("relPath") or "").strip()
+        col = self.col
+        media_dir = self._get_media_dir(col)
+        if not media_dir or not rel_path:
+            return {"ok": False, "error": "Media unavailable"}
+
+        candidate = _resolve_media_subpath(media_dir, rel_path)
+        if candidate is None:
+            return {"ok": False, "error": "Invalid or missing media path"}
+        ext = candidate.suffix.lower()
+        if ext in {
+            ".exe", ".dll", ".bat", ".cmd", ".com", ".msi", ".sh", ".bash", ".zsh",
+            ".ps1", ".py", ".pyc", ".pyo", ".dylib", ".so", ".app", ".dmg", ".pkg",
+        }:
+            return {"ok": False, "error": "Unsupported media type"}
+        try:
+            st = candidate.stat()
+            if st.st_size > 4 * 1024 * 1024:
+                return {"ok": False, "error": "Media file too large (>4 MB)"}
+            raw_bytes = candidate.read_bytes()
+            mime, _ = mimetypes.guess_type(str(candidate))
+            res: Dict[str, Any] = {
+                "ok": True,
+                "mime": mime or "application/octet-stream",
+                "base64": base64.b64encode(raw_bytes).decode("ascii"),
+            }
+            if ext in {".json", ".txt", ".csv", ".tsv", ".xml", ".yaml", ".yml", ".css", ".js", ".svg", ".vtt", ".srt", ".html", ".htm"}:
+                res["text"] = raw_bytes.decode("utf-8", errors="replace")
+            return res
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def get_sandbox_font_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Reads a custom ``collection.media`` font once on demand for binary ``FontFace`` registration."""
+        payload = data or {}
+        rel_file = str(payload.get("file", "") or "").strip()
+        col = self.col
+        media_dir = self._get_media_dir(col)
+        if not media_dir or not rel_file:
+            return {"ok": False, "error": "Font unavailable"}
+        info = read_sandbox_font_base64(media_dir, rel_file)
+        if not info:
+            return {"ok": False, "error": "Font not found or exceeds size limit"}
+        return {"ok": True, **info}
+
+    def get_card_preview(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Returns native-parity ``SandboxRender`` payload for a single card (used by Cmd+K preview)."""
+        payload = data or {}
+        raw_cid = str(payload.get("cardId", "") or "").strip()
+        col = self.col
+        if col is None or not raw_cid.isdigit():
+            return {"available": False}
+        try:
+            card = col.get_card(int(raw_cid))
+            note = card.note()
+            model = note.note_type() if hasattr(note, "note_type") else {"type": 0}
+            media_dir = self._get_media_dir(col)
+            http_base_url = get_media_http_base_url(self.mw)
+            raw_output = card.render_output() if hasattr(card, "render_output") else None
+            if raw_output is None:
+                return {"available": False}
+
+            sb = render_sandbox_card_sides(
+                card, media_dir, http_base_url=http_base_url, raw_output=raw_output, col=col
+            )
+            raw_q_html = str(getattr(raw_output, "question_text", "") or "")
+            raw_a_html = str(getattr(raw_output, "answer_text", "") or "")
+            stripped_raw_a = strip_front_side_from_answer(raw_a_html, raw_q_html)
+            if stripped_raw_a and "[[type:" in stripped_raw_a.lower():
+                stripped_raw_a = resolve_type_answer_tags(
+                    stripped_raw_a, card, is_question_side=False, col=col, for_sandbox=True
+                )
+            back_only_html = resolve_media_for_sandbox(
+                stripped_raw_a, media_dir, http_base_url=http_base_url
+            )
+            preload_scripts = (
+                find_sandbox_preload_scripts(
+                    model,
+                    media_dir,
+                    http_base_url=http_base_url,
+                    include_builtin_jquery=bool(http_base_url),
+                )
+                if (sb.question or sb.answer)
+                else []
+            )
+            raw_q_audio = extract_av_tokens(
+                getattr(raw_output, "question_av_tags", None), card_id=card.id, side="q"
+            )
+            raw_a_audio = extract_av_tokens(
+                getattr(raw_output, "answer_av_tags", None), card_id=card.id, side="a"
+            )
+            front_audio, back_audio, all_audio = split_card_side_audio(
+                raw_q_audio, [], raw_a_audio, []
+            )
+            return {
+                "available": True,
+                "cardId": str(card.id),
+                "cardOrd": int(getattr(card, "ord", 0) or 0) + 1,
+                "sandboxFrontHtml": sb.question,
+                "sandboxBackHtml": sb.answer,
+                "sandboxBackOnlyHtml": back_only_html or sb.answer,
+                "sandboxCss": sb.css,
+                "sandboxHeadHtml": sb.head_html,
+                "sandboxFonts": [dict(f) for f in sb.fonts],
+                "sandboxMediaBaseUrl": http_base_url,
+                "sandboxPreloadScripts": preload_scripts,
+                "audioFiles": all_audio,
+                "frontAudioFiles": front_audio,
+                "backAudioFiles": back_audio,
+                "sandboxQuestionAudioFiles": raw_q_audio,
+                "sandboxAnswerAudioFiles": raw_a_audio,
+            }
+        except Exception:
+            return {"available": False}
 
     def stop_audio(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
         """Stops whatever ``aqt.sound`` is currently playing.
@@ -828,6 +1380,7 @@ class ReviewService:
 
         processed = SOUND_TAG_RE.sub(_sound_replacer, raw_html)
         processed = convert_furigana_to_ruby(processed, strip_reading=strip_furigana_reading)
+        processed = sanitize_card_fragment_html(processed, reveal_hints=not is_question_side)
 
         if media_dir:
             processed = resolve_media_img_src_for_webview(processed, media_dir)
@@ -1000,12 +1553,15 @@ class ReviewService:
 
     @staticmethod
     def _template_needs_script_shim(model) -> bool:
-        """模板正文高度依赖前端脚本生成（gData 选择题、Image Occlusion Enhanced、Enhanced Cloze、Cloze Overlapping 等）时返回 True。
+        """模板正文高度依赖前端脚本生成（gData 选择题、Image Occlusion Enhanced、Enhanced Cloze、Cloze Overlapping、CSS 注入头部脚本、动态脚本加载等）时返回 True。
 
-        这类模板把正文/选项/遮罩放在隐藏容器里，再用脚本渲染交互内容；默认渲染会剥掉
-        ``<script>`` 导致空白或只剩外壳，因此自动路由到安全沙盒执行。
+        这类模板把正文/选项/遮罩或解密逻辑交由前端脚本执行；默认渲染会剥掉
+        ``<script>`` 导致空白、报错或只剩外壳，因此自动路由到安全沙盒执行。
         """
         try:
+            css_blob = str(model.get("css") or "")
+            if has_model_css_script(css_blob):
+                return True
             parts = []
             for tmpl in (model.get("tmpls") or []):
                 parts.append(str(tmpl.get("qfmt") or ""))
@@ -1035,10 +1591,17 @@ class ReviewService:
             return True
         if "cloze overlapping" in model_name_lower:
             return True
+        # 5. 运行时动态挂载外部/本地脚本（如 createElement('script') 拉取解密或渲染脚本）
+        if _DYNAMIC_SCRIPT_LOADER_RE.search(blob):
+            return True
         return False
 
     def _serialize_review_card(
-        self, col, cid: int, lang: str = "zh-CN", is_preview_only: bool = False
+        self,
+        col,
+        cid: int,
+        lang: str = "zh-CN",
+        is_preview_only: bool = False,
     ) -> Optional[Dict[str, Any]]:
         try:
             card = col.get_card(int(cid))
@@ -1051,6 +1614,15 @@ class ReviewService:
             is_cloze = bool(model.get("type") == 1)
             cloze_ord = int(getattr(card, "ord", 0)) + 1
             http_base_url = get_media_http_base_url(self.mw)
+
+            batch_cache = getattr(self, "_active_batch_cache", None)
+            model_meta_cache: Optional[Dict[str, Any]] = None
+            if batch_cache is not None:
+                model_key = f"{notetype_id}|{media_dir}|{http_base_url}"
+                model_meta_cache = batch_cache.get(model_key)
+                if model_meta_cache is None:
+                    model_meta_cache = {}
+                    batch_cache[model_key] = model_meta_cache
 
             # Bug #5: Expose cardType ('new' | 'learning' | 'review') so frontend decrements dueNew vs dueReview accurately
             card_type_code = int(getattr(card, "type", 0))
@@ -1066,28 +1638,30 @@ class ReviewService:
             # Cloze 与原生遮挡卡例外：它们的 frontAnswerHtml 已经负责补全/揭底，
             # 再叠一份完整答案会让同一句话在翻转时出现两次。
             raw_output = None
-            if not io_front:
+            if hasattr(card, "render_output"):
                 try:
                     raw_output = card.render_output()
                 except Exception:
                     raw_output = None
 
-            try:
-                _note_obj = card.note() if hasattr(card, "note") else None
-                _card_model = (
-                    _note_obj.note_type()
-                    if _note_obj is not None and hasattr(_note_obj, "note_type")
-                    else None
-                ) or {}
-            except Exception:
-                _card_model = {}
-
-            use_custom_cloze = bool(
-                is_cloze
-                and not io_front
-                and raw_output is not None
-                and is_custom_styled_cloze_model(_card_model)
-            )
+            _card_model = model
+            if model_meta_cache is not None and "is_custom_cloze" in model_meta_cache:
+                use_custom_cloze = bool(
+                    is_cloze
+                    and not io_front
+                    and raw_output is not None
+                    and model_meta_cache["is_custom_cloze"]
+                )
+            else:
+                is_custom_cloze_model = is_custom_styled_cloze_model(_card_model)
+                if model_meta_cache is not None:
+                    model_meta_cache["is_custom_cloze"] = is_custom_cloze_model
+                use_custom_cloze = bool(
+                    is_cloze
+                    and not io_front
+                    and raw_output is not None
+                    and is_custom_cloze_model
+                )
 
             native = (
                 render_native_card_sides(
@@ -1183,10 +1757,19 @@ class ReviewService:
                 not io_front
                 and not is_cloze
                 and native.question
-                and front_plain_probe
                 and (
-                    front_plain_probe in native_q_plain
-                    or front_plain_probe.lstrip("～〜~- ").strip() in native_q_plain
+                    (
+                        front_plain_probe
+                        and (
+                            front_plain_probe in native_q_plain
+                            or front_plain_probe.lstrip("～〜~- ").strip() in native_q_plain
+                        )
+                    )
+                    or (
+                        not front_plain_probe
+                        and "<img" in (front_raw or "").lower()
+                        and "<img" in native.question.lower()
+                    )
                 )
                 and (native_back_css or "<" in native.question)
             )
@@ -1272,12 +1855,20 @@ class ReviewService:
                 back_raw, media_dir, cloze_ord=cloze_ord, is_question_side=False
             )
             raw_q_audio = (
-                _av_filenames(getattr(raw_output, "question_av_tags", None))
+                extract_av_tokens(
+                    getattr(raw_output, "question_av_tags", None),
+                    card_id=card.id,
+                    side="q",
+                )
                 if raw_output is not None
                 else []
             )
             raw_a_audio = (
-                _av_filenames(getattr(raw_output, "answer_av_tags", None))
+                extract_av_tokens(
+                    getattr(raw_output, "answer_av_tags", None),
+                    card_id=card.id,
+                    side="a",
+                )
                 if raw_output is not None
                 else []
             )
@@ -1298,10 +1889,12 @@ class ReviewService:
             back_rich = wrap_card_with_styles(back_rich, native_back_css)
 
             for fk in field_keys[2:]:
-                _, extra_aud = self._resolve_rich_html_and_audio(fields_dict.get(fk, ""), media_dir)
-                for f in extra_aud:
-                    if f not in all_audio:
-                        all_audio.append(f)
+                fv = fields_dict.get(fk, "")
+                if fv and "[sound:" in fv.lower():
+                    for match in SOUND_TAG_RE.finditer(fv):
+                        fname = match.group(1).strip()
+                        if fname and fname not in all_audio:
+                            all_audio.append(fname)
 
             parsed = self._extract_structured_fields(
                 front_raw,
@@ -1359,17 +1952,30 @@ class ReviewService:
             )
 
             sandbox_render = (
-                SandboxRender("", "", "")
+                SandboxRender("", "", "", "")
                 if (io_front or raw_output is None)
                 else render_sandbox_card_sides(
-                    card, media_dir, http_base_url=http_base_url, raw_output=raw_output
+                    card,
+                    media_dir,
+                    http_base_url=http_base_url,
+                    raw_output=raw_output,
+                    col=col,
                 )
             )
-            sandbox_preload_scripts = (
-                find_sandbox_preload_scripts(model, media_dir, http_base_url=http_base_url)
-                if (sandbox_render.question or sandbox_render.answer)
-                else []
-            )
+            if sandbox_render.question or sandbox_render.answer:
+                if model_meta_cache is not None and "preload_scripts" in model_meta_cache:
+                    sandbox_preload_scripts = list(model_meta_cache["preload_scripts"])
+                else:
+                    sandbox_preload_scripts = find_sandbox_preload_scripts(
+                        model,
+                        media_dir,
+                        http_base_url=http_base_url,
+                        include_builtin_jquery=bool(http_base_url),
+                    )
+                    if model_meta_cache is not None:
+                        model_meta_cache["preload_scripts"] = list(sandbox_preload_scripts)
+            else:
+                sandbox_preload_scripts = []
             raw_q_text = ""
             if raw_output is not None:
                 _rq = getattr(raw_output, "question_text", "") or ""
@@ -1377,13 +1983,99 @@ class ReviewService:
                     _rq = _rq()
                 raw_q_text = str(_rq or "")
 
+            if model_meta_cache is not None and "has_model_script_base" in model_meta_cache:
+                has_model_script_base = bool(model_meta_cache["has_model_script_base"])
+            else:
+                has_model_script_base = bool(model_has_script_code(model))
+                if model_meta_cache is not None:
+                    model_meta_cache["has_model_script_base"] = has_model_script_base
+
+            has_model_script = bool(
+                has_model_script_base
+                or sandbox_render.head_html
+                or "<script" in raw_q_text.lower()
+            )
+            has_opaque_ciphertext_field = bool(
+                has_model_script
+                and (
+                    looks_like_opaque_ciphertext(parsed["frontPlain"])
+                    or looks_like_opaque_ciphertext(parsed["meaningPlain"])
+                    or any(
+                        looks_like_opaque_ciphertext(str(v or ""))
+                        for k, v in fields_dict.items()
+                        if k.strip().lower() not in METADATA_FIELD_LOWER
+                    )
+                )
+            )
+
+            script_renders_empty_front = bool(
+                "<script" in raw_q_text.lower()
+                and not plain_text_of(native.question)
+                and not re.search(
+                    r"<(?:img|svg|canvas|video|audio|iframe|object|math)\b",
+                    native.question or "",
+                    flags=re.I,
+                )
+                and any(plain_text_of(v) for v in fields_dict.values())
+            )
+
+            if model_meta_cache is not None and "needs_script_shim" in model_meta_cache:
+                needs_script_shim = bool(model_meta_cache["needs_script_shim"])
+            else:
+                needs_script_shim = bool(self._template_needs_script_shim(model))
+                if model_meta_cache is not None:
+                    model_meta_cache["needs_script_shim"] = needs_script_shim
+
             needs_sandbox = bool(
                 (
-                    self._template_needs_script_shim(model)
+                    needs_script_shim
                     or self._question_hides_body_without_script(raw_q_text)
+                    or script_renders_empty_front
+                    or bool(sandbox_render.head_html)
+                    or has_opaque_ciphertext_field
                 )
                 and (sandbox_render.question or sandbox_render.answer)
             )
+
+            front_plain_out = parsed["frontPlain"]
+            reading_out = parsed["reading"]
+            meaning_plain_out = parsed["meaningPlain"]
+            etymology_out = parsed["etymology"]
+            example_out = parsed["example"]
+            extra_hint_out = parsed["extraHint"]
+            front_html_out = parsed["frontHtml"]
+            front_answer_html_out = parsed["frontAnswerHtml"]
+            back_html_out = parsed["backHtml"]
+            if has_model_script:
+                placeholder = encrypted_card_placeholder(lang)
+                placeholder_html = (
+                    f'<div class="text-[13px] text-[var(--text-secondary)]">'
+                    f"{html.escape(placeholder)}</div>"
+                )
+                if looks_like_opaque_ciphertext(front_plain_out) or (
+                    has_opaque_ciphertext_field and not front_plain_out
+                ):
+                    front_plain_out = placeholder
+                if looks_like_opaque_ciphertext(front_html_out) or (
+                    has_opaque_ciphertext_field and not plain_text_of(front_html_out)
+                ):
+                    front_html_out = placeholder_html
+                if looks_like_opaque_ciphertext(front_answer_html_out) or (
+                    has_opaque_ciphertext_field and not plain_text_of(front_answer_html_out)
+                ):
+                    front_answer_html_out = placeholder_html
+                if looks_like_opaque_ciphertext(meaning_plain_out):
+                    meaning_plain_out = ""
+                if looks_like_opaque_ciphertext(back_html_out):
+                    back_html_out = ""
+                if looks_like_opaque_ciphertext(reading_out):
+                    reading_out = ""
+                if looks_like_opaque_ciphertext(etymology_out):
+                    etymology_out = ""
+                if looks_like_opaque_ciphertext(example_out):
+                    example_out = ""
+                if looks_like_opaque_ciphertext(extra_hint_out):
+                    extra_hint_out = ""
 
             sibling_cids = (
                 [int(x) for x in note.card_ids()]
@@ -1411,19 +2103,21 @@ class ReviewService:
                 "deckId": str(deck["id"]),
                 "deckName": deck["name"].split("::")[-1],
                 "fullDeckName": deck["name"],
-                "front": parsed["frontPlain"],
-                "reading": parsed["reading"],
-                "meaning": parsed["meaningPlain"],
-                "etymology": parsed["etymology"],
-                "example": parsed["example"],
-                "extraHint": parsed["extraHint"],
-                "frontHtml": parsed["frontHtml"],
-                "frontAnswerHtml": parsed["frontAnswerHtml"],
-                "backHtml": parsed["backHtml"],
+                "front": front_plain_out,
+                "reading": reading_out,
+                "meaning": meaning_plain_out,
+                "etymology": etymology_out,
+                "example": example_out,
+                "extraHint": extra_hint_out,
+                "frontHtml": front_html_out,
+                "frontAnswerHtml": front_answer_html_out,
+                "backHtml": back_html_out,
                 "replaceFrontOnFlip": replace_front_on_flip,
                 "sandboxFrontHtml": sandbox_render.question,
                 "sandboxBackHtml": sandbox_render.answer,
                 "sandboxCss": sandbox_render.css,
+                "sandboxHeadHtml": sandbox_render.head_html,
+                "sandboxFonts": [dict(f) for f in sandbox_render.fonts],
                 "sandboxMediaBaseUrl": http_base_url,
                 "sandboxPreloadScripts": sandbox_preload_scripts,
                 "needsSandbox": needs_sandbox,
@@ -1447,7 +2141,8 @@ class ReviewService:
                 "predictions": predictions,
                 "history": history,
             }
-        except Exception:
+        except Exception as exc:
+            self._last_serialize_error = f"{type(exc).__name__}: {exc}"
             return None
 
     def _extract_structured_fields(
@@ -1503,14 +2198,18 @@ class ReviewService:
             elif native_question and reading_plain not in plain_text_of(native_question):
                 reading_plain = ""
 
-        # 若背面已由 Anki 原生模板引擎完整渲染（has_native_answer=True），
-        # 已被模板包含在 back_raw 里的词源/例句/提示不再重复追加到卡片底部徽标区。
-        if has_native_answer and back_plain:
-            if etymology_raw and self._plain_text_summary(etymology_raw) in back_plain:
+        # 若正面或背面已由 Anki 原生模板引擎完整渲染，已在模板里出现的词源/例句/提示
+        # 不再重复追加到卡片底部徽标区（避免“同事名录”等正面模板含 `{{提示}}` 时翻面重复两次）。
+        native_q_summary = self._plain_text_summary(native_question) if native_question else ""
+        if (has_native_answer and back_plain) or native_q_summary:
+            etym_probe = self._plain_text_summary(etymology_raw) if etymology_raw else ""
+            if etym_probe and ((has_native_answer and etym_probe in back_plain) or etym_probe in native_q_summary):
                 etymology_raw = ""
-            if example_raw and self._plain_text_summary(example_raw) in back_plain:
+            ex_probe = self._plain_text_summary(example_raw) if example_raw else ""
+            if ex_probe and ((has_native_answer and ex_probe in back_plain) or ex_probe in native_q_summary):
                 example_raw = ""
-            if hint_raw and self._plain_text_summary(hint_raw) in back_plain:
+            hint_probe = self._plain_text_summary(hint_raw) if hint_raw else ""
+            if hint_probe and ((has_native_answer and hint_probe in back_plain) or hint_probe in native_q_summary):
                 hint_raw = ""
 
         if is_image_occlusion:
@@ -1544,11 +2243,14 @@ class ReviewService:
 
     def _predict_intervals(self, col, card, lang: str = "zh-CN") -> Dict[str, str]:
         """Queries Anki 26.x backend for exact FSRS next state labels."""
-        default_preds = (
-            {"again": "10分钟后", "hard": "2天后", "good": "4天后", "easy": "9天后"}
-            if lang == "zh-CN"
-            else {"again": "in 10m", "hard": "in 2d", "good": "in 4d", "easy": "in 9d"}
-        )
+        if lang == "zh-CN":
+            default_preds = {"again": "10分钟后", "hard": "2天后", "good": "4天后", "easy": "9天后"}
+        elif lang == "zh-TW":
+            default_preds = {"again": "10分鐘後", "hard": "2天後", "good": "4天後", "easy": "9天後"}
+        elif lang == "en":
+            default_preds = {"again": "in 10m", "hard": "in 2d", "good": "in 4d", "easy": "in 9d"}
+        else:
+            default_preds = {"again": "10m", "hard": "2d", "good": "4d", "easy": "9d"}
         try:
             states = col._backend.get_scheduling_states(card.id)
             labels = list(col._backend.describe_next_states(states))
@@ -1603,64 +2305,134 @@ class ReviewService:
                 "error": str(e),
             }
 
-        return {
+        lang = data.get("language") or self._get_lang()
+        updated_queue = None
+        updated_type = None
+        updated_due = None
+        predictions = None
+        try:
+            refreshed = col.get_card(card_id)
+            if refreshed is not None:
+                updated_queue = int(getattr(refreshed, "queue", 0) or 0)
+                updated_type = int(getattr(refreshed, "type", 0) or 0)
+                updated_due = int(getattr(refreshed, "due", 0) or 0)
+                if updated_queue in (1, 3):
+                    predictions = self._predict_intervals(col, refreshed, lang)
+        except Exception:
+            pass
+
+        resp: Dict[str, Any] = {
             "answered": True,
             "cardId": str(card_id),
             "ease": ease,
             "elapsedMs": elapsed_ms,
         }
+        if updated_queue is not None:
+            resp["updatedQueue"] = updated_queue
+            resp["updatedType"] = updated_type
+            resp["updatedDue"] = updated_due
+        if predictions is not None:
+            resp["predictions"] = predictions
+        return resp
 
     def undo_last_action(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
         """Executes instant native undo via mw.col.undo()."""
         lang = (data or {}).get("language") or self._get_lang()
         col = self.col
         if col is None:
-            return {"undone": True, "label": "已撤销上一次评分" if lang == "zh-CN" else "Undid last rating"}
+            if lang == "zh-CN":
+                msg = "已撤销上一次评分"
+            elif lang == "zh-TW":
+                msg = "已撤銷上一次評分"
+            else:
+                msg = "Undid last rating"
+            return {"undone": True, "label": msg}
 
         status = col.undo_status()
         if not status.undo:
-            return {"undone": False, "label": "当前没有可撤销的操作" if lang == "zh-CN" else "Nothing to undo"}
+            if lang == "zh-CN":
+                msg = "当前没有可撤销的操作"
+            elif lang == "zh-TW":
+                msg = "目前沒有可撤銷的操作"
+            else:
+                msg = "Nothing to undo"
+            return {"undone": False, "label": msg}
 
         col.undo()
+        if lang == "zh-CN":
+            done_label = f"已撤销：{status.undo}"
+        elif lang == "zh-TW":
+            done_label = f"已撤銷：{status.undo}"
+        else:
+            done_label = f"Undone: {status.undo}"
         return {
             "undone": True,
-            "label": f"已撤销：{status.undo}" if lang == "zh-CN" else f"Undone: {status.undo}",
+            "label": done_label,
         }
 
     @staticmethod
     def _localize_interval_label(label: str, lang: str = "zh-CN") -> str:
-        s = label.strip()
+        s = str(label or "").strip()
+        if not s:
+            return ""
+        if lang == "zh-CN":
+            s = re.sub(r"^<(\d+)m$", r"<\1分钟后", s)
+            s = re.sub(r"^(\d+)m$", r"\1分钟后", s)
+            s = re.sub(r"^(\d+)h$", r"\1小时后", s)
+            s = re.sub(r"^(\d+)d$", r"\1天后", s)
+            s = re.sub(r"^(\d+(?:\.\d+)?)mo$", r"\1个月后", s)
+            s = re.sub(r"^(\d+(?:\.\d+)?)y$", r"\1年后", s)
+            if not s.endswith("后"):
+                s = f"{s}后"
+            return s
+        if lang == "zh-TW":
+            s = re.sub(r"^<(\d+)m$", r"<\1分鐘後", s)
+            s = re.sub(r"^(\d+)m$", r"\1分鐘後", s)
+            s = re.sub(r"^(\d+)h$", r"\1小時後", s)
+            s = re.sub(r"^(\d+)d$", r"\1天後", s)
+            s = re.sub(r"^(\d+(?:\.\d+)?)mo$", r"\1個月後", s)
+            s = re.sub(r"^(\d+(?:\.\d+)?)y$", r"\1年後", s)
+            if not (s.endswith("後") or s.endswith("后")):
+                s = f"{s}後"
+            return s
         if lang == "en":
             return f"in {s}" if not s.startswith("in ") else s
-        s = re.sub(r"^<(\d+)m$", r"\1分钟后", s)
-        s = re.sub(r"^(\d+)m$", r"\1分钟后", s)
-        s = re.sub(r"^(\d+)h$", r"\1小时后", s)
-        s = re.sub(r"^(\d+)d$", r"\1天后", s)
-        s = re.sub(r"^(\d+(?:\.\d+)?)mo$", r"\1个月后", s)
-        s = re.sub(r"^(\d+(?:\.\d+)?)y$", r"\1年后", s)
-        if not s.endswith("后"):
-            s = f"{s}后"
         return s
 
     @staticmethod
     def _format_relative_days(last_rev_ms: int, lang: str = "zh-CN") -> str:
+        is_zh = lang in ("zh-CN", "zh-TW")
         if not last_rev_ms:
-            return "新卡片" if lang == "zh-CN" else "New card"
+            return "新卡片" if is_zh else "New card"
         diff_days = max(0, int((time.time() * 1000 - last_rev_ms) / 86400000))
         if diff_days == 0:
-            return "上次今天" if lang == "zh-CN" else "Reviewed today"
-        return f"上次 {diff_days} 天前" if lang == "zh-CN" else f"{diff_days}d ago"
+            return "上次今天" if is_zh else "Reviewed today"
+        return f"上次 {diff_days} 天前" if is_zh else f"{diff_days}d ago"
 
     @staticmethod
     def _format_ivl(ivl: int, lang: str = "zh-CN") -> str:
         if ivl is None:
-            return "10分钟" if lang == "zh-CN" else "10m"
+            if lang == "zh-CN":
+                return "10分钟"
+            if lang == "zh-TW":
+                return "10分鐘"
+            return "10m"
         if ivl < 0:
             mins = max(1, round(abs(ivl) / 60))
-            return f"{mins}分钟" if lang == "zh-CN" else f"{mins}m"
+            if lang == "zh-CN":
+                return f"{mins}分钟"
+            if lang == "zh-TW":
+                return f"{mins}分鐘"
+            return f"{mins}m"
         if ivl == 0:
-            return "当天" if lang == "zh-CN" else "Same day"
-        return f"{ivl}天" if lang == "zh-CN" else f"{ivl}d"
+            if lang == "zh-CN":
+                return "当天"
+            if lang == "zh-TW":
+                return "當天"
+            return "Same day"
+        if lang in ("zh-CN", "zh-TW"):
+            return f"{ivl}天"
+        return f"{ivl}d"
 
     @staticmethod
     def _analyze_cloze_and_chars(
@@ -1873,6 +2645,8 @@ class ReviewService:
                 "templateDetectionFlags": {
                     "needsScriptShim": self._template_needs_script_shim(model),
                     "hasScriptTag": "<script" in tmpl_blob,
+                    "hasCssScript": has_model_css_script(str(model.get("css", "") or "")),
+                    "hasDynamicScriptLoader": bool(_DYNAMIC_SCRIPT_LOADER_RE.search(tmpl_blob)),
                     "hasGData": "gdata" in tmpl_blob,
                     "hasImageOcclusionKeyword": (
                         "image-occlusion" in tmpl_blob
@@ -1901,3 +2675,39 @@ class ReviewService:
             },
             "clozeAndCharDiagnostics": diagnostics,
         }
+
+    def get_katex_font_css(
+        self,
+        data: Dict[str, Any] = None,
+        assets_dir: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """Builds cached `@font-face` data-URI rules from built `web/assets/KaTeX_*.woff2` for opaque sandbox iframes."""
+        resolved_dir = Path(assets_dir) if assets_dir is not None else (Path(__file__).resolve().parent.parent / "web" / "assets")
+        cache_key = str(resolved_dir)
+        cached = _KATEX_FONT_CSS_CACHE.get(cache_key)
+        if cached is not None:
+            css_str, count = cached
+            return {"css": css_str, "fontCount": count}
+
+        if not resolved_dir.is_dir():
+            return {"css": "", "fontCount": 0}
+
+        rules: List[str] = []
+        for filename, family, style, weight in _KATEX_WOFF2_FONT_SPECS:
+            font_path = resolved_dir / filename
+            if not font_path.is_file():
+                continue
+            try:
+                raw_bytes = font_path.read_bytes()
+            except OSError:
+                continue
+            b64 = base64.b64encode(raw_bytes).decode("ascii")
+            rules.append(
+                f'@font-face{{font-display:block;font-family:{family};font-style:{style};font-weight:{weight};src:url(data:font/woff2;base64,{b64}) format("woff2")}}'
+            )
+
+        css_str = "".join(rules)
+        count = len(rules)
+        if count > 0:
+            _KATEX_FONT_CSS_CACHE[cache_key] = (css_str, count)
+        return {"css": css_str, "fontCount": count}

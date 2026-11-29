@@ -42,7 +42,19 @@ DEFAULT_ENDPOINT = "https://anki.63096039.xyz/v1/events"
 MAX_QUEUE = 100
 REQUEST_TIMEOUT = 6
 ALLOWED_EVENTS = {"app_open", "daily_active", "review_session", "feature_use"}
-ALLOWED_PROP_KEYS = {"feature", "cards_bucket", "duration_bucket", "source"}
+ALLOWED_PROP_KEYS = {
+    "feature",
+    "cards_bucket",
+    "duration_bucket",
+    "source",
+    "accent_color",
+    "theme",
+    "show_illustrations",
+    "review_dock_position",
+}
+VALID_ACCENT_COLORS = {"indigo", "emerald", "cyan", "rose", "amber", "teal", "violet", "slate"}
+VALID_THEMES = {"auto", "light", "dark"}
+VALID_DOCK_POSITIONS = {"bottom", "side"}
 CARD_BUCKETS = ((1, 20, "1-20"), (21, 50, "21-50"), (51, 100, "51-100"))
 
 
@@ -207,13 +219,50 @@ class AnalyticsService:
             self.flush_async()
         return True
 
+    def _appearance_snapshot(self, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Collects non-personal UI preference snapshot for daily_active."""
+        source = cfg if isinstance(cfg, dict) else self._cfg()
+
+        raw_accent = str(source.get("accent_color") or "indigo").strip().lower()
+        accent_color = raw_accent if raw_accent in VALID_ACCENT_COLORS else "indigo"
+
+        raw_theme = str(source.get("theme") or "auto").strip().lower()
+        if raw_theme == "oled":
+            raw_theme = "dark"
+        theme = raw_theme if raw_theme in VALID_THEMES else "auto"
+
+        raw_illus = source.get("show_illustrations")
+        if raw_illus is None:
+            show_illustrations = True
+        elif isinstance(raw_illus, bool):
+            show_illustrations = raw_illus
+        elif isinstance(raw_illus, str):
+            show_illustrations = raw_illus.strip().lower() not in {"false", "0", "no", "off"}
+        else:
+            show_illustrations = bool(raw_illus)
+
+        raw_dock = str(source.get("review_dock_position") or "bottom").strip().lower()
+        review_dock_position = raw_dock if raw_dock in VALID_DOCK_POSITIONS else "bottom"
+
+        return {
+            "accent_color": accent_color,
+            "theme": theme,
+            "show_illustrations": show_illustrations,
+            "review_dock_position": review_dock_position,
+        }
+
     def start(self) -> Dict[str, Any]:
         """Called once after the UI finished bootstrapping."""
         if self._started:
             return {"started": False}
         self._started = True
         enqueued_open = self.track("app_open", dedupe_key="app_open", defer_flush=True)
-        enqueued_dau = self.track("daily_active", dedupe_key="daily_active", defer_flush=True)
+        enqueued_dau = self.track(
+            "daily_active",
+            props=self._appearance_snapshot(),
+            dedupe_key="daily_active",
+            defer_flush=True,
+        )
         if enqueued_open or enqueued_dau:
             self.flush_async()
         return {"started": True}

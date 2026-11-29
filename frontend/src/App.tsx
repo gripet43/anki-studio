@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import { DashboardView } from './components/dashboard/DashboardView';
+import { StudyGoalsModal } from './components/dashboard/StudyGoalsModal';
 import { DecksView } from './components/decks/DecksView';
 import { DesignSystemView } from './components/design-system/DesignSystemView';
 import { Sidebar } from './components/layout/Sidebar';
@@ -13,6 +14,7 @@ import { CustomStudyModal } from './components/study/CustomStudyModal';
 import { VacationModal } from './components/vacation/VacationModal';
 import { IcuRescueModal } from './components/vacation/IcuRescueModal';
 import { SupportPromptModal } from './components/common/SupportPromptModal';
+import { WhatsNewModal } from './components/common/WhatsNewModal';
 import { ZenHomeView } from './components/zen/ZenHomeView';
 import { ZenReviewView } from './components/zen/ZenReviewView';
 import { ZenThresholdOverlay } from './components/zen/ZenThresholdOverlay';
@@ -21,6 +23,15 @@ import { ensureLanguageLoaded, isLanguageLoaded, isRtlLanguage, translate } from
 import { appActions, getAppState, setAppState, showToast, useAppStore } from './stores/useAppStore';
 import { isTypingTarget } from './utils/domTarget';
 import { buildThemeCssVars, resolveThemeMode } from './utils/themeTokens';
+import {
+  shouldTriggerWorkspaceSupportPrompt,
+  SUPPORT_PROMPT_WORKSPACE_SETTLE_MS,
+} from './utils/supportPrompt';
+import {
+  CURRENT_WHATS_NEW_ID,
+  shouldAutoOpenWhatsNew,
+  WHATS_NEW_SETTLE_MS,
+} from './utils/whatsNew';
 import { isThemeViewTransitionActive } from './utils/viewTransition';
 import { isZenBlockedGlobalShortcut } from './utils/zenMode';
 
@@ -31,6 +42,8 @@ export const App: React.FC = () => {
   const {
     activeTab,
     profileGeneration,
+    isInitialSyncing,
+    syncing,
     inReviewMode,
     zenMode,
     cmdKOpen,
@@ -41,7 +54,16 @@ export const App: React.FC = () => {
     icuModalOpen,
     customStudyModalOpen,
     supportPromptModalOpen,
+    whatsNewModalOpen,
+    whatsNewHydrated,
+    whatsNewShownThisSession,
+    lastSeenWhatsNewId,
+    studyGoalsModalOpen,
     inlineEditing,
+    supportPrompt,
+    supportPromptTaskCompleted,
+    dashboard,
+    envInfo,
     theme,
     systemDark,
     accentColor,
@@ -49,6 +71,9 @@ export const App: React.FC = () => {
     toastMessage,
     dayBoundary,
   } = useAppStore();
+
+  const workspacePromptTriggeredRef = useRef(false);
+  const whatsNewAutoTriggeredRef = useRef(false);
 
   const resolvedTheme = resolveThemeMode(theme, systemDark);
   const themeVars = useMemo(
@@ -138,7 +163,9 @@ export const App: React.FC = () => {
       // skip the paired duplicate `collection-updated` event emitted by `_on_sync_did_finish`.
       const detail = (e as CustomEvent)?.detail;
       if (detail?.source === 'sync') return;
-      appActions.initFromAnki(true);
+      appActions.initFromAnki(true, {
+        syncNativeActiveDeck: detail?.source === 'show_modern_ui',
+      });
     };
 
     const onAnkiToast = (e: Event) => {
@@ -271,6 +298,187 @@ export const App: React.FC = () => {
     };
   }, [dayBoundary?.available, dayBoundary?.dayCutoff, dayBoundary?.schedToday]);
 
+  // What's New feature showcase: waits until initial sync settles cleanly on Dashboard
+  // with no active dialogs/overlays or typing focus, then opens once per release highlight ID.
+  useEffect(() => {
+    if (whatsNewAutoTriggeredRef.current) return;
+    const isBusyOrOverlayOpen =
+      inlineEditing ||
+      cmdKOpen ||
+      quickAddOpen ||
+      Boolean(editingCardData) ||
+      settingsOpen ||
+      vacationModalOpen ||
+      icuModalOpen ||
+      customStudyModalOpen ||
+      supportPromptModalOpen ||
+      whatsNewModalOpen ||
+      studyGoalsModalOpen;
+    const eligible = shouldAutoOpenWhatsNew({
+      lastSeenId: lastSeenWhatsNewId,
+      currentId: CURRENT_WHATS_NEW_ID,
+      hydrated: whatsNewHydrated,
+      isInitialSyncing,
+      syncing,
+      activeTab,
+      inReviewMode,
+      zenMode,
+      isBusyOrOverlayOpen,
+      hasShownThisSession: whatsNewShownThisSession,
+    });
+    if (!eligible) return;
+
+    const timer = window.setTimeout(() => {
+      const live = getAppState();
+      const hasNativeDialogOpen =
+        typeof document !== 'undefined' && Boolean(document.querySelector('dialog[open]'));
+      const typingNow =
+        typeof document !== 'undefined' && isTypingTarget(document.activeElement);
+      const stillBusy =
+        live.inlineEditing ||
+        live.cmdKOpen ||
+        live.quickAddOpen ||
+        Boolean(live.editingCardData) ||
+        live.settingsOpen ||
+        live.vacationModalOpen ||
+        live.icuModalOpen ||
+        live.customStudyModalOpen ||
+        live.supportPromptModalOpen ||
+        live.whatsNewModalOpen ||
+        live.studyGoalsModalOpen ||
+        hasNativeDialogOpen ||
+        typingNow;
+      if (
+        !shouldAutoOpenWhatsNew({
+          lastSeenId: live.lastSeenWhatsNewId,
+          currentId: CURRENT_WHATS_NEW_ID,
+          hydrated: live.whatsNewHydrated,
+          isInitialSyncing: live.isInitialSyncing,
+          syncing: live.syncing,
+          activeTab: live.activeTab,
+          inReviewMode: live.inReviewMode,
+          zenMode: live.zenMode,
+          isBusyOrOverlayOpen: stillBusy,
+          hasShownThisSession: live.whatsNewShownThisSession,
+        })
+      ) {
+        return;
+      }
+      whatsNewAutoTriggeredRef.current = true;
+      appActions.openWhatsNewModal(false);
+    }, WHATS_NEW_SETTLE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    activeTab,
+    isInitialSyncing,
+    syncing,
+    inReviewMode,
+    zenMode,
+    inlineEditing,
+    cmdKOpen,
+    quickAddOpen,
+    editingCardData,
+    settingsOpen,
+    vacationModalOpen,
+    icuModalOpen,
+    customStudyModalOpen,
+    supportPromptModalOpen,
+    whatsNewModalOpen,
+    whatsNewHydrated,
+    whatsNewShownThisSession,
+    lastSeenWhatsNewId,
+    studyGoalsModalOpen,
+  ]);
+
+  // Calm Dashboard support prompt trigger for search, creation, organization, and partial-review users:
+  // waits until user settles back onto Dashboard with zero open dialogs/overlays/typing targets.
+  useEffect(() => {
+    if (workspacePromptTriggeredRef.current) return;
+    if (whatsNewModalOpen || whatsNewShownThisSession) return;
+    if (activeTab !== 'dashboard' || inReviewMode || zenMode) return;
+    const isBusyOrOverlayOpen =
+      isInitialSyncing ||
+      syncing ||
+      inlineEditing ||
+      cmdKOpen ||
+      quickAddOpen ||
+      Boolean(editingCardData) ||
+      settingsOpen ||
+      vacationModalOpen ||
+      icuModalOpen ||
+      customStudyModalOpen ||
+      supportPromptModalOpen ||
+      whatsNewModalOpen ||
+      whatsNewShownThisSession ||
+      studyGoalsModalOpen;
+    const eligible = shouldTriggerWorkspaceSupportPrompt({
+      state: supportPrompt,
+      streakDays: dashboard.streak?.current ?? 0,
+      hasCompletedTaskInSession: supportPromptTaskCompleted,
+      zenMode,
+      inReviewMode,
+      isBusyOrOverlayOpen,
+      studioVersion: envInfo.studioVersion || '',
+    });
+    if (!eligible) return;
+
+    const timer = window.setTimeout(() => {
+      const live = getAppState();
+      const hasNativeDialogOpen =
+        typeof document !== 'undefined' && Boolean(document.querySelector('dialog[open]'));
+      const typingNow =
+        typeof document !== 'undefined' && isTypingTarget(document.activeElement);
+      const stillBusy =
+        live.isInitialSyncing ||
+        live.syncing ||
+        live.inlineEditing ||
+        live.cmdKOpen ||
+        live.quickAddOpen ||
+        Boolean(live.editingCardData) ||
+        live.settingsOpen ||
+        live.vacationModalOpen ||
+        live.icuModalOpen ||
+        live.customStudyModalOpen ||
+        live.supportPromptModalOpen ||
+        live.whatsNewModalOpen ||
+        live.whatsNewShownThisSession ||
+        live.studyGoalsModalOpen ||
+        hasNativeDialogOpen ||
+        typingNow;
+      if (live.activeTab !== 'dashboard' || live.inReviewMode || live.zenMode || stillBusy) {
+        return;
+      }
+      workspacePromptTriggeredRef.current = true;
+      setAppState({ supportPromptTaskCompleted: false });
+      appActions.openSupportPromptModal(false, 'workspace');
+    }, SUPPORT_PROMPT_WORKSPACE_SETTLE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    activeTab,
+    isInitialSyncing,
+    syncing,
+    inReviewMode,
+    zenMode,
+    inlineEditing,
+    cmdKOpen,
+    quickAddOpen,
+    editingCardData,
+    settingsOpen,
+    vacationModalOpen,
+    icuModalOpen,
+    customStudyModalOpen,
+    supportPromptModalOpen,
+    whatsNewModalOpen,
+    whatsNewShownThisSession,
+    studyGoalsModalOpen,
+    supportPrompt,
+    supportPromptTaskCompleted,
+    dashboard.streak?.current,
+    envInfo.studioVersion,
+  ]);
+
   // Global keyboard shortcuts:
   // - Cmd+Shift+Z / Ctrl+Shift+Z: Toggle Minimalist Zen Mode
   // - Cmd+K / Ctrl+K: Search Palette (suppressed in Zen Mode)
@@ -306,7 +514,9 @@ export const App: React.FC = () => {
           !vacationModalOpen &&
           !icuModalOpen &&
           !customStudyModalOpen &&
-          !supportPromptModalOpen
+          !supportPromptModalOpen &&
+          !whatsNewModalOpen &&
+          !studyGoalsModalOpen
         ) {
           e.preventDefault();
           appActions.toggleZenMode();
@@ -329,15 +539,32 @@ export const App: React.FC = () => {
         return;
       }
 
+      const hasNativeDialogOpen =
+        typeof document !== 'undefined' && Boolean(document.querySelector('dialog[open]'));
+      const hasBlockingOverlayOpen =
+        hasNativeDialogOpen ||
+        quickAddOpen ||
+        Boolean(editingCardData) ||
+        vacationModalOpen ||
+        icuModalOpen ||
+        customStudyModalOpen ||
+        supportPromptModalOpen ||
+        whatsNewModalOpen ||
+        studyGoalsModalOpen;
+
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
-        e.preventDefault();
-        appActions.unlockAndOpenDesignSystem();
+        if (!typing && !hasBlockingOverlayOpen && !cmdKOpen && !settingsOpen) {
+          e.preventDefault();
+          appActions.unlockAndOpenDesignSystem();
+        }
         return;
       }
 
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setAppState((prev) => ({ cmdKOpen: !prev.cmdKOpen }));
+        if (cmdKOpen || (!hasBlockingOverlayOpen && !settingsOpen)) {
+          e.preventDefault();
+          setAppState((prev) => ({ cmdKOpen: !prev.cmdKOpen }));
+        }
         return;
       }
 
@@ -354,13 +581,8 @@ export const App: React.FC = () => {
           !inReviewMode &&
           !inlineEditing &&
           !cmdKOpen &&
-          !quickAddOpen &&
-          !editingCardData &&
           !settingsOpen &&
-          !vacationModalOpen &&
-          !icuModalOpen &&
-          !customStudyModalOpen &&
-          !supportPromptModalOpen
+          !hasBlockingOverlayOpen
         ) {
           e.preventDefault();
           appActions.toggleSidebar();
@@ -374,12 +596,14 @@ export const App: React.FC = () => {
         !e.shiftKey &&
         (e.key.toLowerCase() === 'p' || e.key === ',')
       ) {
-        e.preventDefault();
-        setAppState((prev) =>
-          prev.settingsOpen
-            ? { settingsOpen: false }
-            : { settingsOpen: true, settingsInitialTab: 'appearance' }
-        );
+        if (!hasBlockingOverlayOpen && !cmdKOpen) {
+          e.preventDefault();
+          setAppState((prev) =>
+            prev.settingsOpen
+              ? { settingsOpen: false }
+              : { settingsOpen: true, settingsInitialTab: 'appearance' }
+          );
+        }
         return;
       }
 
@@ -388,14 +612,14 @@ export const App: React.FC = () => {
         !typing &&
         !zenMode &&
         !inReviewMode &&
+        !inlineEditing &&
         !cmdKOpen &&
-        !quickAddOpen &&
         !settingsOpen &&
-        !supportPromptModalOpen &&
+        !hasBlockingOverlayOpen &&
         e.key.toLowerCase() === 'n'
       ) {
         e.preventDefault();
-        setAppState({ quickAddOpen: true });
+        appActions.openQuickAdd();
         return;
       }
 
@@ -403,10 +627,10 @@ export const App: React.FC = () => {
       if (
         !typing &&
         !inReviewMode &&
+        !inlineEditing &&
         !cmdKOpen &&
-        !quickAddOpen &&
         !settingsOpen &&
-        !supportPromptModalOpen &&
+        !hasBlockingOverlayOpen &&
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&
@@ -432,6 +656,8 @@ export const App: React.FC = () => {
     icuModalOpen,
     customStudyModalOpen,
     supportPromptModalOpen,
+    whatsNewModalOpen,
+    studyGoalsModalOpen,
   ]);
 
   const rootBg =
@@ -496,6 +722,12 @@ export const App: React.FC = () => {
 
           {/* Celebratory AnkiWeb Support & Feedback Modal */}
           <SupportPromptModal />
+
+          {/* What's New Feature Showcase Modal */}
+          <WhatsNewModal />
+
+          {/* Study Countdowns & Exam Pacing Modal */}
+          <StudyGoalsModal />
         </>
       )}
 

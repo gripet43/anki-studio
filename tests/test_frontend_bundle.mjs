@@ -64,6 +64,12 @@ const editorSrc = readText(
   path.resolve(ADDON_ROOT, 'frontend/src/components/quick-add/CardEditorModal.tsx'));
 const appSrc = readText(
   path.resolve(ADDON_ROOT, 'frontend/src/App.tsx'));
+const decksSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/decks/DecksView.tsx'));
+const deckOrderUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/deckOrder.ts'));
+const librarySelectionUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/librarySelection.ts'));
 
 function assert(condition, msg) {
   if (!condition) {
@@ -1544,47 +1550,41 @@ assert(
   'Item #55: Local profile avatar isolation, sanitization, safe crop/render, i18n keys, unit spec wiring, and built web/ bundle artifact must remain intact (rebuild with `cd frontend && npm run build`)'
 );
 
-// Item #56: 首页标题栏 Alpha 蒙版水彩位图水印与 1x/2x AVIF/WebP 构建产物守卫
-const GREETING_THEMES = ['emerald', 'teal', 'amber', 'rose', 'violet', 'cyan', 'slate'];
+// Item #56: 首页标题栏统一伴读小猫 Alpha 蒙版水印与 1x/2x PNG 构建产物守卫
 const greetingAssetSrcDir = path.resolve(ADDON_ROOT, 'frontend/src/assets/illustrations/greeting');
 const webAssetsDir = path.resolve(ADDON_ROOT, 'web/assets');
-for (const theme of GREETING_THEMES) {
-  for (const density of ['1x', '2x']) {
-    for (const ext of ['avif', 'webp']) {
-      const file = `greeting-${theme}-${density}.${ext}`;
-      assert(
-        fs.existsSync(path.join(greetingAssetSrcDir, file)),
-        `Item #56: Missing source greeting watermark asset: ${file}`
-      );
-      assert(
-        fs.existsSync(path.join(webAssetsDir, file)),
-        `Item #56: Missing built web/assets greeting watermark asset: ${file} (run \`cd frontend && npm run build\`)`
-      );
-    }
-  }
+for (const density of ['1x', '2x']) {
+  const file = `greeting-unified-${density}.png`;
   assert(
-    cssBundle.includes(`data-accent=${theme}`) || cssBundle.includes(`data-accent="${theme}"`),
-    `Item #56: Compiled web/assets/index.css is missing greeting watermark rule for accent "${theme}"`
+    fs.existsSync(path.join(greetingAssetSrcDir, file)),
+    `Item #56: Missing source greeting watermark asset: ${file}`
+  );
+  assert(
+    fs.existsSync(path.join(webAssetsDir, file)),
+    `Item #56: Missing built web/assets greeting watermark asset: ${file} (run \`cd frontend && npm run build\`)`
   );
 }
 assert(
   cssBundle.includes('.greeting-watermark-stage') &&
     cssBundle.includes('.greeting-watermark-glyph') &&
+    cssBundle.includes('greeting-unified-2x.png') &&
     cssBundle.includes('opacity:.44') &&
     cssBundle.includes('opacity:.52') &&
     cssBundle.includes('forced-colors:active') &&
     !cssBundle.includes('__VITE_ASSET__') &&
     !cssBundle.includes('./assets/illustrations/greeting/'),
-  'Item #56: Compiled web/assets/index.css must include greeting watermark mask rules, 0.44/0.52 opacities, forced-colors rule, and clean resolved URLs'
+  'Item #56: Compiled web/assets/index.css must include unified greeting watermark mask rules, 0.44/0.52 opacities, forced-colors rule, and clean resolved URLs'
 );
 
-// Item #57: 设置「显示插画」开关与前后端偏好持久化、全插画门控联查守卫
+// Item #57: 设置「显示插画」开关与前后端偏好持久化、全插画门控联查守卫（全套 8 色默认开启、支持随时关闭）
 assert(
   routerPySrc.includes('"showIllustrations"') &&
     routerPySrc.includes('"show_illustrations"') &&
     deckSrc.includes('"showIllustrations"') &&
+    deckSrc.includes('def _resolve_show_illustrations') &&
     pycmdSrc.includes('showIllustrations?: boolean') &&
     storeSrc.includes('showIllustrations: true') &&
+    storeSrc.includes('defaultShowIllustrationsForAccent') &&
     settingsSrc.includes("t('settingsShowIllustrationsLabel')") &&
     settingsSrc.includes('anki-switch-sm') &&
     translationsSrc.includes('settingsShowIllustrationsLabel: "显示插画"') &&
@@ -1592,7 +1592,7 @@ assert(
     jsBundle.includes('settingsShowIllustrationsLabel') &&
     (cssBundle.includes('.anki-switch-sm[data-switch-fallback=true]') ||
       cssBundle.includes('.anki-switch-sm[data-switch-fallback="true"]')),
-  'Item #57: Show Illustrations toggle switch must wire through backend prefs, store, SettingsModal, i18n, and built web/ bundle (rebuild with `cd frontend && npm run build`)'
+  'Item #57: Show Illustrations toggle switch must wire through backend prefs, per-accent default helper, store, SettingsModal, i18n, and built web/ bundle (rebuild with `cd frontend && npm run build`)'
 );
 
 // Item #58: 复习模式显式撤销按钮与重置进度收敛进「···」抽屉 2×3 网格并与统一撤销栈联动守卫
@@ -1658,29 +1658,25 @@ assert(
   'Item #60: Reviewer audio popover must match Display popover surface tokens, bordered header, .anki-switch-sm toggles, and .reviewer-popover-link footer button (rebuild with `cd frontend && npm run build`)'
 );
 
-// Item #61: 位点 C/D1/D2 单色细线淡墨 Alpha 蒙版位图插画与 1x/2x AVIF/WebP 构建产物守卫
+// Item #61: 位点 C/D1/D2 统一单色稚拙手绘 Alpha 蒙版位图插画与 1x/2x PNG 构建产物守卫
 const PLACEMENT_ASSETS = [
   { subdir: 'corner', prefix: 'corner-left' },
   { subdir: 'corner', prefix: 'corner-right' },
   { subdir: 'celebration', prefix: 'celebration' },
   { subdir: 'empty', prefix: 'empty' },
 ];
-for (const theme of GREETING_THEMES) {
-  for (const { subdir, prefix } of PLACEMENT_ASSETS) {
-    const assetSrcDir = path.resolve(ADDON_ROOT, `frontend/src/assets/illustrations/${subdir}`);
-    for (const density of ['1x', '2x']) {
-      for (const ext of ['avif', 'webp']) {
-        const file = `${prefix}-${theme}-${density}.${ext}`;
-        assert(
-          fs.existsSync(path.join(assetSrcDir, file)),
-          `Item #61: Missing source placement asset: ${subdir}/${file}`
-        );
-        assert(
-          fs.existsSync(path.join(webAssetsDir, file)),
-          `Item #61: Missing built web/assets placement asset: ${file} (run \`cd frontend && npm run build\`)`
-        );
-      }
-    }
+for (const { subdir, prefix } of PLACEMENT_ASSETS) {
+  const assetSrcDir = path.resolve(ADDON_ROOT, `frontend/src/assets/illustrations/${subdir}`);
+  for (const density of ['1x', '2x']) {
+    const file = `${prefix}-unified-${density}.png`;
+    assert(
+      fs.existsSync(path.join(assetSrcDir, file)),
+      `Item #61: Missing source placement asset: ${subdir}/${file}`
+    );
+    assert(
+      fs.existsSync(path.join(webAssetsDir, file)),
+      `Item #61: Missing built web/assets placement asset: ${file} (run \`cd frontend && npm run build\`)`
+    );
   }
 }
 assert(
@@ -1965,6 +1961,9 @@ assert(
     !supportModalSrc.includes('role="dialog"') &&
     !supportModalSrc.includes('aria-modal') &&
     supportModalSrc.includes('support-dialog') &&
+    supportModalSrc.includes('ThanksHeartIllustration') &&
+    supportModalSrc.includes('CelebrationIllustration') &&
+    supportModalSrc.includes('support-like-step-note') &&
     supportModalSrc.includes('support-like-hero-badge') &&
     supportModalSrc.includes('support-like-hero-emoji') &&
     supportModalSrc.includes('support-heart-svg') &&
@@ -1981,6 +1980,7 @@ assert(
     indexCssSrc.includes('dialog.support-dialog::backdrop') &&
     indexCssSrc.includes('transition-behavior: allow-discrete;') &&
     cssBundle.includes('support-dialog') &&
+    cssBundle.includes('support-like-step-note') &&
     cssBundle.includes('support-like-hero-badge') &&
     cssBundle.includes('support-like-hero-emoji') &&
     cssBundle.includes('support-heart-svg') &&
@@ -1989,11 +1989,12 @@ assert(
     !cssBundle.includes('support-ankiweb-guide') &&
     !cssBundle.includes('.reviewer-support-note') &&
     jsBundle.includes('support-dialog') &&
+    jsBundle.includes('support-like-step-note') &&
     jsBundle.includes('support-like-hero-badge') &&
     jsBundle.includes('support-heart-svg') &&
     jsBundle.includes('support-rate-inline-badge') &&
     jsBundle.includes('aboutAnkiwebLikeHint'),
-  'SupportPromptModal must use native <dialog closedby="closerequest"> with emoji thumbs-up hero, merged Rate This CTA button, no redundant Maybe Later or dev Dashboard test button, and clean AnkiWeb URL in both source and compiled web/'
+  'SupportPromptModal must use native <dialog closedby="closerequest"> with mascot illustrations on like/thanks stages, fallback emoji badge when illustrations are off, micro-guide Rate This pill, no redundant Maybe Later or dev Dashboard test button, and clean AnkiWeb URL in both source and compiled web/'
 );
 
 const linuxSandboxFrameSrc = readText(
@@ -2006,6 +2007,336 @@ assert(
     cssBundle.includes('Noto Color Emoji') &&
     linuxSandboxFrameSrc.includes('Noto Sans CJK SC'),
   'Linux compatibility guards (Wayland/X11 drag fallback skip, CJK & Color Emoji font fallbacks) must exist in source and compiled web/'
+);
+
+const reviewerHeaderDragMatches = reviewerSrc.match(
+  /<header[\s\S]{0,160}onMouseDown=\{startWindowDrag\}[\s\S]{0,160}onDoubleClick=\{handleWindowDoubleClick\}[\s\S]{0,200}reviewer-header/g
+);
+assert(
+  windowDragSrc.includes('[popover]') &&
+    windowDragSrc.includes('[role="dialog"]') &&
+    Array.isArray(reviewerHeaderDragMatches) &&
+    reviewerHeaderDragMatches.length >= 2 &&
+    reviewerSrc.includes('isSideStageTopDragTarget') &&
+    decksViewSrc.includes('onMouseDown={startWindowDrag}') &&
+    decksViewSrc.includes('onDoubleClick={handleWindowDoubleClick}') &&
+    statsViewSrc.includes('onMouseDown={startWindowDrag}') &&
+    statsViewSrc.includes('onDoubleClick={handleWindowDoubleClick}'),
+  'ReviewerView (active + session-complete headers + side-stage top strip), DecksView, and StatsView headers must bind window drag + double-click maximize with popover protection'
+);
+
+const reviewServicePySrc = readText(
+  path.resolve(ADDON_ROOT, 'bridge/review_service.py')
+);
+const searchServicePySrc = readText(
+  path.resolve(ADDON_ROOT, 'bridge/search_service.py')
+);
+assert(
+  mediaUtilsPySrc.includes('def extract_model_css_script_html') &&
+    mediaUtilsPySrc.includes('def looks_like_opaque_ciphertext') &&
+    reviewServicePySrc.includes('"sandboxHeadHtml"') &&
+    searchServicePySrc.includes('looks_like_opaque_ciphertext') &&
+    sandboxFrameSrc.includes('headHtml?: string;') &&
+    reviewerSrc.includes('headHtml={currentCard.sandboxHeadHtml') &&
+    zenReviewSrc.includes('headHtml={currentCard.sandboxHeadHtml') &&
+    jsBundle.includes('sandboxHeadHtml'),
+  'CSS head-script extraction (sandboxHeadHtml) and opaque ciphertext placeholder must be wired across backend, ReviewerView, ZenReviewView, SandboxCardFrame, and compiled web/'
+);
+
+const vacationServicePySrc = readText(
+  path.resolve(ADDON_ROOT, 'bridge/vacation_service.py')
+);
+const vacationModalSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/vacation/VacationModal.tsx')
+);
+assert(
+  vacationServicePySrc.includes('def _persist_deck_config') &&
+    vacationServicePySrc.includes('def inspect_pending_limit_restore') &&
+    vacationServicePySrc.includes('def restore_vacation_limits') &&
+    routerPySrc.includes('def action_restore_vacation_limits') &&
+    storeSrc.includes('restore_vacation_limits') &&
+    vacationModalSrc.includes('vacationLimitRestoreWarningTitle') &&
+    dashboardSrc.includes('vacationLimitRestoreDashboardPill') &&
+    jsBundle.includes('restore_vacation_limits') &&
+    jsBundle.includes('vacationLimitRestoreWarningTitle'),
+  'Vacation limit restore error reporting, update_config persistence, and manual retry UI must be wired across backend, VacationModal, DashboardView, and compiled web/'
+);
+
+const studyGoalsModalSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/dashboard/StudyGoalsModal.tsx')
+);
+const studyGoalsUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/studyGoals.ts')
+);
+const studyGoalsCssBlock = indexCssSrc.slice(
+  indexCssSrc.indexOf('/* Study Goals Native Dialog'),
+  indexCssSrc.indexOf('/* Support Prompt Native Dialog')
+);
+assert(
+  studyGoalsModalSrc.includes("isFormDirty ? 'none' : 'closerequest'") &&
+    studyGoalsModalSrc.includes('closedby: dialogClosedBy') &&
+    studyGoalsModalSrc.includes('className="study-goals-dialog"') &&
+    studyGoalsModalSrc.includes('study-goals-stepper') &&
+    studyGoalsModalSrc.includes("aria-current={isCurrent ? 'step' : undefined}") &&
+    studyGoalsModalSrc.includes('<output') &&
+    studyGoalsModalSrc.includes('study-goal-timeline') &&
+    studyGoalsModalSrc.includes('study-goal-range-slider') &&
+    studyGoalsModalSrc.includes('study-goal-breakdown-details') &&
+    studyGoalsModalSrc.includes('<search className="study-goal-deck-search') &&
+    studyGoalsModalSrc.includes('el.indeterminate = isIndeterminate') &&
+    studyGoalsModalSrc.includes('studyGoalUnsavedPrompt') &&
+    studyGoalsModalSrc.includes('CountdownCreatedIllustration') &&
+    studyGoalsModalSrc.includes('study-goal-created-stage') &&
+    studyGoalsUtilSrc.includes('selectPrimaryStudyGoal') &&
+    studyGoalsUtilSrc.includes('computeLiveGoalPreview') &&
+    studyGoalsUtilSrc.includes('buildStudyGoalTimelineSegments') &&
+    dashboardSrc.includes('dashboard-goal-pill') &&
+    dashboardSrc.includes('dashboard-goal-empty-trigger') &&
+    storeSrc.includes('save_study_goals') &&
+    storeSrc.includes('applyStudyGoalDeckLimit') &&
+    studyGoalsCssBlock.includes('dialog.study-goals-dialog:modal') &&
+    studyGoalsCssBlock.includes('.study-goal-deck-checkbox:indeterminate') &&
+    studyGoalsCssBlock.includes('overflow: visible;') &&
+    !studyGoalsCssBlock.includes('transform: translateY(0) scale(1)') &&
+    !studyGoalsCssBlock.includes('backdrop-filter') &&
+    cssBundle.includes('study-goals-dialog') &&
+    cssBundle.includes('study-goals-stepper') &&
+    cssBundle.includes('study-goal-timeline') &&
+    cssBundle.includes('study-goal-range-slider') &&
+    cssBundle.includes('study-goal-deck-search') &&
+    cssBundle.includes('study-goal-created-stage') &&
+    cssBundle.includes('countdown-illustration-glyph') &&
+    cssBundle.includes('countdown-unified-2x.png') &&
+    cssBundle.includes('greeting-watermark-glyph--done') &&
+    cssBundle.includes('greeting-done-unified-2x.png') &&
+    cssBundle.includes('vacation-illustration-glyph') &&
+    cssBundle.includes('vacation-unified-2x.png') &&
+    cssBundle.includes('search-empty-illustration-glyph') &&
+    cssBundle.includes('search-empty-unified-2x.png') &&
+    cssBundle.includes('rescue-illustration-glyph') &&
+    cssBundle.includes('rescue-unified-2x.png') &&
+    cssBundle.includes('stats-empty-illustration-glyph') &&
+    cssBundle.includes('stats-empty-unified-2x.png') &&
+    cssBundle.includes('thanks-illustration-glyph') &&
+    cssBundle.includes('thanks-unified-2x.png') &&
+    cssBundle.includes('dashboard-goal-pill') &&
+    jsBundle.includes('study-goals-dialog') &&
+    jsBundle.includes('study-goals-stepper') &&
+    jsBundle.includes('study-goal-timeline') &&
+    jsBundle.includes('study-goal-created-stage') &&
+    jsBundle.includes('countdown-illustration-glyph') &&
+    jsBundle.includes('vacation-illustration-glyph') &&
+    jsBundle.includes('search-empty-illustration-glyph') &&
+    jsBundle.includes('rescue-illustration-glyph') &&
+    jsBundle.includes('stats-empty-illustration-glyph') &&
+    jsBundle.includes('thanks-illustration-glyph') &&
+    jsBundle.includes('studyGoalUnsavedPrompt') &&
+    jsBundle.includes('dashboard-goal-pill') &&
+    jsBundle.includes('save_study_goals'),
+  'StudyGoalsModal (with low-cognitive-load 3-step wizard, dirty cancel guard, deck search, indeterminate checkboxes, timeline, range slider & live <output> forecast), Dashboard countdown capsule & empty trigger, and store IPC actions must exist in source and compiled web/'
+);
+
+// Qt6 macOS crash guardrail: ban native <input type="date|time|datetime-local|month|week"> and showPicker()
+// (Blink PagePopup exposes QAccessible::TableCellInterface with null table(), crashing libqcocoa with SIGSEGV)
+const datePickerSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/common/StudioDatePicker.tsx')
+);
+const datePickerUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/datePicker.ts')
+);
+const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+const datePickerCode = stripComments(datePickerSrc);
+const studyGoalsCode = stripComments(studyGoalsModalSrc);
+assert(
+  datePickerCode.includes('useFloatingPosition') &&
+    datePickerCode.includes("getClosestFromTarget(triggerEl, 'dialog[open]')") &&
+    datePickerCode.includes('ui-datepicker-popover') &&
+    !datePickerCode.includes('<table') &&
+    !datePickerCode.includes('role="grid"') &&
+    !datePickerCode.includes('role="gridcell"') &&
+    !datePickerCode.includes('showPicker') &&
+    datePickerUtilSrc.includes('buildCalendarMonthCells') &&
+    studyGoalsCode.includes('<StudioDatePicker') &&
+    !studyGoalsCode.includes('type="date"') &&
+    !studyGoalsCode.includes('showPicker') &&
+    cssBundle.includes('ui-datepicker-popover') &&
+    jsBundle.includes('ui-datepicker-popover'),
+  'StudioDatePicker must replace native <input type="date">/showPicker() with pure CSS Grid buttons (zero table/gridcell roles) across source and compiled web/'
+);
+
+const allComponentFiles = (() => {
+  const out = [];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.name.endsWith('.tsx')) out.push(full);
+    }
+  };
+  walk(path.resolve(ADDON_ROOT, 'frontend/src/components'));
+  return out;
+})();
+for (const file of allComponentFiles) {
+  const src = stripComments(readText(file));
+  const rel = path.relative(ADDON_ROOT, file);
+  assert(
+    !/type=["'](date|time|datetime-local|month|week)["']/.test(src) && !src.includes('.showPicker('),
+    `${rel} must use <StudioDatePicker> instead of native date/time input or showPicker() (prevents macOS Qt6 libqcocoa SIGSEGV)`
+  );
+}
+
+// Regression guard: finishing the last card must never flash either (a) the finished card rebounding
+// during async native IPC (`answer_card` + `continueReviewSession`) or (b) the underlying workspace
+// bleeding through a `ui-view-enter` opacity:0 fullscreen backdrop on the Session Complete screen.
+assert(
+  reviewerSrc.includes('const cardInstanceKey =') &&
+    reviewerSrc.includes('pendingSwipe && pendingSwipe.cardKey === cardInstanceKey') &&
+    reviewerSrc.includes('await appActions.answerCurrentCard(ease)') &&
+    !reviewerSrc.includes('fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ui-view-enter') &&
+    reviewerSrc.includes('reviewer-card-shell reviewer-complete-card ui-card-enter') &&
+    zenReviewSrc.includes('const cardInstanceKey =') &&
+    zenReviewSrc.includes('dissolvingCardKey && dissolvingCardKey === cardInstanceKey') &&
+    zenReviewSrc.includes('await appActions.answerCurrentCard(ease') &&
+    !zenReviewSrc.includes('zen-sanctuary-bg zen-review-shell fixed inset-0 z-30 flex flex-col select-none overflow-hidden ui-view-enter') &&
+    zenReviewSrc.includes('zen-complete-stage ui-view-enter') &&
+    jsBundle.includes('reviewer-complete-card ui-card-enter') &&
+    jsBundle.includes('zen-complete-stage ui-view-enter'),
+  'ReviewerView and ZenReviewView must hold finished-card exit state across async answerCurrentCard IPC and keep completion fullscreen backdrops opaque without ui-view-enter'
+);
+
+// Deck Management drag-to-reorder + Reset order regression guard (Pointer Events + Profile-scoped deckOrderIds)
+assert(
+  deckOrderUtilSrc.includes('applyDeckOrder') &&
+    deckOrderUtilSrc.includes('resolveDropSiblingTarget') &&
+    decksSrc.includes('deck-drag-handle') &&
+    decksSrc.includes('data-deck-row-id') &&
+    decksSrc.includes('deck-reset-order-btn') &&
+    decksSrc.includes('aria-live="polite"') &&
+    !decksSrc.includes('draggable=') &&
+    storeSrc.includes('deckOrderIds') &&
+    storeSrc.includes('reorderDecks') &&
+    storeSrc.includes('resetDeckOrder') &&
+    cssBundle.includes('deck-drag-handle') &&
+    cssBundle.includes('deck-drop-before') &&
+    cssBundle.includes('deck-drop-after') &&
+    cssBundle.includes('deck-reset-order-btn') &&
+    jsBundle.includes('deck-drag-handle') &&
+    jsBundle.includes('deck-reset-order-btn') &&
+    jsBundle.includes('deckOrderIds'),
+  'DecksView drag-to-reorder handle, subtree drop indicators, reset order button, and store deckOrderIds persistence must exist in source and compiled web/ without HTML5 draggable'
+);
+
+// Library multi-select "Select All" + cross-page "Select all matching" regression guard
+assert(
+  librarySelectionUtilSrc.includes('computeLibrarySelectionState') &&
+    librarySelectionUtilSrc.includes('toggleSelectAllVisible') &&
+    librarySrc.includes('library-selection-bar') &&
+    librarySrc.includes('library-select-all-toggle') &&
+    librarySrc.includes('library-select-all-matching-btn') &&
+    librarySrc.includes('tableHeaderCheckboxRef') &&
+    librarySrc.includes('selectAllFilteredLibraryCards') &&
+    storeSrc.includes('select_filtered_card_ids') &&
+    storeSrc.includes('toggleSelectAllVisibleCards') &&
+    cssBundle.includes('library-selection-bar') &&
+    cssBundle.includes('library-select-all-matching-btn') &&
+    jsBundle.includes('library-selection-bar') &&
+    jsBundle.includes('select_filtered_card_ids'),
+  'LibraryView multi-select Select All bar, table header tri-state checkbox, cross-page select_filtered_card_ids bridge action, and styles must exist in source and compiled web/'
+);
+
+// What's New illustrated splash modal, arbitration, replay entry & mask illustrations regression guard
+const whatsNewUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/whatsNew.ts')
+);
+const whatsNewModalSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/common/WhatsNewModal.tsx')
+);
+const whatsNewCssBlock = indexCssSrc.slice(
+  indexCssSrc.indexOf("/* What's New Native Dialog"),
+  indexCssSrc.indexOf('.reviewer-complete-btn--primary:focus-visible')
+);
+assert(
+  whatsNewUtilSrc.includes("CURRENT_WHATS_NEW_ID = '1.8-highlights'") &&
+    whatsNewUtilSrc.includes('shouldAutoOpenWhatsNew') &&
+    whatsNewModalSrc.includes('<dialog') &&
+    whatsNewModalSrc.includes("closedby: 'none'") &&
+    !whatsNewModalSrc.includes('whats-new-icon-btn') &&
+    whatsNewModalSrc.includes('e.preventDefault()') &&
+    !whatsNewModalSrc.includes('role="dialog"') &&
+    !whatsNewModalSrc.includes('aria-modal') &&
+    whatsNewModalSrc.includes('WhatsNewSlideIllustration') &&
+    whatsNewModalSrc.includes('runWhatsNewSlideTransition') &&
+    whatsNewModalSrc.includes('whats-new-viewport') &&
+    appSrc.includes('WhatsNewModal') &&
+    appSrc.includes('shouldAutoOpenWhatsNew') &&
+    appSrc.includes('whatsNewShownThisSession') &&
+    reviewerSrc.includes('whatsNewShownThisSession') &&
+    settingsSrc.includes('data-whats-new-replay="settings-about"') &&
+    storeSrc.includes('openWhatsNewModal') &&
+    !whatsNewModalSrc.includes('whats-new-cta-btn') &&
+    !storeSrc.includes('triggerWhatsNewCta') &&
+    storeSrc.includes('lastSeenWhatsNewId') &&
+    whatsNewCssBlock.includes('dialog.whats-new-dialog:modal') &&
+    whatsNewCssBlock.includes('active-view-transition-type(whats-new-forward)') &&
+    whatsNewCssBlock.includes('active-view-transition-type(whats-new-backward)') &&
+    whatsNewCssBlock.includes('view-transition-name: whats-new-art') &&
+    !whatsNewCssBlock.includes('backdrop-filter') &&
+    cssBundle.includes('whats-new-dialog') &&
+    cssBundle.includes('whats-new-viewport') &&
+    cssBundle.includes('whats-new-where') &&
+    cssBundle.includes('whats-new-custom-study-glyph') &&
+    cssBundle.includes('whats-new-zen-glyph') &&
+    cssBundle.includes('whats-new-study-flow-glyph') &&
+    cssBundle.includes('custom-study-unified-2x.png') &&
+    cssBundle.includes('zen-sound-unified-2x.png') &&
+    cssBundle.includes('study-flow-unified-2x.png') &&
+    jsBundle.includes('whats-new-dialog') &&
+    jsBundle.includes('whatsNewSlide1Title') &&
+    jsBundle.includes('whatsNewSlide1Where'),
+  'WhatsNewModal, auto-open & SupportPrompt mutual-exclusion arbitration, Settings About replay entry, zero-backdrop-filter CSS, and 3 unified cat PNG masks must exist in source and compiled web/'
+);
+
+// Anko (安扣) unified illustration asset guardrail:
+// Every non-zen unified PNG under frontend/src/assets/illustrations/ must be a 4-bit indexed-alpha
+// monochrome mask (bitDepth=4, colorType=3), preventing raw unverified 32-bit RGBA AI outputs from
+// slipping into the repo; AGENTS.md and DESIGN_SYSTEM.md must also keep the Anko visual red lines.
+const illustrationsRoot = path.resolve(ADDON_ROOT, 'frontend/src/assets/illustrations');
+const walkPngs = (dir, acc = []) => {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      if (ent.name === 'zen') continue;
+      walkPngs(full, acc);
+    } else if (ent.isFile() && ent.name.endsWith('.png')) {
+      acc.push(full);
+    }
+  }
+  return acc;
+};
+const ankoPngs = walkPngs(illustrationsRoot);
+assert(ankoPngs.length >= 30, `Expected >= 30 unified Anko illustration PNGs, got ${ankoPngs.length}`);
+for (const pngPath of ankoPngs) {
+  const buf = fs.readFileSync(pngPath);
+  const rel = path.relative(illustrationsRoot, pngPath);
+  assert(
+    buf.length > 26 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47,
+    `Anko guardrail: invalid PNG signature in ${rel}`
+  );
+  const bitDepth = buf[24];
+  const colorType = buf[25];
+  assert(
+    bitDepth === 4 && colorType === 3,
+    `Anko guardrail: ${rel} must be a 4-bit indexed-alpha monochrome mask (bitDepth=4, colorType=3), got bitDepth=${bitDepth}, colorType=${colorType}. Follow docs/DESIGN_SYSTEM.md §2.6!`
+  );
+}
+const agentsMdSrc = readText(path.resolve(ADDON_ROOT, 'AGENTS.md'));
+const designSystemMdSrc = readText(path.resolve(ADDON_ROOT, 'docs/DESIGN_SYSTEM.md'));
+assert(
+  agentsMdSrc.includes('安扣（Anko）') &&
+    agentsMdSrc.includes('严禁画成笑脸') &&
+    designSystemMdSrc.includes('### 2.6 伴读小猫「安扣（Anko）」视觉圣经与防跑偏铁律') &&
+    designSystemMdSrc.includes('倒 V 形小嘴'),
+  'Anko guardrail: AGENTS.md and docs/DESIGN_SYSTEM.md must retain the Anko character visual red lines'
 );
 
 console.log('[Part 1 Guardrails + 9 UX Enhancements Audit Suite] ALL CHECKS PASSED!');

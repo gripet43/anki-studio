@@ -2,6 +2,7 @@ import React, { useId, useMemo, useState } from 'react';
 import { translate } from '../../i18n/translations';
 import { useAppStore } from '../../stores/useAppStore';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
+import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import { HoverCard } from '../common/HoverCard';
 import {
   ChartTooltipContent,
@@ -10,6 +11,10 @@ import {
   type ChartTooltipRow,
 } from '../common/Tooltip';
 import { CheckIcon } from '../common/Icons';
+import {
+  hasIllustrationPack,
+  StatsEmptyIllustration,
+} from '../common/ThemeIllustrations';
 
 const RETENTION_SVG_W = 420;
 const RETENTION_SVG_H = 140;
@@ -149,6 +154,7 @@ export const StatsView: React.FC = () => {
     theme,
     systemDark,
     accentColor,
+    showIllustrations,
     resolvedLang,
     isInitialSyncing,
     syncing,
@@ -474,7 +480,11 @@ export const StatsView: React.FC = () => {
     <div className="flex-1 h-full overflow-y-auto select-none">
       <div className="max-w-[1440px] mx-auto px-6 sm:px-8 py-6 pb-20 space-y-5">
         {/* Minimal Single-Row Header — Zero marketing copy */}
-        <header className="flex flex-wrap items-center justify-between gap-3">
+        <header
+          onMouseDown={startWindowDrag}
+          onDoubleClick={handleWindowDoubleClick}
+          className="flex flex-wrap items-center justify-between gap-3 select-none cursor-default"
+        >
           <div className="flex items-center gap-3 min-w-0">
             <h1 className="text-[20px] font-bold tracking-tight text-[var(--text-primary)]">
               {t('statsPageTitle')}
@@ -907,7 +917,14 @@ export const StatsView: React.FC = () => {
               <div className="h-[140px] rounded-xl animate-skeleton-shimmer opacity-45" />
             ) : !hasRetentionData ? (
               <div className="h-[140px] flex items-center justify-center text-[12px] text-[var(--text-muted)]">
-                --
+                {hasIllustrationPack(accentColor, showIllustrations) ? (
+                  <StatsEmptyIllustration
+                    accentColor={accentColor}
+                    isDark={resolvedTheme === 'dark'}
+                  />
+                ) : (
+                  '--'
+                )}
               </div>
             ) : (
               <div

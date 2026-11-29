@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { callAnki, isAnkiNativeEnv } from '../../bridge/pycmd';
+import { callAnki, isAnkiNativeEnv, type CardSandboxPreviewData } from '../../bridge/pycmd';
+import { SandboxCardFrame } from '../reviewer/SandboxCardFrame';
 import { Tooltip } from '../common/Tooltip';
 import {
   AlertTriangleIcon,
@@ -166,6 +167,7 @@ export const CardEditorModal: React.FC = () => {
   const {
     quickAddOpen,
     editingCardData,
+    activeDeckId,
     decks,
     libraryCards,
     theme,
@@ -180,6 +182,7 @@ export const CardEditorModal: React.FC = () => {
     libraryFrontCardStyles,
     continuousCardCreation,
     showShortcutHints,
+    compatMode,
   } = useAppStore();
 
   const resolvedTheme = resolveThemeMode(theme, systemDark);
@@ -227,6 +230,7 @@ export const CardEditorModal: React.FC = () => {
   const [tagInput, setTagInput] = useState('');
   const [showTagInput, setShowTagInput] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [ioEditorOpen, setIoEditorOpen] = useState(false);
   // 遮挡编辑器产出的原生 Image Occlusion 载荷；有值时正面正文改用摘要展示，
@@ -239,6 +243,7 @@ export const CardEditorModal: React.FC = () => {
   const [previewFlipped, setPreviewFlipped] = useState(false);
   const [previewClozeOrd, setPreviewClozeOrd] = useState<number>(1);
   const [previewReverseDir, setPreviewReverseDir] = useState<'forward' | 'reverse'>('forward');
+  const [ephemeralPreview, setEphemeralPreview] = useState<CardSandboxPreviewData | null>(null);
 
   // Track original snapshot for dirty check
   const [originalSnapshot, setOriginalSnapshot] = useState<{
@@ -326,6 +331,11 @@ export const CardEditorModal: React.FC = () => {
       .catch(() => {});
   }, [quickAddOpen]);
 
+  const latestActiveDeckIdRef = useRef(activeDeckId);
+  latestActiveDeckIdRef.current = activeDeckId;
+  const latestDecksRef = useRef(decks);
+  latestDecksRef.current = decks;
+
   // Initialize data on modal open or card switch
   useEffect(() => {
     if (!quickAddOpen) return;
@@ -396,8 +406,15 @@ export const CardEditorModal: React.FC = () => {
         deckId: initDeckId,
       });
     } else {
-      const fallbackDeckId = decks[0]?.id || '1';
-      setSelectedDeckId(fallbackDeckId);
+      const targetDeckId = latestActiveDeckIdRef.current;
+      const availableDecks = latestDecksRef.current;
+      const preferredDeckId =
+        targetDeckId &&
+        targetDeckId !== 'all' &&
+        availableDecks.some((d) => d.id === targetDeckId)
+          ? targetDeckId
+          : availableDecks[0]?.id || '1';
+      setSelectedDeckId(preferredDeckId);
       setSelectedPreset('basic');
       setFrontFieldName('正面');
       setBackFieldName('背面');
@@ -412,7 +429,7 @@ export const CardEditorModal: React.FC = () => {
         front: '',
         back: '',
         tags: [],
-        deckId: fallbackDeckId,
+        deckId: preferredDeckId,
       });
     }
 
@@ -421,6 +438,7 @@ export const CardEditorModal: React.FC = () => {
     setDeckSearchQuery('');
     setTagInput('');
     setShowTagInput(false);
+    submittingRef.current = false;
     setSubmitting(false);
     setConfirmDiscardOpen(false);
     setBackendDupCount(0);
@@ -653,6 +671,77 @@ export const CardEditorModal: React.FC = () => {
     if (!isEditMode && selectedPreset === 'reversed') return 2;
     return 1;
   }, [clozeOrdinals, isEditMode, selectedPreset]);
+
+  const editorFieldsPayload = useMemo<Record<string, string>>(() => {
+    if (isMultiFieldEdit) return allFieldsMap;
+    return {
+      ...(frontFieldName ? { [frontFieldName]: front } : {}),
+      ...(backFieldName && backFieldName !== frontFieldName ? { [backFieldName]: back } : {}),
+      ...additionalFields,
+    };
+  }, [isMultiFieldEdit, allFieldsMap, frontFieldName, backFieldName, front, back, additionalFields]);
+
+  const hasAnyEditorContent = useMemo(
+    () =>
+      Boolean(
+        front.trim() ||
+          back.trim() ||
+          Object.values(editorFieldsPayload).some((v) => Boolean(v && v.trim()))
+      ),
+    [front, back, editorFieldsPayload]
+  );
+
+  useEffect(() => {
+    if (
+      !quickAddOpen ||
+      !compatMode ||
+      !isAnkiNativeEnv() ||
+      readOnlyImageOcclusion ||
+      ioPayload ||
+      !hasAnyEditorContent
+    ) {
+      setEphemeralPreview(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void callAnki<CardSandboxPreviewData>('render_editor_preview', {
+        cardId: isEditMode ? editingCardData?.id : undefined,
+        noteId: isEditMode ? editingCardData?.noteId : undefined,
+        modelId: selectedPreset.startsWith('model:') ? selectedPreset : undefined,
+        preset: selectedPreset,
+        fields: editorFieldsPayload,
+        front,
+        back,
+        clozeOrd: activePreviewClozeOrd,
+        reverseDir: previewReverseDir,
+      }).then((res) => {
+        if (cancelled) return;
+        if (res && res.available) {
+          setEphemeralPreview(res);
+        }
+      });
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    quickAddOpen,
+    compatMode,
+    readOnlyImageOcclusion,
+    ioPayload,
+    hasAnyEditorContent,
+    isEditMode,
+    editingCardData?.id,
+    editingCardData?.noteId,
+    selectedPreset,
+    editorFieldsPayload,
+    front,
+    back,
+    activePreviewClozeOrd,
+    previewReverseDir,
+  ]);
 
   // Resolved Question & Answer HTML for Preview Stage
   const previewCardContent = useMemo(() => {
@@ -981,10 +1070,28 @@ export const CardEditorModal: React.FC = () => {
   };
 
   const handleSubmit = async () => {
-    // 双保险：即使某个快捷键/按钮漏了禁用，也绝不能把只读的遮挡卡写回去。
+    // 双保险：即使某个快捷键/按钮漏了禁用，也绝不能把只读的遮挡卡写回去；
+    // 同步 ref 互斥锁防止极速双击或连按 Cmd+Enter 在 React 重渲染前触发重复建卡。
     if (readOnlyImageOcclusion || isIoModelSelected || !canSubmit || submitting) return;
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     applyFormatting('cloze');
+
+    // 若标签输入框仍有未按回车的草稿，保存时自动合入本次标签，避免静默丢失。
+    const pendingTagTokens = tagInput
+      .split(/[\s,，]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const effectiveTags =
+      pendingTagTokens.length > 0
+        ? Array.from(new Set([...tags, ...pendingTagTokens]))
+        : tags;
+    if (pendingTagTokens.length > 0) {
+      setTags(effectiveTags);
+      setTagInput('');
+      setShowTagInput(false);
+    }
 
     try {
       if (isEditMode && editingCardData) {
@@ -1028,7 +1135,7 @@ export const CardEditorModal: React.FC = () => {
           deckName: currentDeck.name,
           front: formattedFront,
           back: formattedBack,
-          tags,
+          tags: effectiveTags,
           fields: mergedFields,
         });
       } else {
@@ -1042,12 +1149,12 @@ export const CardEditorModal: React.FC = () => {
           if (v.trim()) extraClean[k] = v.trim();
         }
 
-        await appActions.quickAddCard({
+        const savedOk = await appActions.quickAddCard({
           deckId: currentDeck.id,
           deckName: currentDeck.name,
           front: formattedFront,
           back: formattedBack,
-          tags,
+          tags: effectiveTags,
           modelId: customModelId,
           createReverseCard: selectedPreset === 'reversed',
           fields: Object.keys(extraClean).length > 0 ? extraClean : undefined,
@@ -1057,13 +1164,16 @@ export const CardEditorModal: React.FC = () => {
             : undefined,
         });
 
-        if (continuousCardCreation) {
-          resetComposerForNextCard();
-        } else {
-          setAppState({ quickAddOpen: false });
+        if (savedOk) {
+          if (continuousCardCreation) {
+            resetComposerForNextCard();
+          } else {
+            setAppState({ quickAddOpen: false });
+          }
         }
       }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -2047,7 +2157,33 @@ export const CardEditorModal: React.FC = () => {
 
               {/* Main Card Body */}
               <div className="my-auto flex flex-col items-center justify-center w-full py-2">
-                {isEditMode &&
+                {compatMode &&
+                hasAnyEditorContent &&
+                !readOnlyImageOcclusion &&
+                !ioPayload &&
+                ephemeralPreview?.available &&
+                (ephemeralPreview.sandboxFrontHtml || ephemeralPreview.sandboxBackHtml) ? (
+                  <SandboxCardFrame
+                    variant="preview"
+                    minHeightPx={180}
+                    cardId={`editor-preview-${editingCardData?.id || 'new'}-${ephemeralPreview.cardOrd || 1}`}
+                    cardOrd={ephemeralPreview.cardOrd}
+                    frontHtml={ephemeralPreview.sandboxFrontHtml || ''}
+                    backHtml={ephemeralPreview.sandboxBackHtml || ''}
+                    cssText={ephemeralPreview.sandboxCss || ''}
+                    headHtml={ephemeralPreview.sandboxHeadHtml || ''}
+                    sandboxFonts={ephemeralPreview.sandboxFonts}
+                    mediaHttpBaseUrl={
+                      ephemeralPreview.sandboxMediaBaseUrl ||
+                      envInfo.mediaHttpBaseUrl ||
+                      effectiveMediaBaseUrl
+                    }
+                    preloadScripts={ephemeralPreview.sandboxPreloadScripts}
+                    isFlipped={previewFlipped}
+                    isDark={isDark}
+                    platform={envInfo.platform}
+                  />
+                ) : isEditMode &&
                 !hasChanges &&
                 (editingCardData?.backHtml || (readOnlyImageOcclusion && editingCardData?.frontHtml)) &&
                 (readOnlyImageOcclusion || (!isCloze && clozeOrdinals.length === 0)) ? (

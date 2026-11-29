@@ -71,28 +71,42 @@ class TestManifestForAnkiWeb(unittest.TestCase):
 
 class TestNoRawCollectionWrites(unittest.TestCase):
     def test_bridge_does_not_mutate_collection_via_raw_sql(self) -> None:
+        import ast
+
         offenders = []
         for py_file in sorted(BRIDGE_DIR.glob("*.py")):
-            for lineno, line in enumerate(
-                py_file.read_text(encoding="utf-8").splitlines(), start=1
-            ):
-                stripped = line.lstrip()
-                # 跳过整行注释：源码里会写明「这里曾有一条 UPDATE ... 已被删除」，
-                # 那是解释而不是语句，不能算违规。
-                if stripped.startswith("#"):
+            source = py_file.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=str(py_file))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
                     continue
-                if "db.execute" not in line and "db.executemany" not in line:
+                func = node.func
+                if not isinstance(func, ast.Attribute) or func.attr not in ("execute", "executemany"):
                     continue
-                if any(frag in line for frag in ALLOWED_SQL_FRAGMENTS):
+                # Match `<x>.db.execute(...)`, `<x>.db.executemany(...)`, or `<x>.db.conn.execute(...)`
+                owner = func.value
+                is_db_exec = (
+                    (isinstance(owner, ast.Attribute) and owner.attr == "db")
+                    or (
+                        isinstance(owner, ast.Attribute)
+                        and owner.attr == "conn"
+                        and isinstance(owner.value, ast.Attribute)
+                        and owner.value.attr == "db"
+                    )
+                )
+                if not is_db_exec:
                     continue
-                if MUTATING_SQL.search(line):
-                    offenders.append(f"{py_file.name}:{lineno}: {line.strip()}")
+                call_src = ast.get_source_segment(source, node) or ""
+                if any(frag in call_src for frag in ALLOWED_SQL_FRAGMENTS):
+                    continue
+                if MUTATING_SQL.search(call_src):
+                    offenders.append(f"{py_file.name}:{node.lineno}: {call_src.splitlines()[0].strip()}")
 
         self.assertEqual(
             offenders,
             [],
-            "bridge/ 中出现了绕过官方 API 的写库语句。这类写操作不维护 usn/mod，"
-            "会让改动无法同步到其他设备。请改用 col.update_card / col.sched.*。\n"
+            "bridge/ 中出现了绕过官方 API 的写库语句（含 db.execute / db.conn.execute 多行写法）。"
+            "这类写操作不维护 usn/mod，会让改动无法同步到其他设备。请改用 col.update_card / col.sched.*。\n"
             + "\n".join(offenders),
         )
 

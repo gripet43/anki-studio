@@ -3,10 +3,12 @@ import { AnkiStudioLogo } from '../common/AnkiStudioLogo';
 import { Tooltip } from '../common/Tooltip';
 import { SyncStateIcon, SyncVisualState } from '../common/SyncStateIcon';
 import { CheckIcon, DownloadIcon, SyncArrowsIcon, UploadIcon } from '../common/Icons';
+import { StudioSelect } from '../common/StudioSelect';
 import { UserAvatar } from '../common/UserAvatar';
 import { AvatarCropModal } from './AvatarCropModal';
 import { ReviewerDockPositionGlyph, ReviewerWidthGlyph } from '../reviewer/ReviewerView';
 import { usePresence } from '../../hooks/usePresence';
+import { selectPrimaryStudyGoal } from '../../utils/studyGoals';
 import { runThemeViewTransition } from '../../utils/viewTransition';
 import {
   formatAbsoluteSyncTooltip,
@@ -32,6 +34,7 @@ import {
   REVIEW_CONTENT_SCALES,
   ReviewDockPosition,
   ReviewStageWidth,
+  ReviewSwipeAction,
 } from '../../bridge/pycmd';
 import {
   AVATAR_IMAGE_ACCEPT,
@@ -195,6 +198,9 @@ export const SettingsModal: React.FC = () => {
     reviewContentScale,
     reviewDockPosition,
     reviewSwipeGestures,
+    reviewSwipeLeftAction,
+    reviewSwipeRightAction,
+    compatMode,
     supportPrompt,
   } = useAppStore();
 
@@ -230,14 +236,17 @@ export const SettingsModal: React.FC = () => {
   const backAudioSwitchId = useId();
   const swipeGesturesSwitchId = useId();
   const swipeGesturesDescId = useId();
+  const swipeLeftActionLabelId = useId();
+  const swipeRightActionLabelId = useId();
   const shortcutHintsSwitchId = useId();
   const shortcutHintsDescId = useId();
   const analyticsSwitchId = useId();
   const analyticsDescId = useId();
+  const compatModeSwitchId = useId();
 
   const supportsNativeSwitch =
     typeof HTMLInputElement !== 'undefined' && 'switch' in HTMLInputElement.prototype;
-  const studioVersion = envInfo.studioVersion || '1.7.4';
+  const studioVersion = envInfo.studioVersion || '1.8.1';
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
 
@@ -717,8 +726,8 @@ export const SettingsModal: React.FC = () => {
                     const modeScale = isDark ? a.dark : a.light;
                     const shortLabel = t(`accentShort_${a.id}` as any);
                     const fullLabel = t(`accentName_${a.id}` as any);
-                    const atmoLabel = t(`accentAtmoName_${a.id}` as any);
-                    const tooltipText = `${fullLabel} · ${atmoLabel}`;
+                    const paperLabel = t(`accentAtmoPaper_${a.id}` as any);
+                    const tooltipText = `${fullLabel} · ${paperLabel}`;
                     return (
                       <Tooltip key={a.id} variant="compact" content={tooltipText}>
                         <button
@@ -1132,6 +1141,40 @@ export const SettingsModal: React.FC = () => {
                   className="anki-switch shrink-0"
                 />
               </article>
+
+              {/* Study Countdowns & Exam Pacing */}
+              {(() => {
+                const allGoals = dashboard.studyGoals?.goals || [];
+                const activeGoalCount = allGoals.filter((g) => !g.archived).length;
+                const activePrimaryGoal = selectPrimaryStudyGoal(allGoals);
+                return (
+                  <article className={`rounded-xl border p-4 flex items-center justify-between gap-4 ${cardSurface}`}>
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-[13px] font-semibold settings-heading">
+                        {t('studyGoalSettingsCardTitle')}
+                      </div>
+                      <p className={`text-[11.5px] ${subText} leading-relaxed settings-helper-copy truncate`}>
+                        {activeGoalCount > 0 && activePrimaryGoal
+                          ? t('studyGoalSettingsCardActiveSub', {
+                              count: activeGoalCount,
+                              title: activePrimaryGoal.title,
+                            })
+                          : t('studyGoalSettingsCardEmptySub')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAppState({ settingsOpen: false });
+                        appActions.openStudyGoalsModal();
+                      }}
+                      className="btn-secondary !h-8 !px-3 !rounded-lg !text-[12px] shrink-0"
+                    >
+                      {t('studyGoalManageBtn')}
+                    </button>
+                  </article>
+                );
+              })()}
             </div>
           )}
 
@@ -1325,6 +1368,24 @@ export const SettingsModal: React.FC = () => {
                       </div>
                     </fieldset>
                   </div>
+
+                  {/* Native Fidelity vs Studio Minimal Toggle */}
+                  <div className={`pt-2 border-t ${isDark ? 'border-white/[0.06]' : 'border-[#E5E5EA]/70'} flex items-center justify-between gap-4`}>
+                    <label
+                      htmlFor={compatModeSwitchId}
+                      className="text-[12.5px] font-medium cursor-pointer min-w-0 flex-1"
+                    >
+                      {t('compatMode')}
+                    </label>
+                    <input
+                      id={compatModeSwitchId}
+                      type="checkbox"
+                      checked={compatMode}
+                      onChange={(e) => appActions.toggleCompatMode(e.target.checked)}
+                      {...(supportsNativeSwitch ? ({ switch: '' } as any) : {})}
+                      className={supportsNativeSwitch ? 'anki-switch anki-switch-sm' : 'anki-checkbox'}
+                    />
+                  </div>
                 </div>
               </article>
 
@@ -1396,38 +1457,106 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </article>
 
-              {/* Toggle Switch Card: Trackpad Swipe Gestures */}
-              <article className={`rounded-xl border px-4 py-3.5 flex items-center justify-between gap-4 ${cardSurface}`}>
-                <div className="space-y-0.5 min-w-0">
-                  <label
-                    htmlFor={swipeGesturesSwitchId}
-                    className="block text-[13px] font-semibold cursor-pointer settings-heading"
-                  >
-                    {t('settingsReviewSwipeGesturesTitle')}
-                  </label>
-                  <p
-                    id={swipeGesturesDescId}
-                    className={`text-[11.5px] ${subText} leading-snug settings-helper-copy`}
-                  >
-                    {t('settingsReviewSwipeGesturesSub')}
-                  </p>
+              {/* Toggle Switch Card: Trackpad Swipe Gestures + Left/Right Action Mapping */}
+              <article className={`rounded-xl border px-4 py-3.5 space-y-2.5 ${cardSurface}`}>
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-0.5 min-w-0">
+                    <label
+                      htmlFor={swipeGesturesSwitchId}
+                      className="block text-[13px] font-semibold cursor-pointer settings-heading"
+                    >
+                      {t('settingsReviewSwipeGesturesTitle')}
+                    </label>
+                    <p
+                      id={swipeGesturesDescId}
+                      className={`text-[11.5px] ${subText} leading-snug settings-helper-copy`}
+                    >
+                      {t('settingsReviewSwipeGesturesSub')}
+                    </p>
+                  </div>
+
+                  <input
+                    id={swipeGesturesSwitchId}
+                    type="checkbox"
+                    checked={reviewSwipeGestures}
+                    onChange={(e) => {
+                      appActions.updatePreferences({ reviewSwipeGestures: e.target.checked });
+                    }}
+                    aria-describedby={swipeGesturesDescId}
+                    {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                    {...(supportsNativeSwitch
+                      ? {}
+                      : { role: 'switch', 'aria-checked': reviewSwipeGestures })}
+                    data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                    className="anki-switch shrink-0"
+                  />
                 </div>
 
-                <input
-                  id={swipeGesturesSwitchId}
-                  type="checkbox"
-                  checked={reviewSwipeGestures}
-                  onChange={(e) => {
-                    appActions.updatePreferences({ reviewSwipeGestures: e.target.checked });
-                  }}
-                  aria-describedby={swipeGesturesDescId}
-                  {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
-                  {...(supportsNativeSwitch
-                    ? {}
-                    : { role: 'switch', 'aria-checked': reviewSwipeGestures })}
-                  data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
-                  className="anki-switch shrink-0"
-                />
+                {(() => {
+                  const swipeActionOptions = [
+                    { value: 'again', label: t('rateAgain') },
+                    { value: 'hard', label: t('rateHard') },
+                    { value: 'good', label: t('rateGood') },
+                    { value: 'easy', label: t('rateEasy') },
+                  ];
+                  return (
+                    <div
+                      className={`border-t pt-1 divide-y transition-opacity duration-[var(--dur-fast)] ${
+                        isDark
+                          ? 'border-white/[0.06] divide-white/[0.06]'
+                          : 'border-[#E5E5EA]/70 divide-[#E5E5EA]/70'
+                      } ${reviewSwipeGestures ? '' : 'opacity-50'}`}
+                    >
+                      <div className="py-2.5 flex items-center justify-between gap-4">
+                        <span
+                          id={swipeLeftActionLabelId}
+                          className="text-[13px] font-medium min-w-0 flex-1"
+                        >
+                          {t('settingsReviewSwipeLeftActionLabel')}
+                        </span>
+                        <StudioSelect
+                          value={reviewSwipeLeftAction}
+                          options={swipeActionOptions}
+                          onChange={(next) => {
+                            appActions.updatePreferences({
+                              reviewSwipeLeftAction: next as ReviewSwipeAction,
+                            });
+                          }}
+                          ariaLabelledBy={swipeLeftActionLabelId}
+                          disabled={!reviewSwipeGestures}
+                          size="sm"
+                          align="end"
+                          searchable={false}
+                          className="w-[144px] shrink-0"
+                        />
+                      </div>
+
+                      <div className="py-2.5 last:pb-0 flex items-center justify-between gap-4">
+                        <span
+                          id={swipeRightActionLabelId}
+                          className="text-[13px] font-medium min-w-0 flex-1"
+                        >
+                          {t('settingsReviewSwipeRightActionLabel')}
+                        </span>
+                        <StudioSelect
+                          value={reviewSwipeRightAction}
+                          options={swipeActionOptions}
+                          onChange={(next) => {
+                            appActions.updatePreferences({
+                              reviewSwipeRightAction: next as ReviewSwipeAction,
+                            });
+                          }}
+                          ariaLabelledBy={swipeRightActionLabelId}
+                          disabled={!reviewSwipeGestures}
+                          size="sm"
+                          align="end"
+                          searchable={false}
+                          className="w-[144px] shrink-0"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
               </article>
             </div>
           )}
@@ -1598,6 +1727,10 @@ export const SettingsModal: React.FC = () => {
                       <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
                         <dt className={`${subText} truncate`}>{t('editCardTitle')}</dt>
                         <dd className="shrink-0"><Keycap>E</Keycap></dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('skipCard30mShortcutLabel')}</dt>
+                        <dd className="shrink-0"><Keycap>S</Keycap></dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
                         <dt className={`${subText} truncate`}>{t('cardInfoTitle')}</dt>
@@ -2009,6 +2142,28 @@ export const SettingsModal: React.FC = () => {
                     <dd className="text-[13px] font-semibold mt-0.5 break-words">FSRS Ready</dd>
                   </div>
                 </dl>
+
+                <div className="pt-3.5 border-t border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold tracking-tight">{t('whatsNewReplayTitle')}</div>
+                    <p className={`text-[12px] ${subText} mt-0.5 text-pretty`}>{t('whatsNewReplaySub')}</p>
+                  </div>
+                  <button
+                    type="button"
+                    data-whats-new-replay="settings-about"
+                    onClick={() => {
+                      setAppState({ settingsOpen: false });
+                      appActions.openWhatsNewModal(true);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
+                      isDark
+                        ? 'border-white/[0.12] bg-white/[0.04] text-[#ECECF2] hover:bg-white/[0.08] hover:border-white/[0.2]'
+                        : 'border-[#DCDCE2] bg-white text-[#1D1D1F] hover:border-[var(--brand-border)] hover:bg-[var(--brand-surface)] shadow-2xs'
+                    }`}
+                  >
+                    <span>{t('whatsNewReplayBtn')}</span>
+                  </button>
+                </div>
               </article>
 
               {/* Author / Creator Info Card */}

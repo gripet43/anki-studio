@@ -10,16 +10,18 @@ comprehensive Statistics, and Anki client environment detection.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
+import math
 import sys
 from pathlib import Path
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
-from .day_rollover import read_day_timing, refresh_scheduler_if_needed
+from .day_rollover import logical_today, read_day_timing, refresh_scheduler_if_needed
 from .media_utils import get_media_base_url, get_media_dir, get_media_http_base_url
 from .profile_config import resolve_custom_avatar
-from .vacation_service import effective_frozen_dates
+from .vacation_service import effective_frozen_dates, inspect_pending_limit_restore
 
 
 SUPPORTED_LANG_CODES = (
@@ -40,6 +42,8 @@ SUPPORTED_LANG_CODES = (
     "pl",
     "nl",
 )
+
+MAX_SHARED_PRESET_DECK_NAMES_PREVIEW = 12
 
 ANKI_LANG_ALIAS_MAP: Dict[str, str] = {
     "zh-cn": "zh-CN",
@@ -290,6 +294,15 @@ class DeckService:
         return default
 
     @classmethod
+    def _resolve_show_illustrations(cls, cfg: Dict[str, Any]) -> bool:
+        """Resolves illustration toggle: explicit bool wins; defaults to True across all accents (including indigo)."""
+        if not isinstance(cfg, dict):
+            return True
+        if "show_illustrations" not in cfg or cfg.get("show_illustrations") is None:
+            return True
+        return cls._coerce_bool(cfg.get("show_illustrations"), True)
+
+    @classmethod
     def _resolve_show_dashboard_tips(cls, cfg: Dict[str, Any]) -> bool:
         """Resolves permanent dashboard learning tips toggle, honoring legacy `dashboard_tips_dismissed`."""
         if not isinstance(cfg, dict):
@@ -302,12 +315,24 @@ class DeckService:
 
     @classmethod
     def _resolve_compat_mode(cls, cfg: Dict[str, Any]) -> bool:
-        """Resolves global sandbox compatibility mode, seamlessly inheriting legacy per-notetype sandbox_notetype_ids."""
+        """Resolves global native-parity sandbox compatibility mode.
+
+        Explicit ``card_render_mode`` (`"native"` | `"minimal"`) is authoritative so users who
+        opt out into minimal Studio typography stay opted out across restarts; legacy configs saved
+        before ``card_render_mode`` existed smoothly upgrade to native-parity rendering (`True`).
+        """
         if not isinstance(cfg, dict):
+            return True
+        raw_mode = str(cfg.get("card_render_mode") or "").strip().lower()
+        if raw_mode == "minimal":
             return False
-        if "compat_mode" in cfg:
-            return cls._coerce_bool(cfg.get("compat_mode"), False)
-        return bool([str(x).strip() for x in (cfg.get("sandbox_notetype_ids") or []) if str(x).strip()])
+        if raw_mode == "native":
+            return True
+        if cls._coerce_bool(cfg.get("compat_mode"), False):
+            return True
+        if [str(x).strip() for x in (cfg.get("sandbox_notetype_ids") or []) if str(x).strip()]:
+            return True
+        return True
 
     @classmethod
     def _normalize_review_audio_prefs(cls, cfg: Dict[str, Any]) -> Tuple[bool, bool]:
@@ -359,6 +384,50 @@ class DeckService:
         raw = str(cfg.get("review_dock_position") or "bottom").strip().lower()
         return "side" if raw == "side" else "bottom"
 
+    @classmethod
+    def _resolve_review_swipe_gestures(
+        cls, cfg: Dict[str, Any], platform: Optional[str] = None
+    ) -> bool:
+        """Resolves trackpad swipe toggle: explicit bool wins; 'auto'/missing defaults ON on macOS and OFF on Windows/Linux."""
+        plat = str(platform if platform is not None else sys.platform).strip().lower()
+        platform_default = plat.startswith("darwin")
+        if not isinstance(cfg, dict):
+            return platform_default
+        raw = cfg.get("review_swipe_gestures")
+        if raw is None:
+            return platform_default
+        if isinstance(raw, str) and raw.strip().lower() in ("", "auto"):
+            return platform_default
+        return cls._coerce_bool(raw, platform_default)
+
+    @staticmethod
+    def _normalize_review_swipe_action(raw: Any, default: str = "again") -> str:
+        """Normalizes custom swipe rating action to 'again' | 'hard' | 'good' | 'easy'."""
+        fallback = default if default in ("again", "hard", "good", "easy") else "again"
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            int_map = {1: "again", 2: "hard", 3: "good", 4: "easy"}
+            return int_map.get(raw, fallback)
+        text = str(raw or "").strip().lower()
+        if text in ("again", "hard", "good", "easy"):
+            return text
+        if text in ("1", "2", "3", "4"):
+            return {"1": "again", "2": "hard", "3": "good", "4": "easy"}[text]
+        return fallback
+
+    @classmethod
+    def _normalize_review_swipe_actions(cls, cfg: Dict[str, Any]) -> Tuple[str, str]:
+        """Returns normalized `(left_action, right_action)` tuple."""
+        left = cls._normalize_review_swipe_action(cfg.get("review_swipe_left_action"), "again")
+        right = cls._normalize_review_swipe_action(cfg.get("review_swipe_right_action"), "good")
+        return left, right
+
+    @staticmethod
+    def _normalize_whats_new_id(cfg: Dict[str, Any]) -> str:
+        """Normalizes global What's New acknowledgment ID."""
+        if not isinstance(cfg, dict):
+            return ""
+        return str(cfg.get("last_seen_whats_new_id") or "").strip()[:64]
+
     @staticmethod
     def _normalize_support_prompt(cfg: Dict[str, Any]) -> Dict[str, Any]:
         """Normalizes global AnkiWeb support prompt state with legacy migration."""
@@ -399,12 +468,55 @@ class DeckService:
                 else raw_obj.get("last_version", "")
             )
             last_version = str(raw_ver or "").strip()[:32]
-            return {
+            try:
+                raw_active_days = int(
+                    raw_obj.get("activeDays")
+                    if raw_obj.get("activeDays") is not None
+                    else raw_obj.get("active_days", 0)
+                )
+            except (TypeError, ValueError):
+                raw_active_days = 0
+            active_days = max(0, min(36500, raw_active_days))
+            raw_last_active = (
+                raw_obj.get("lastActiveDate")
+                if raw_obj.get("lastActiveDate") is not None
+                else raw_obj.get("last_active_date", "")
+            )
+            last_active_candidate = str(raw_last_active or "").strip()
+            last_active_date = (
+                last_active_candidate
+                if (
+                    len(last_active_candidate) == 10
+                    and last_active_candidate[4] == "-"
+                    and last_active_candidate[7] == "-"
+                    and last_active_candidate[:4].isdigit()
+                    and last_active_candidate[5:7].isdigit()
+                    and last_active_candidate[8:10].isdigit()
+                )
+                else ""
+            )
+            try:
+                raw_core_actions = int(
+                    raw_obj.get("coreActionCount")
+                    if raw_obj.get("coreActionCount") is not None
+                    else raw_obj.get("core_action_count", 0)
+                )
+            except (TypeError, ValueError):
+                raw_core_actions = 0
+            core_action_count = max(0, min(1_000_000, raw_core_actions))
+            normalized: Dict[str, Any] = {
                 "status": status,
                 "promptCount": prompt_count,
                 "lastPromptedAt": last_prompted_at,
                 "lastVersion": last_version,
             }
+            if active_days > 0:
+                normalized["activeDays"] = active_days
+            if last_active_date:
+                normalized["lastActiveDate"] = last_active_date
+            if core_action_count > 0:
+                normalized["coreActionCount"] = core_action_count
+            return normalized
 
         legacy = str((cfg or {}).get("support_prompt_status") or "idle").strip().lower()
         legacy_map = {
@@ -541,7 +653,7 @@ class DeckService:
             if is_vacation_active and vacation_cfg.get("end_date"):
                 try:
                     v_end = datetime.date.fromisoformat(vacation_cfg["end_date"])
-                    v_delta = (v_end - datetime.date.today()).days
+                    v_delta = (v_end - logical_today(col)).days
                     if v_delta < 0:
                         is_vacation_active = False
                         vacation_remaining_days = 0
@@ -549,6 +661,16 @@ class DeckService:
                         vacation_remaining_days = max(1, v_delta + 1)
                 except Exception:
                     vacation_remaining_days = int(vacation_cfg.get("days", 0))
+
+            study_goals_snapshot = self.build_study_goals_snapshot(
+                col=col,
+                cfg=cfg,
+                decks_list=decks_list,
+                day_boundary=day_boundary,
+                is_vacation_active=is_vacation_active,
+                vacation_start=str(vacation_cfg.get("start_date") or ""),
+                vacation_end=str(vacation_cfg.get("end_date") or ""),
+            )
 
             overdue_count = getattr(self, "_last_overdue_count", None)
             if overdue_count is None:
@@ -609,6 +731,14 @@ class DeckService:
             zen_sound_enabled, zen_sfx_volume, zen_ambience_volume, zen_ambience = (
                 self._normalize_zen_audio_prefs(cfg)
             )
+            current_deck_id: Optional[str] = None
+            try:
+                if hasattr(col, "decks") and hasattr(col.decks, "current"):
+                    curr_deck = col.decks.current()
+                    if isinstance(curr_deck, dict) and curr_deck.get("id") is not None:
+                        current_deck_id = str(curr_deck["id"])
+            except Exception:
+                current_deck_id = None
 
             return {
                 "userName": profile_name,
@@ -625,11 +755,12 @@ class DeckService:
                     "customNickname": cfg.get("custom_nickname", ""),
                     "customAvatar": resolve_custom_avatar(cfg, avatars_dir=self._avatars_dir),
                     "collapsedDeckIds": cfg.get("collapsed_deck_ids", []),
+                    "deckOrderIds": cfg.get("deck_order_ids", []),
                     "sidebarCollapsed": self._coerce_bool(cfg.get("sidebar_collapsed"), False),
                     "compatMode": self._resolve_compat_mode(cfg),
                     "sandboxNoteTypeIds": [str(x) for x in (cfg.get("sandbox_notetype_ids") or [])],
                     "showShortcutHints": bool(cfg.get("show_shortcut_hints", False)),
-                    "showIllustrations": self._coerce_bool(cfg.get("show_illustrations"), True),
+                    "showIllustrations": self._resolve_show_illustrations(cfg),
                     "continuousCardCreation": bool(cfg.get("continuous_card_creation", False)),
                     "showDashboardTips": self._resolve_show_dashboard_tips(cfg),
                     "tipsHiddenOn": str(cfg.get("dashboard_tips_hidden_on") or "").strip(),
@@ -640,12 +771,15 @@ class DeckService:
                     "reviewStageWidth": review_stage_width,
                     "reviewContentScale": review_content_scale,
                     "reviewDockPosition": review_dock_position,
-                    "reviewSwipeGestures": self._coerce_bool(cfg.get("review_swipe_gestures"), True),
+                    "reviewSwipeGestures": self._resolve_review_swipe_gestures(cfg),
+                    "reviewSwipeLeftAction": self._normalize_review_swipe_actions(cfg)[0],
+                    "reviewSwipeRightAction": self._normalize_review_swipe_actions(cfg)[1],
                     "zenSoundEnabled": zen_sound_enabled,
                     "zenSfxVolume": zen_sfx_volume,
                     "zenAmbienceVolume": zen_ambience_volume,
                     "zenAmbience": zen_ambience,
                     "supportPrompt": self._normalize_support_prompt(cfg),
+                    "lastSeenWhatsNewId": self._normalize_whats_new_id(cfg),
                     "debugMode": bool(cfg.get("debug_mode", False)),
                 },
                 "vacation": {
@@ -659,6 +793,7 @@ class DeckService:
                     "frozenDates": effective_frozen_dates(cfg),
                     "shiftedCardCount": int(vacation_cfg.get("shifted_card_count", 0)),
                     "createdAt": vacation_cfg.get("created_at", ""),
+                    "pendingLimitRestore": inspect_pending_limit_restore(col, vacation_cfg),
                 },
                 "backlog": {
                     "totalDue": total_due_review + total_due_new,
@@ -684,6 +819,7 @@ class DeckService:
                 },
                 "streak": heatmap_data["streak"],
                 "decks": decks_list,
+                "currentDeckId": current_deck_id,
                 "heatmap": heatmap_data["heatmap"],
                 "weeklyRhythm": weekly_rhythm,
                 "advancedStats": advanced_stats,
@@ -698,6 +834,7 @@ class DeckService:
                 ),
                 "allTags": list(col.tags.all())[:150] if hasattr(col, "tags") else [],
                 "dayBoundary": day_boundary,
+                "studyGoals": study_goals_snapshot,
             }
         except Exception as e:
             fallback = self._empty_dashboard(lang, profile_name, env_info, cfg, avatars_dir=self._avatars_dir)
@@ -914,10 +1051,12 @@ class DeckService:
         icons = ["book", "code", "heart", "folder", "layers", "sparkles"]
         accents = ["indigo", "blue", "emerald", "amber", "rose", "purple"]
 
-        # 一次整数聚合：卡片总数、三段互斥整数计数（ivl>=21 / ivl<21&type=2 / ivl<21&type in (1,3)）及超期卡数。
+        # 一次整数聚合：卡片总数、三段互斥整数计数（ivl>=21 / ivl<21&type=2 / ivl<21&type in (1,3)）、超期卡数，以及激活/未学新卡数。
         # 新卡数与加权熟记度在 Python 端由 3 个整数直接算得，避免 SQL 重复求值 5 条 CASE 与浮点累加，同时省去单独的超期扫描。
         direct_stats: Dict[int, Tuple[int, float, int, int, int, int]] = {}
+        direct_study_counts: Dict[int, Tuple[int, int]] = {}
         self._last_overdue_count = None
+        self._last_direct_deck_study_counts = direct_study_counts
         today_sched = getattr(col.sched, "today", None)
         if hasattr(col, "db") and hasattr(col.db, "all"):
             try:
@@ -927,7 +1066,9 @@ class DeckService:
                         "coalesce(sum(case when ivl >= 21 then 1 else 0 end), 0), "
                         "coalesce(sum(case when ivl < 21 and type = 2 then 1 else 0 end), 0), "
                         "coalesce(sum(case when ivl < 21 and type in (1,3) then 1 else 0 end), 0), "
-                        "coalesce(sum(case when queue = 2 and due < ? then 1 else 0 end), 0) "
+                        "coalesce(sum(case when queue = 2 and due < ? then 1 else 0 end), 0), "
+                        "coalesce(sum(case when queue != -1 then 1 else 0 end), 0), "
+                        "coalesce(sum(case when type = 0 and queue != -1 then 1 else 0 end), 0) "
                         "FROM cards GROUP BY did",
                         int(today_sched),
                     )
@@ -938,49 +1079,91 @@ class DeckService:
                         "coalesce(sum(case when ivl >= 21 then 1 else 0 end), 0), "
                         "coalesce(sum(case when ivl < 21 and type = 2 then 1 else 0 end), 0), "
                         "coalesce(sum(case when ivl < 21 and type in (1,3) then 1 else 0 end), 0), "
-                        "0 "
+                        "0, "
+                        "coalesce(sum(case when queue != -1 then 1 else 0 end), 0), "
+                        "coalesce(sum(case when type = 0 and queue != -1 then 1 else 0 end), 0) "
                         "FROM cards GROUP BY did"
                     )
                     overdue_sum = None
                 for r in rows:
                     if r[0] is not None:
+                        did_key = int(r[0])
                         tot = int(r[1] or 0)
                         n_mat = int(r[2] or 0)
                         n_rev = int(r[3] or 0)
                         n_lrn = int(r[4] or 0)
                         n_nw = max(0, tot - n_mat - n_rev - n_lrn)
                         w_mast = n_mat * 1.0 + n_rev * 0.6 + n_lrn * 0.3
-                        direct_stats[int(r[0])] = (tot, w_mast, n_mat, n_rev, n_lrn, n_nw)
+                        direct_stats[did_key] = (tot, w_mast, n_mat, n_rev, n_lrn, n_nw)
+                        if len(r) >= 8:
+                            act_tot = max(0, int(r[6] or 0))
+                            uns_new = min(act_tot, max(0, int(r[7] or 0)))
+                            direct_study_counts[did_key] = (act_tot, uns_new)
+                        else:
+                            direct_study_counts[did_key] = (tot, n_nw)
                         if overdue_sum is not None:
                             overdue_sum += int(r[5] or 0)
                 if overdue_sum is not None:
                     self._last_overdue_count = overdue_sum
             except Exception:
                 self._last_overdue_count = None
+                direct_study_counts.clear()
 
-        # 自底向上缓存 (总数, 加权值, 已熟记, 复习中, 学习中, 新卡)
+        # 自底向上缓存 (总数, 加权值, 已熟记, 复习中, 学习中, 新卡) 与 (未暂停有效总数, 未学新卡数)
         subtree_stats: Dict[int, Tuple[int, float, int, int, int, int]] = {}
+        subtree_study_counts: Dict[int, Tuple[int, int]] = {}
         _EMPTY_STATS: Tuple[int, float, int, int, int, int] = (0, 0.0, 0, 0, 0, 0)
 
-        def compute_subtree_stats(node) -> Tuple[int, float, int, int, int, int]:
+        def compute_subtree_stats(node) -> Tuple[Tuple[int, float, int, int, int, int], Tuple[int, int]]:
             did = int(getattr(node, "deck_id", 0) or 0)
             own = list(direct_stats.get(did, _EMPTY_STATS))
+            own_act, own_uns = direct_study_counts.get(did, (0, 0))
             for child in getattr(node, "children", []):
-                child_stats = compute_subtree_stats(child)
+                child_stats, (c_act, c_uns) = compute_subtree_stats(child)
                 for i in range(6):
                     own[i] += child_stats[i]
+                own_act += c_act
+                own_uns += c_uns
             result = (
                 int(own[0]), float(own[1]),
                 int(own[2]), int(own[3]), int(own[4]), int(own[5]),
             )
+            study_pair = (int(own_act), int(own_uns))
             if did:
                 subtree_stats[did] = result
-            return result
+                subtree_study_counts[did] = study_pair
+            return result, study_pair
 
         compute_subtree_stats(tree)
 
+        cfg = self._get_config() or {}
+        raw_order = cfg.get("deck_order_ids")
+        order_rank: Dict[str, int] = {}
+        if isinstance(raw_order, list):
+            for idx, item in enumerate(raw_order):
+                sid = str(item).strip()
+                if sid and sid not in order_rank:
+                    order_rank[sid] = idx
+
+        def sort_children(children):
+            items = list(children or [])
+            if not order_rank or len(items) <= 1:
+                return items
+            return [
+                child
+                for _, child in sorted(
+                    enumerate(items),
+                    key=lambda pair: (
+                        order_rank.get(str(int(getattr(pair[1], "deck_id", 0))), 1_000_000_000),
+                        pair[0],
+                    ),
+                )
+            ]
+
+        preset_members = self._collect_preset_members(col)
+
         def traverse(node, depth=0, parent_name="", parent_id=None):
-            for child in getattr(node, "children", []):
+            for child in sort_children(getattr(node, "children", [])):
                 did = int(child.deck_id)
                 name = child.name
                 full_name = f"{parent_name}::{name}" if parent_name else name
@@ -995,6 +1178,7 @@ class DeckService:
                         total_cards, weighted_mastered,
                         n_mature, n_review, n_learning, n_new,
                     ) = subtree_stats[did]
+                    active_cards, unseen_new_cards = subtree_study_counts.get(did, (total_cards, n_new))
                 else:
                     dids = [did] + [int(cid) for _, cid in col.decks.children(did)]
                     placeholders = ",".join("?" for _ in dids)
@@ -1002,7 +1186,9 @@ class DeckService:
                         f"SELECT count(*), "
                         f"coalesce(sum(case when ivl >= 21 then 1 else 0 end), 0), "
                         f"coalesce(sum(case when ivl < 21 and type = 2 then 1 else 0 end), 0), "
-                        f"coalesce(sum(case when ivl < 21 and type in (1,3) then 1 else 0 end), 0) "
+                        f"coalesce(sum(case when ivl < 21 and type in (1,3) then 1 else 0 end), 0), "
+                        f"coalesce(sum(case when queue != -1 then 1 else 0 end), 0), "
+                        f"coalesce(sum(case when type = 0 and queue != -1 then 1 else 0 end), 0) "
                         f"FROM cards WHERE did IN ({placeholders})",
                         *dids,
                     )
@@ -1012,6 +1198,12 @@ class DeckService:
                     n_learning = int(stats_row[3] or 0) if stats_row else 0
                     n_new = max(0, total_cards - n_mature - n_review - n_learning)
                     weighted_mastered = n_mature * 1.0 + n_review * 0.6 + n_learning * 0.3
+                    if stats_row and len(stats_row) >= 6:
+                        active_cards = max(0, int(stats_row[4] or 0))
+                        unseen_new_cards = min(active_cards, max(0, int(stats_row[5] or 0)))
+                    else:
+                        active_cards = total_cards
+                        unseen_new_cards = n_new
 
                 mastery = (
                     min(100, max(0, round((weighted_mastered / total_cards) * 100)))
@@ -1029,7 +1221,13 @@ class DeckService:
                 }
 
                 color_idx = len(decks_out) % len(accents)
-                deck_options = self._serialize_deck_options(col, did, full_name)
+                deck_options = self._serialize_deck_options(
+                    col,
+                    did,
+                    full_name,
+                    preset_members=preset_members,
+                    include_shared_names=False,
+                )
                 deck_item = {
                     "id": str(did),
                     "parentId": str(parent_id) if parent_id is not None else None,
@@ -1038,6 +1236,8 @@ class DeckService:
                     "depth": depth,
                     "isChild": depth > 0,
                     "totalCards": total_cards,
+                    "activeCards": active_cards,
+                    "unseenNewCards": unseen_new_cards,
                     "dueReview": due_review,
                     "dueNew": new_count,
                     "learnCount": learn_count,
@@ -1186,24 +1386,100 @@ class DeckService:
             }
         return store[int(did)]
 
-    def _serialize_deck_options(self, col, did: int, fallback_name: str = "Default") -> Dict[str, Any]:
+    @staticmethod
+    def _parse_optional_limit(raw_val: Any) -> Optional[int]:
+        if raw_val is None or isinstance(raw_val, bool):
+            return None
+        try:
+            return max(0, min(9999, int(raw_val)))
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _collect_preset_members(col) -> Dict[str, List[Tuple[str, str]]]:
+        """Maps `presetId` -> `[(deckId, fullName), ...]` across all non-filtered decks."""
+        members: Dict[str, List[Tuple[str, str]]] = {}
+        if col is None or not hasattr(col, "decks") or not hasattr(col.decks, "all"):
+            return members
+        try:
+            raw_decks = col.decks.all() or []
+        except Exception:
+            return members
+        for d in raw_decks:
+            if not isinstance(d, dict):
+                continue
+            if int(d.get("dyn", 0) or 0) == 1:
+                continue
+            did_val = d.get("id")
+            if did_val is None:
+                continue
+            conf_id = str(d.get("conf", 1) if d.get("conf") is not None else 1)
+            name = str(d.get("name") or f"#{did_val}")
+            members.setdefault(conf_id, []).append((str(int(did_val)), name))
+        return members
+
+    def _serialize_deck_options(
+        self,
+        col,
+        did: int,
+        fallback_name: str = "Default",
+        preset_members: Optional[Dict[str, List[Tuple[str, str]]]] = None,
+        include_shared_names: bool = True,
+    ) -> Dict[str, Any]:
         deck_name = fallback_name
-        if not fallback_name or fallback_name == "Default":
-            if col is not None and hasattr(col, "decks") and hasattr(col.decks, "get"):
-                try:
-                    d_obj = col.decks.get(int(did), default=False)
-                    if isinstance(d_obj, dict) and d_obj.get("name"):
-                        deck_name = str(d_obj["name"])
-                except Exception:
-                    pass
+        deck_obj: Optional[Dict[str, Any]] = None
+        if col is not None and hasattr(col, "decks") and hasattr(col.decks, "get"):
+            try:
+                raw_obj = col.decks.get(int(did), default=False)
+                if isinstance(raw_obj, dict):
+                    deck_obj = raw_obj
+                    if (not fallback_name or fallback_name == "Default") and raw_obj.get("name"):
+                        deck_name = str(raw_obj["name"])
+            except Exception:
+                deck_obj = None
 
         conf = self._resolve_deck_config(col, int(did))
         new_cfg = conf.get("new") if isinstance(conf.get("new"), dict) else {}
         rev_cfg = conf.get("rev") if isinstance(conf.get("rev"), dict) else {}
         lapse_cfg = conf.get("lapse") if isinstance(conf.get("lapse"), dict) else {}
 
-        new_per_day = int(new_cfg.get("perDay", 20) if new_cfg.get("perDay") is not None else 20)
-        rev_per_day = int(rev_cfg.get("perDay", 200) if rev_cfg.get("perDay") is not None else 200)
+        preset_new_per_day = max(
+            0,
+            min(9999, int(new_cfg.get("perDay", 20) if new_cfg.get("perDay") is not None else 20)),
+        )
+        preset_rev_per_day = max(
+            0,
+            min(9999, int(rev_cfg.get("perDay", 200) if rev_cfg.get("perDay") is not None else 200)),
+        )
+        deck_new_limit = (
+            self._parse_optional_limit(deck_obj.get("newLimit"))
+            if isinstance(deck_obj, dict)
+            else None
+        )
+        deck_rev_limit = (
+            self._parse_optional_limit(deck_obj.get("reviewLimit"))
+            if isinstance(deck_obj, dict)
+            else None
+        )
+        effective_new = deck_new_limit if deck_new_limit is not None else preset_new_per_day
+        effective_rev = deck_rev_limit if deck_rev_limit is not None else preset_rev_per_day
+
+        preset_id = str(conf.get("id", 1))
+        resolved_members = (
+            preset_members
+            if preset_members is not None
+            else self._collect_preset_members(col)
+        )
+        peer_entries = resolved_members.get(preset_id, [])
+        shared_names = (
+            [name for m_id, name in peer_entries if m_id != str(int(did))][
+                :MAX_SHARED_PRESET_DECK_NAMES_PREVIEW
+            ]
+            if include_shared_names
+            else []
+        )
+        shared_count = max(1, len(peer_entries)) if peer_entries else 1
+
         learn_steps = self._format_delays_str(new_cfg.get("delays"), "1m 10m")
         relearn_steps = self._format_delays_str(lapse_cfg.get("delays"), "10m")
         leech_fails = int(lapse_cfg.get("leechFails", 8) or 8)
@@ -1217,10 +1493,16 @@ class DeckService:
         return {
             "deckId": str(did),
             "deckName": deck_name,
-            "presetId": str(conf.get("id", 1)),
+            "presetId": preset_id,
             "presetName": str(conf.get("name", "Default")),
-            "newPerDay": max(0, min(9999, new_per_day)),
-            "revPerDay": max(0, min(9999, rev_per_day)),
+            "newPerDay": effective_new,
+            "revPerDay": effective_rev,
+            "presetNewPerDay": preset_new_per_day,
+            "presetRevPerDay": preset_rev_per_day,
+            "hasDeckNewLimit": deck_new_limit is not None,
+            "hasDeckRevLimit": deck_rev_limit is not None,
+            "sharedPresetDeckCount": shared_count,
+            "sharedPresetDeckNames": shared_names,
             "learningSteps": learn_steps,
             "relearningSteps": relearn_steps,
             "leechThreshold": max(1, min(99, leech_fails)),
@@ -1245,7 +1527,7 @@ class DeckService:
         }
 
     def save_deck_options(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Persists deck daily limits, learning steps, leech threshold, and FSRS desired retention."""
+        """Persists deck daily limits (per-deck by default so sibling decks sharing a preset stay isolated) and preset FSRS options."""
         data = data or {}
         deck_id_raw = str(data.get("deckId", "") or "").strip()
         if not deck_id_raw.isdigit():
@@ -1256,7 +1538,35 @@ class DeckService:
         if col is None:
             return {"saved": False, "error": "Collection unavailable"}
 
+        lang = self._resolve_language(data.get("language"))
+        deck_obj = None
+        if hasattr(col, "decks") and hasattr(col.decks, "get"):
+            try:
+                deck_obj = col.decks.get(did, default=False)
+            except Exception:
+                deck_obj = None
+        if isinstance(deck_obj, dict) and int(deck_obj.get("dyn", 0) or 0) == 1:
+            return {
+                "saved": False,
+                "deckId": str(did),
+                "error": (
+                    "筛选牌组不支持普通预设参数，请在原生 Anki 牌组选项中调整其筛选条件。"
+                    if lang == "zh-CN"
+                    else "Filtered decks do not use standard deck presets; edit filter rules in native Anki."
+                ),
+            }
+
         conf = self._resolve_deck_config(col, did)
+        if isinstance(conf, dict) and int(conf.get("dyn", 0) or 0) == 1:
+            return {
+                "saved": False,
+                "deckId": str(did),
+                "error": (
+                    "筛选牌组不支持普通预设参数，请在原生 Anki 牌组选项中调整其筛选条件。"
+                    if lang == "zh-CN"
+                    else "Filtered decks do not use standard deck presets; edit filter rules in native Anki."
+                ),
+            }
         if not isinstance(conf.get("new"), dict):
             conf["new"] = {"perDay": 20, "delays": [1.0, 10.0]}
         if not isinstance(conf.get("rev"), dict):
@@ -1264,27 +1574,108 @@ class DeckService:
         if not isinstance(conf.get("lapse"), dict):
             conf["lapse"] = {"delays": [10.0], "leechFails": 8}
 
+        raw_scope = str(data.get("limitScope") or "deck").strip().lower()
+        limit_scope = "preset" if raw_scope == "preset" else "deck"
+        can_save_deck_override = (
+            isinstance(deck_obj, dict)
+            and hasattr(col, "decks")
+            and hasattr(col.decks, "save")
+        )
+
+        cur_preset_new = max(
+            0,
+            min(9999, int(conf["new"].get("perDay", 20) if conf["new"].get("perDay") is not None else 20)),
+        )
+        cur_preset_rev = max(
+            0,
+            min(9999, int(conf["rev"].get("perDay", 200) if conf["rev"].get("perDay") is not None else 200)),
+        )
+        cur_deck_new = (
+            self._parse_optional_limit(deck_obj.get("newLimit"))
+            if isinstance(deck_obj, dict)
+            else None
+        )
+        cur_deck_rev = (
+            self._parse_optional_limit(deck_obj.get("reviewLimit"))
+            if isinstance(deck_obj, dict)
+            else None
+        )
+        cur_deck_new_today = deck_obj.get("newLimitToday") if isinstance(deck_obj, dict) else None
+        cur_deck_rev_today = deck_obj.get("reviewLimitToday") if isinstance(deck_obj, dict) else None
+
+        deck_dirty = False
+        preset_dirty = False
+
         if "newPerDay" in data and data["newPerDay"] is not None:
             try:
-                conf["new"]["perDay"] = max(0, min(9999, int(data["newPerDay"])))
+                target_new = max(0, min(9999, int(data["newPerDay"])))
+                if limit_scope == "deck" and can_save_deck_override:
+                    if (
+                        cur_deck_new is not None
+                        or target_new != cur_preset_new
+                        or cur_deck_new_today is not None
+                    ):
+                        deck_obj["newLimit"] = target_new
+                        if "newLimitToday" in deck_obj and deck_obj["newLimitToday"] is not None:
+                            deck_obj["newLimitToday"] = None
+                        deck_dirty = True
+                else:
+                    conf["new"]["perDay"] = target_new
+                    preset_dirty = True
+                    if can_save_deck_override and (
+                        cur_deck_new is not None or cur_deck_new_today is not None
+                    ):
+                        deck_obj["newLimit"] = None
+                        if "newLimitToday" in deck_obj:
+                            deck_obj["newLimitToday"] = None
+                        deck_dirty = True
             except Exception:
                 pass
 
         if "revPerDay" in data and data["revPerDay"] is not None:
             try:
-                conf["rev"]["perDay"] = max(0, min(9999, int(data["revPerDay"])))
+                target_rev = max(0, min(9999, int(data["revPerDay"])))
+                if limit_scope == "deck" and can_save_deck_override:
+                    if (
+                        cur_deck_rev is not None
+                        or target_rev != cur_preset_rev
+                        or cur_deck_rev_today is not None
+                    ):
+                        deck_obj["reviewLimit"] = target_rev
+                        if "reviewLimitToday" in deck_obj and deck_obj["reviewLimitToday"] is not None:
+                            deck_obj["reviewLimitToday"] = None
+                        deck_dirty = True
+                else:
+                    conf["rev"]["perDay"] = target_rev
+                    preset_dirty = True
+                    if can_save_deck_override and (
+                        cur_deck_rev is not None or cur_deck_rev_today is not None
+                    ):
+                        deck_obj["reviewLimit"] = None
+                        if "reviewLimitToday" in deck_obj:
+                            deck_obj["reviewLimitToday"] = None
+                        deck_dirty = True
             except Exception:
                 pass
 
         if "learningSteps" in data and data["learningSteps"] is not None:
-            conf["new"]["delays"] = self._parse_delays_str(data["learningSteps"], [1.0, 10.0])
+            parsed_learn = self._parse_delays_str(data["learningSteps"], [1.0, 10.0])
+            if list(conf["new"].get("delays") or []) != parsed_learn:
+                conf["new"]["delays"] = parsed_learn
+                preset_dirty = True
 
         if "relearningSteps" in data and data["relearningSteps"] is not None:
-            conf["lapse"]["delays"] = self._parse_delays_str(data["relearningSteps"], [10.0])
+            parsed_relearn = self._parse_delays_str(data["relearningSteps"], [10.0])
+            if list(conf["lapse"].get("delays") or []) != parsed_relearn:
+                conf["lapse"]["delays"] = parsed_relearn
+                preset_dirty = True
 
         if "leechThreshold" in data and data["leechThreshold"] is not None:
             try:
-                conf["lapse"]["leechFails"] = max(1, min(99, int(data["leechThreshold"])))
+                target_leech = max(1, min(99, int(data["leechThreshold"])))
+                if int(conf["lapse"].get("leechFails", 8) or 8) != target_leech:
+                    conf["lapse"]["leechFails"] = target_leech
+                    preset_dirty = True
             except Exception:
                 pass
 
@@ -1294,26 +1685,496 @@ class DeckService:
                 if ret_val > 1.0:
                     ret_val = ret_val / 100.0
                 ret_clamped = round(max(0.70, min(0.97, ret_val)), 2)
-                conf["desiredRetention"] = ret_clamped
-                conf["sm2Retention"] = ret_clamped
+                cur_ret_raw = conf.get("desiredRetention", conf.get("sm2Retention", 0.90))
+                cur_ret = round(float(cur_ret_raw if cur_ret_raw is not None else 0.90), 2)
+                if cur_ret != ret_clamped:
+                    conf["desiredRetention"] = ret_clamped
+                    conf["sm2Retention"] = ret_clamped
+                    preset_dirty = True
             except Exception:
                 pass
 
         try:
-            if hasattr(col.decks, "update_config"):
-                col.decks.update_config(conf)
-            elif hasattr(col.decks, "save"):
-                col.decks.save(conf)
-            if hasattr(col, "save") and not hasattr(col, "_backend"):
+            if deck_dirty and isinstance(deck_obj, dict):
+                col.decks.save(deck_obj)
+            if preset_dirty:
+                if hasattr(col.decks, "update_config"):
+                    col.decks.update_config(conf)
+                elif hasattr(col.decks, "save"):
+                    col.decks.save(conf)
+            if (deck_dirty or preset_dirty) and hasattr(col, "save") and not hasattr(col, "_backend"):
                 col.save()
-        except Exception:
-            pass
+        except Exception as exc:
+            return {
+                "saved": False,
+                "deckId": str(did),
+                "error": str(exc) or "Failed to save deck options",
+            }
 
         return {
             "saved": True,
             "deckId": str(did),
+            "limitScope": limit_scope if can_save_deck_override else "preset",
             "options": self._serialize_deck_options(col, did),
         }
+
+    _MAX_STUDY_GOALS = 10
+    _MAX_STUDY_GOAL_DECKS = 20
+
+    @classmethod
+    def normalize_study_goals(cls, raw_goals: Any) -> List[Dict[str, Any]]:
+        """Validates, sanitizes, and deduplicates per-profile study countdown goals."""
+        if not isinstance(raw_goals, list):
+            return []
+
+        import re
+
+        normalized: List[Dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        seen_pinned = False
+
+        for idx, item in enumerate(raw_goals):
+            if len(normalized) >= cls._MAX_STUDY_GOALS:
+                break
+            if not isinstance(item, dict):
+                continue
+
+            title = str(item.get("title") or "").strip()[:40]
+            if not title:
+                continue
+
+            raw_date = str(item.get("targetDate") if item.get("targetDate") is not None else (item.get("target_date") or "")).strip()
+            try:
+                parsed_date = datetime.date.fromisoformat(raw_date)
+                target_date = parsed_date.isoformat()
+            except ValueError:
+                continue
+
+            raw_deck_ids = item.get("deckIds")
+            if raw_deck_ids is None:
+                raw_deck_ids = item.get("deck_ids")
+            deck_ids: List[str] = []
+            seen_dids: set[str] = set()
+            if isinstance(raw_deck_ids, list):
+                for raw_did in raw_deck_ids:
+                    did_str = str(raw_did or "").strip()
+                    if did_str.isdigit() and int(did_str) > 0 and did_str not in seen_dids:
+                        seen_dids.add(did_str)
+                        deck_ids.append(did_str)
+                        if len(deck_ids) >= cls._MAX_STUDY_GOAL_DECKS:
+                            break
+
+            raw_buffer = item.get("bufferDays") if item.get("bufferDays") is not None else item.get("buffer_days")
+            buffer_days = 7
+            if raw_buffer is not None and not isinstance(raw_buffer, bool):
+                try:
+                    buffer_days = max(0, min(60, int(raw_buffer)))
+                except (TypeError, ValueError):
+                    buffer_days = 7
+
+            archived = bool(item.get("archived", False))
+            pinned = bool(item.get("pinned", False)) and not archived
+            if pinned:
+                if seen_pinned:
+                    pinned = False
+                else:
+                    seen_pinned = True
+
+            raw_id = str(item.get("id") or "").strip()
+            clean_id = re.sub(r"[^A-Za-z0-9_-]", "", raw_id)[:48]
+            if not clean_id or clean_id in seen_ids:
+                digest = hashlib.sha1(f"{idx}:{title}:{target_date}".encode("utf-8")).hexdigest()[:8]
+                clean_id = f"goal_{idx}_{digest}"
+                while clean_id in seen_ids:
+                    clean_id = f"{clean_id}_x"
+            seen_ids.add(clean_id)
+
+            created_at = str(item.get("createdAt") if item.get("createdAt") is not None else (item.get("created_at") or "")).strip()[:32]
+            if not created_at:
+                created_at = datetime.date.today().isoformat()
+
+            normalized.append({
+                "id": clean_id,
+                "title": title,
+                "targetDate": target_date,
+                "deckIds": deck_ids,
+                "bufferDays": buffer_days,
+                "pinned": pinned,
+                "archived": archived,
+                "createdAt": created_at,
+            })
+
+        return normalized
+
+    @staticmethod
+    def _dedupe_bound_root_decks(
+        deck_ids: List[str],
+        deck_by_id: Dict[str, Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Deduplicates selected decks into minimal ancestor roots so parent+child never double-count."""
+        candidates: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        for did in deck_ids:
+            d = deck_by_id.get(did)
+            if d and did not in seen:
+                seen.add(did)
+                candidates.append(d)
+
+        if len(candidates) <= 1:
+            return candidates
+
+        selected_names = [str(d.get("fullName") or d.get("name") or "") for d in candidates]
+        roots: List[Dict[str, Any]] = []
+        for idx, d in enumerate(candidates):
+            full_name = selected_names[idx]
+            has_selected_ancestor = any(
+                other_idx != idx
+                and bool(other_name)
+                and full_name.startswith(other_name + "::")
+                for other_idx, other_name in enumerate(selected_names)
+            )
+            if not has_selected_ancestor:
+                roots.append(d)
+        return roots
+
+    def _resolve_direct_deck_study_counts(self, col) -> Dict[int, Tuple[int, int]]:
+        """Returns direct per-deck (active_total, unseen_new) excluding suspended cards (`queue = -1`)."""
+        cached = getattr(self, "_last_direct_deck_study_counts", None)
+        if isinstance(cached, dict) and cached:
+            return cached
+        counts: Dict[int, Tuple[int, int]] = {}
+        if col is not None and hasattr(col, "db") and hasattr(col.db, "all"):
+            try:
+                rows = col.db.all(
+                    "SELECT did, "
+                    "coalesce(sum(case when queue != -1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when type = 0 and queue != -1 then 1 else 0 end), 0) "
+                    "FROM cards GROUP BY did"
+                )
+                for r in rows or []:
+                    if r[0] is not None:
+                        act = max(0, int(r[1] or 0))
+                        uns = min(act, max(0, int(r[2] or 0)))
+                        counts[int(r[0])] = (act, uns)
+            except Exception:
+                counts = {}
+        return counts
+
+    @staticmethod
+    def _estimate_finish_date_skipping_vacation(
+        today_date: datetime.date,
+        study_days_needed: int,
+        vac_range: Optional[Tuple[datetime.date, datetime.date]],
+    ) -> Optional[datetime.date]:
+        """Computes calendar finish date given non-vacation study days needed (`today_date` is day 1)."""
+        if study_days_needed <= 0:
+            return None
+        if vac_range is None:
+            offset = study_days_needed - 1
+            return None if offset > 36500 else today_date + datetime.timedelta(days=offset)
+
+        v_start, v_end = vac_range
+        if v_end < today_date:
+            offset = study_days_needed - 1
+            return None if offset > 36500 else today_date + datetime.timedelta(days=offset)
+
+        pre_vac_days = max(0, (v_start - today_date).days)
+        if study_days_needed <= pre_vac_days:
+            offset = study_days_needed - 1
+            return None if offset > 36500 else today_date + datetime.timedelta(days=offset)
+
+        eff_vac_start = max(today_date, v_start)
+        vac_days_blocked = max(0, (v_end - eff_vac_start).days + 1)
+        offset = study_days_needed - 1 + vac_days_blocked
+        return None if offset > 36500 else today_date + datetime.timedelta(days=offset)
+
+    def build_study_goals_snapshot(
+        self,
+        *,
+        col: Any,
+        cfg: Dict[str, Any],
+        decks_list: List[Dict[str, Any]],
+        day_boundary: Dict[str, Any],
+        is_vacation_active: bool,
+        vacation_start: str = "",
+        vacation_end: str = "",
+    ) -> Dict[str, Any]:
+        """Builds normalized study countdown goals enriched with live deck pacing."""
+        goals = self.normalize_study_goals((cfg or {}).get("study_goals"))
+        logical_date_str = str((day_boundary or {}).get("logicalDate") or "").strip()
+        try:
+            today_date = datetime.date.fromisoformat(logical_date_str)
+        except ValueError:
+            today_date = datetime.date.today()
+            logical_date_str = today_date.isoformat()
+
+        vac_range: Optional[Tuple[datetime.date, datetime.date]] = None
+        if is_vacation_active and vacation_start and vacation_end:
+            try:
+                v_s = datetime.date.fromisoformat(vacation_start)
+                v_e = datetime.date.fromisoformat(vacation_end)
+                if v_e >= v_s and v_e >= today_date:
+                    vac_range = (v_s, v_e)
+            except ValueError:
+                vac_range = None
+
+        deck_by_id: Dict[str, Dict[str, Any]] = {}
+        preset_members: Dict[str, List[Tuple[str, str]]] = {}
+        for d in decks_list or []:
+            did_str = str(d.get("id") or "")
+            if not did_str:
+                continue
+            deck_by_id[did_str] = d
+            opts = d.get("options") or {}
+            p_id = str(opts.get("presetId") or "1")
+            full_name = str(d.get("fullName") or d.get("name") or "")
+            preset_members.setdefault(p_id, []).append((did_str, full_name))
+
+        direct_counts = self._resolve_direct_deck_study_counts(col)
+
+        def subtree_counts_for(root_deck: Dict[str, Any]) -> Tuple[int, int]:
+            root_id = str(root_deck.get("id") or "")
+            root_full = str(root_deck.get("fullName") or root_deck.get("name") or "")
+            if direct_counts:
+                act_sum = 0
+                uns_sum = 0
+                prefix = f"{root_full}::" if root_full else ""
+                for candidate in decks_list or []:
+                    c_id = str(candidate.get("id") or "")
+                    c_full = str(candidate.get("fullName") or candidate.get("name") or "")
+                    if c_id == root_id or (prefix and c_full.startswith(prefix)):
+                        try:
+                            c_act, c_uns = direct_counts.get(int(c_id), (0, 0))
+                        except (TypeError, ValueError):
+                            c_act, c_uns = (0, 0)
+                        act_sum += c_act
+                        uns_sum += c_uns
+                return act_sum, uns_sum
+
+            # Fallback for lightweight mock collections without SQLite `cards` rows
+            tot = max(0, int(root_deck.get("totalCards") or 0))
+            mb = root_deck.get("masteryBreakdown")
+            if isinstance(mb, dict):
+                est_new = min(tot, max(0, int(round(tot * float(mb.get("new", 0) or 0)))))
+                return tot, est_new
+            est_new = min(tot, max(0, int(root_deck.get("dueNew") or 0)))
+            return tot, est_new
+
+        enriched_goals: List[Dict[str, Any]] = []
+        for g in goals:
+            target_date = datetime.date.fromisoformat(g["targetDate"])
+            days_left = (target_date - today_date).days
+            buffer_days = int(g.get("bufferDays", 7))
+
+            if days_left > 0:
+                if buffer_days > 0 and days_left > buffer_days:
+                    new_card_window_days = days_left - buffer_days
+                    in_sprint_buffer = False
+                    effective_buffer_days = buffer_days
+                else:
+                    new_card_window_days = days_left
+                    in_sprint_buffer = bool(buffer_days > 0 and days_left <= buffer_days)
+                    effective_buffer_days = 0
+            else:
+                new_card_window_days = 0
+                in_sprint_buffer = False
+                effective_buffer_days = 0
+
+            vacation_overlap_days = 0
+            if new_card_window_days > 0 and vac_range is not None:
+                win_start = today_date
+                win_end = today_date + datetime.timedelta(days=new_card_window_days - 1)
+                ov_start = max(win_start, vac_range[0])
+                ov_end = min(win_end, vac_range[1])
+                if ov_end >= ov_start:
+                    vacation_overlap_days = (ov_end - ov_start).days + 1
+            effective_study_days = max(0, new_card_window_days - vacation_overlap_days)
+
+            bound_roots = self._dedupe_bound_root_decks(g.get("deckIds") or [], deck_by_id)
+            deck_pacings: List[Dict[str, Any]] = []
+            for d in bound_roots:
+                did_str = str(d.get("id") or "")
+                d_name = str(d.get("name") or "")
+                d_full = str(d.get("fullName") or d_name)
+                act_total, uns_new = subtree_counts_for(d)
+                studied_cnt = max(0, act_total - uns_new)
+                studied_pct = round((studied_cnt / act_total) * 100) if act_total > 0 else 0
+
+                opts = d.get("options") or {}
+                cur_new = max(0, int(opts.get("newPerDay", 20)))
+                preset_id = str(opts.get("presetId") or "1")
+                preset_name = str(opts.get("presetName") or "Default")
+                shared_names = [
+                    name
+                    for other_id, name in preset_members.get(preset_id, [])
+                    if other_id != did_str
+                ]
+
+                if uns_new == 0:
+                    d_status = "completed"
+                    suggested_new = cur_new
+                    shortfall = 0
+                    days_needed: Optional[int] = 0
+                elif days_left <= 0:
+                    d_status = "passed"
+                    suggested_new = cur_new
+                    shortfall = uns_new
+                    days_needed = math.ceil(uns_new / cur_new) if cur_new > 0 else None
+                else:
+                    denom_days = max(1, effective_study_days)
+                    suggested_new = math.ceil(uns_new / denom_days)
+                    days_needed = math.ceil(uns_new / cur_new) if cur_new > 0 else None
+                    shortfall = max(0, uns_new - cur_new * effective_study_days)
+                    d_status = (
+                        "on_track"
+                        if (cur_new > 0 and effective_study_days > 0 and shortfall == 0)
+                        else "behind"
+                    )
+
+                deck_pacings.append({
+                    "deckId": did_str,
+                    "deckName": d_name,
+                    "fullName": d_full,
+                    "activeTotal": act_total,
+                    "studiedCount": studied_cnt,
+                    "unseenNew": uns_new,
+                    "studiedPct": studied_pct,
+                    "currentNewPerDay": cur_new,
+                    "suggestedNewPerDay": suggested_new,
+                    "daysNeededAtCurrent": days_needed,
+                    "projectedShortfall": shortfall,
+                    "status": d_status,
+                    "presetId": preset_id,
+                    "presetName": preset_name,
+                    "isPresetShared": len(shared_names) > 0,
+                    "sharedDeckNames": shared_names,
+                })
+
+            total_act = sum(item["activeTotal"] for item in deck_pacings)
+            total_uns = sum(item["unseenNew"] for item in deck_pacings)
+            total_studied = sum(item["studiedCount"] for item in deck_pacings)
+            total_studied_pct = round((total_studied / total_act) * 100) if total_act > 0 else 0
+            cur_total = sum(item["currentNewPerDay"] for item in deck_pacings)
+            total_shortfall = sum(item["projectedShortfall"] for item in deck_pacings)
+            if total_shortfall > 0:
+                sug_total = sum(
+                    max(item["currentNewPerDay"], item["suggestedNewPerDay"])
+                    for item in deck_pacings
+                )
+            else:
+                sug_total = sum(item["suggestedNewPerDay"] for item in deck_pacings)
+
+            est_finish_str: Optional[str] = None
+            agg_days_needed: Optional[int] = 0 if total_uns == 0 else None
+            review_days_before_exam: Optional[int] = None
+
+            if not deck_pacings:
+                agg_status = "unbound"
+            elif total_uns == 0:
+                agg_status = "completed"
+                review_days_before_exam = max(0, days_left)
+            else:
+                has_zero_limit_pending = any(
+                    item["unseenNew"] > 0 and item["currentNewPerDay"] <= 0
+                    for item in deck_pacings
+                )
+                if not has_zero_limit_pending:
+                    agg_days_needed = max(
+                        int(item["daysNeededAtCurrent"] or 0)
+                        for item in deck_pacings
+                        if item["unseenNew"] > 0
+                    )
+                    est_dt = self._estimate_finish_date_skipping_vacation(
+                        today_date, agg_days_needed, vac_range
+                    )
+                    if est_dt is not None:
+                        est_finish_str = est_dt.isoformat()
+                        if days_left > 0:
+                            review_days_before_exam = max(0, (target_date - est_dt).days - 1)
+
+                if days_left <= 0:
+                    agg_status = "passed"
+                elif in_sprint_buffer:
+                    agg_status = "sprint"
+                elif total_shortfall == 0 and all(
+                    item["status"] in ("completed", "on_track") for item in deck_pacings
+                ):
+                    agg_status = "on_track"
+                else:
+                    agg_status = "behind"
+
+            enriched_goals.append({
+                **g,
+                "daysLeft": days_left,
+                "isToday": days_left == 0,
+                "isPassed": days_left < 0,
+                "pacing": {
+                    "hasBoundDecks": len(deck_pacings) > 0,
+                    "deckCount": len(deck_pacings),
+                    "activeTotal": total_act,
+                    "studiedCount": total_studied,
+                    "unseenNew": total_uns,
+                    "studiedPct": total_studied_pct,
+                    "bufferDays": buffer_days,
+                    "effectiveBufferDays": effective_buffer_days,
+                    "inSprintBuffer": in_sprint_buffer,
+                    "newCardWindowDays": new_card_window_days,
+                    "vacationOverlapDays": vacation_overlap_days,
+                    "effectiveStudyDays": effective_study_days,
+                    "currentNewPerDayTotal": cur_total,
+                    "suggestedNewPerDayTotal": sug_total,
+                    "projectedShortfall": total_shortfall,
+                    "daysNeededAtCurrent": agg_days_needed,
+                    "estimatedFinishDate": est_finish_str,
+                    "reviewDaysBeforeExam": review_days_before_exam,
+                    "status": agg_status,
+                    "decks": deck_pacings,
+                },
+            })
+
+        return {
+            "logicalDate": logical_date_str,
+            "goals": enriched_goals,
+        }
+
+    def get_study_goals_snapshot(self) -> Dict[str, Any]:
+        """Returns the live profile-scoped study countdown goals and deck pacing snapshot."""
+        cfg = self._get_config() or {}
+        col = self.col
+        if col is None:
+            return self.build_study_goals_snapshot(
+                col=None,
+                cfg=cfg,
+                decks_list=[],
+                day_boundary=read_day_timing(None),
+                is_vacation_active=False,
+            )
+
+        refresh_scheduler_if_needed(col)
+        day_boundary = read_day_timing(col)
+        decks_list = self._build_decks_list(col)
+        vacation_cfg = cfg.get("vacation_state", {}) or {}
+        is_vacation_active = bool(vacation_cfg.get("active", False))
+        if is_vacation_active and vacation_cfg.get("end_date"):
+            try:
+                v_end = datetime.date.fromisoformat(str(vacation_cfg["end_date"]))
+                logical_today = datetime.date.fromisoformat(
+                    str(day_boundary.get("logicalDate") or datetime.date.today().isoformat())
+                )
+                if (v_end - logical_today).days < 0:
+                    is_vacation_active = False
+            except Exception:
+                pass
+
+        return self.build_study_goals_snapshot(
+            col=col,
+            cfg=cfg,
+            decks_list=decks_list,
+            day_boundary=day_boundary,
+            is_vacation_active=is_vacation_active,
+            vacation_start=str(vacation_cfg.get("start_date") or ""),
+            vacation_end=str(vacation_cfg.get("end_date") or ""),
+        )
 
     def _build_heatmap_and_streak(self, col, cutoff: int, lang: str = "zh-CN") -> Dict[str, Any]:
         """Calculates 365-day review matrix, per-day accuracy, streak, and 7-day summary metrics."""
@@ -1421,9 +2282,11 @@ class DeckService:
         )
 
         retention_rate = round((week_correct / week_reviews) * 100) if week_reviews > 0 else 0
+        wow_delta_pct: Optional[int] = None
         if prev_week_reviews > 0:
             wow_growth = round(((week_reviews - prev_week_reviews) / prev_week_reviews) * 100)
-            prefix = "较上周 " if lang == "zh-CN" else "vs last wk "
+            wow_delta_pct = wow_growth
+            prefix = "较前 7 天 " if lang == "zh-CN" else "vs prev 7d "
             wow_change_str = f"{prefix}+{wow_growth}%" if wow_growth >= 0 else f"{prefix}{wow_growth}%"
         elif week_reviews > 0:
             wow_change_str = "+100%"
@@ -1443,6 +2306,7 @@ class DeckService:
                 "dailyAverage": round(week_reviews / 7),
                 "retentionRate": retention_rate,
                 "wowChange": wow_change_str,
+                "wowDeltaPct": wow_delta_pct,
                 "cells": cells,
             },
         }
@@ -1602,16 +2466,37 @@ class DeckService:
         }
 
     def _scan_empty_cards(self, col) -> List[Dict[str, Any]]:
-        """Scans the collection for empty cards (blank front or missing Cloze ordinal)."""
+        """Scans the collection for empty cards using Anki 26's native `get_empty_cards()` first."""
         if col is None:
             return []
 
         import re
         empty_items: List[Dict[str, Any]] = []
         seen_cids = set()
-        html_tag_re = re.compile(r"<[^>]+>")
-        media_tag_re = re.compile(r"<img\b|\[sound:", flags=re.I)
 
+        # Priority 1: Authoritative Anki 26 Rust backend check (respects real templates, conditional
+        # fields, reverse cards, SVG/media, and case-insensitive Cloze ordinals).
+        if hasattr(col, "get_empty_cards"):
+            try:
+                rep = col.get_empty_cards()
+                for note_entry in getattr(rep, "notes", None) or []:
+                    nid_str = str(getattr(note_entry, "note_id", "") or "")
+                    will_delete_note = bool(getattr(note_entry, "will_delete_note", False))
+                    for cid in getattr(note_entry, "card_ids", None) or []:
+                        c_int = int(cid)
+                        if c_int not in seen_cids:
+                            seen_cids.add(c_int)
+                            empty_items.append({
+                                "cardId": str(c_int),
+                                "noteId": nid_str,
+                                "willDeleteNote": will_delete_note,
+                                "reason": "native_empty",
+                            })
+                return empty_items
+            except Exception:
+                pass
+
+        # Priority 2: Legacy Anki native API (`col.empty_cards()`).
         if hasattr(col, "empty_cards"):
             try:
                 rep = col.empty_cards()
@@ -1621,10 +2506,14 @@ class DeckService:
                     if c_int not in seen_cids:
                         seen_cids.add(c_int)
                         empty_items.append({"cardId": str(c_int), "noteId": "", "reason": "native_empty"})
+                return empty_items
             except Exception:
                 pass
 
-        # Single-query read-only SQL fast path on real Anki collections (avoids 2N get_card/get_note)
+        # Fallback heuristic strictly for collections without `get_empty_cards` / `empty_cards`.
+        html_tag_re = re.compile(r"<[^>]+>")
+        media_tag_re = re.compile(r"<(?:img|svg|audio|video|canvas)\b|\[sound:", flags=re.I)
+
         if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
             try:
                 cloze_mids = set()
@@ -1671,7 +2560,7 @@ class DeckService:
                     mid_val = int(row[4] or 0)
                     if mid_val in cloze_mids:
                         target_ord = int(row[2] or 0) + 1
-                        if f"{{{{c{target_ord}::" not in flds_raw:
+                        if not re.search(rf"\{{\{{c{target_ord}::", flds_raw, flags=re.I):
                             seen_cids.add(c_int)
                             empty_items.append({
                                 "cardId": str(c_int),
@@ -1716,7 +2605,7 @@ class DeckService:
                 elif is_cloze:
                     target_ord = int(getattr(card, "ord", 0) or 0) + 1
                     all_text = "\n".join(flds_vals)
-                    if f"{{{{c{target_ord}::" not in all_text:
+                    if not re.search(rf"\{{\{{c{target_ord}::", all_text, flags=re.I):
                         seen_cids.add(c_int)
                         empty_items.append({
                             "cardId": str(c_int),
@@ -1729,7 +2618,7 @@ class DeckService:
         return empty_items
 
     def _scan_media_health(self, col) -> Dict[str, Any]:
-        """Scans collection.media directory vs. note field references (<img src> and [sound:])."""
+        """Scans `collection.media` health via native `col.media.check()` with `_`-prefix asset protection."""
         import os
         import re
         import urllib.parse
@@ -1745,7 +2634,8 @@ class DeckService:
         if media_dir and os.path.isdir(media_dir):
             try:
                 for fname in os.listdir(media_dir):
-                    if fname.startswith("."):
+                    # Anki reserves leading '.' for system files and leading '_' for template/CSS assets.
+                    if fname.startswith(".") or fname.startswith("_"):
                         continue
                     full_p = os.path.join(media_dir, fname)
                     if os.path.isfile(full_p):
@@ -1753,31 +2643,64 @@ class DeckService:
             except Exception:
                 pass
 
+        # Priority 1: Authoritative Anki 26 Rust media check (parses templates, CSS, SVG, HTML5, `_` assets).
+        if col is not None and hasattr(col, "media") and hasattr(col.media, "check"):
+            try:
+                resp = col.media.check()
+                unused_list = sorted(
+                    str(f)
+                    for f in (getattr(resp, "unused", None) or [])
+                    if str(f) and not str(f).startswith(("_", "."))
+                )
+                missing_list = sorted(
+                    str(f) for f in (getattr(resp, "missing", None) or []) if str(f)
+                )
+                total_files = len(disk_files)
+                referenced_count = max(0, total_files - len(unused_list))
+                return {
+                    "mediaDir": media_dir,
+                    "totalFiles": total_files,
+                    "referencedCount": referenced_count,
+                    "unusedCount": len(unused_list),
+                    "missingCount": len(missing_list),
+                    "unusedFiles": unused_list[:25],
+                    "missingFiles": missing_list[:25],
+                    "_allUnusedFiles": unused_list,
+                }
+            except Exception:
+                pass
+
         referenced_files = set()
         if col is not None and hasattr(col, "db") and hasattr(col.db, "all"):
             try:
                 rows = col.db.all("SELECT flds FROM notes")
-                img_re = re.compile(r'<img\b[^>]*?\bsrc\s*=\s*(["\'])([^"\']+)\1', flags=re.I)
+                attr_media_re = re.compile(
+                    r'<(?:img|audio|video|source|track|object|embed|image)\b[^>]*?'
+                    r'\b(?:src|data|href|xlink:href)\s*=\s*(?:(["\'])([^"\']+)\1|([^\s>"\']+))',
+                    flags=re.I,
+                )
                 data_media_re = re.compile(r'\bdata-anki-media\s*=\s*(["\'])([^"\']+)\1', flags=re.I)
+                css_url_re = re.compile(r'url\(\s*["\']?([^"\')\s]+)["\']?\s*\)', flags=re.I)
                 snd_re = re.compile(r"\[sound:([^\]]+)\]")
+
+                def _record_ref(raw_val: str) -> None:
+                    val = raw_val.strip()
+                    if not val or val.startswith(("http://", "https://", "data:", "#")):
+                        return
+                    clean_name = os.path.basename(urllib.parse.unquote(val.split("?", 1)[0].split("#", 1)[0]))
+                    if clean_name:
+                        referenced_files.add(clean_name)
 
                 for r in rows:
                     flds_str = str(r[0] or "")
-                    for m in img_re.finditer(flds_str):
-                        raw_src = m.group(2).strip()
-                        if raw_src.startswith(("http://", "https://", "data:")):
-                            continue
-                        clean_name = os.path.basename(urllib.parse.unquote(raw_src))
-                        if clean_name:
-                            referenced_files.add(clean_name)
+                    for m in attr_media_re.finditer(flds_str):
+                        _record_ref(m.group(2) or m.group(3) or "")
                     for m in data_media_re.finditer(flds_str):
-                        clean_name = os.path.basename(urllib.parse.unquote(m.group(2).strip()))
-                        if clean_name:
-                            referenced_files.add(clean_name)
+                        _record_ref(m.group(2) or "")
+                    for m in css_url_re.finditer(flds_str):
+                        _record_ref(m.group(1) or "")
                     for m in snd_re.finditer(flds_str):
-                        clean_name = m.group(1).strip()
-                        if clean_name:
-                            referenced_files.add(clean_name)
+                        _record_ref(m.group(1) or "")
             except Exception:
                 pass
 
@@ -1885,27 +2808,52 @@ class DeckService:
             cids_to_remove = [int(item["cardId"]) for item in empty_items if str(item.get("cardId", "")).isdigit()]
             removed_cnt = 0
             if cids_to_remove:
-                if hasattr(col, "rem_cards"):
-                    try:
+                try:
+                    if hasattr(col, "remove_cards_and_orphaned_notes"):
+                        op_res = col.remove_cards_and_orphaned_notes(cids_to_remove)
+                        removed_cnt = int(getattr(op_res, "count", len(cids_to_remove)) or len(cids_to_remove))
+                    elif hasattr(col, "rem_cards"):
                         col.rem_cards(cids_to_remove)
                         removed_cnt = len(cids_to_remove)
-                    except Exception:
-                        pass
-                if removed_cnt == 0:
-                    try:
-                        if hasattr(col, "db") and hasattr(col.db, "conn"):
-                            placeholders = ",".join("?" for _ in cids_to_remove)
-                            col.db.conn.execute(
-                                f"DELETE FROM cards WHERE id IN ({placeholders})",
-                                tuple(cids_to_remove),
-                            )
-                            col.db.conn.execute(
-                                "DELETE FROM notes WHERE id NOT IN (SELECT DISTINCT nid FROM cards)"
-                            )
-                            col.db.conn.commit()
+                    elif hasattr(col, "remove_notes"):
+                        # Test-double fallback: remove only notes whose cards are all empty (never raw SQL).
+                        cid_set = set(cids_to_remove)
+                        nids_to_remove: List[int] = []
+                        seen_nids = set()
+                        for item in empty_items:
+                            nid_raw = str(item.get("noteId") or "")
+                            if not nid_raw.isdigit():
+                                continue
+                            nid_int = int(nid_raw)
+                            if nid_int in seen_nids:
+                                continue
+                            seen_nids.add(nid_int)
+                            try:
+                                note_obj = col.get_note(nid_int) if hasattr(col, "get_note") else None
+                                note_cids = (
+                                    [int(c) for c in note_obj.card_ids()]
+                                    if note_obj is not None and hasattr(note_obj, "card_ids")
+                                    else []
+                                )
+                                if not note_cids or set(note_cids).issubset(cid_set):
+                                    nids_to_remove.append(nid_int)
+                            except Exception:
+                                continue
+                        if nids_to_remove:
+                            col.remove_notes(nids_to_remove)
                             removed_cnt = len(cids_to_remove)
-                    except Exception:
-                        pass
+                    else:
+                        return {
+                            "success": False,
+                            "toolType": "clean_empty_cards",
+                            "error": "Collection does not expose native empty-card removal API",
+                        }
+                except Exception as exc:
+                    return {
+                        "success": False,
+                        "toolType": "clean_empty_cards",
+                        "error": str(exc) or "Failed to remove empty cards",
+                    }
             return {
                 "success": True,
                 "toolType": "clean_empty_cards",
@@ -1942,22 +2890,37 @@ class DeckService:
         if tool_type == "clean_unused_media":
             import os
             report = self._scan_media_health(col)
-            unused_all = report.get("_allUnusedFiles", [])
+            unused_all = [
+                f
+                for f in report.get("_allUnusedFiles", [])
+                if isinstance(f, str)
+                and f
+                and not f.startswith(("_", "."))
+                and os.path.basename(f) == f
+            ]
             media_dir = report.get("mediaDir", "")
             removed_cnt = 0
-            if unused_all and col is not None and hasattr(col, "media") and hasattr(col.media, "trash_files"):
-                try:
-                    col.media.trash_files(unused_all)
-                    removed_cnt = len(unused_all)
-                except Exception:
-                    pass
-            if removed_cnt == 0 and unused_all and media_dir and os.path.isdir(media_dir):
-                for fname in unused_all:
+            if unused_all:
+                if col is not None and hasattr(col, "media") and hasattr(col.media, "trash_files"):
                     try:
-                        os.remove(os.path.join(media_dir, fname))
-                        removed_cnt += 1
-                    except Exception:
-                        pass
+                        col.media.trash_files(unused_all)
+                        removed_cnt = len(unused_all)
+                    except Exception as exc:
+                        return {
+                            "success": False,
+                            "toolType": "clean_unused_media",
+                            "error": str(exc) or "Failed to trash unused media files",
+                        }
+                elif media_dir and os.path.isdir(media_dir):
+                    base_dir = Path(media_dir).resolve()
+                    for fname in unused_all:
+                        try:
+                            target = (base_dir / fname).resolve()
+                            if target.parent == base_dir and target.is_file() and not target.is_symlink():
+                                target.unlink()
+                                removed_cnt += 1
+                        except Exception:
+                            pass
             return {
                 "success": True,
                 "toolType": "clean_unused_media",
@@ -2107,11 +3070,20 @@ class DeckService:
     ) -> Dict[str, Any]:
         now = datetime.datetime.now()
         labels = cls._get_weekday_short_labels(lang)
+        day_boundary = read_day_timing(None)
+        empty_goals = cls(lambda: None, config_getter=lambda: cfg).build_study_goals_snapshot(
+            col=None,
+            cfg=cfg,
+            decks_list=[],
+            day_boundary=day_boundary,
+            is_vacation_active=False,
+        )
         return {
             "userName": profile_name,
             "greeting": cls._get_greeting(now.hour, lang),
             "dateDisplay": cls._format_date_display(now, lang),
-            "dayBoundary": read_day_timing(None),
+            "dayBoundary": day_boundary,
+            "studyGoals": empty_goals,
             "synced": False,
             "syncedAt": 0,
             "language": lang,
@@ -2123,21 +3095,25 @@ class DeckService:
                 "customNickname": cfg.get("custom_nickname", ""),
                 "customAvatar": resolve_custom_avatar(cfg, avatars_dir=avatars_dir),
                 "collapsedDeckIds": cfg.get("collapsed_deck_ids", []),
+                "deckOrderIds": cfg.get("deck_order_ids", []),
                 "sidebarCollapsed": cls._coerce_bool(cfg.get("sidebar_collapsed"), False),
                 "compatMode": cls._resolve_compat_mode(cfg),
                 "sandboxNoteTypeIds": [str(x) for x in (cfg.get("sandbox_notetype_ids") or [])],
                 "showShortcutHints": bool(cfg.get("show_shortcut_hints", False)),
-                "showIllustrations": cls._coerce_bool(cfg.get("show_illustrations"), True),
+                "showIllustrations": cls._resolve_show_illustrations(cfg),
                 "showDashboardTips": cls._resolve_show_dashboard_tips(cfg),
                 "tipsHiddenOn": str(cfg.get("dashboard_tips_hidden_on") or "").strip(),
                 "autoPlayFrontAudio": cls._normalize_review_audio_prefs(cfg)[0],
                 "autoPlayBackAudio": cls._normalize_review_audio_prefs(cfg)[1],
-                "reviewSwipeGestures": cls._coerce_bool(cfg.get("review_swipe_gestures"), True),
+                "reviewSwipeGestures": cls._resolve_review_swipe_gestures(cfg),
+                "reviewSwipeLeftAction": cls._normalize_review_swipe_actions(cfg)[0],
+                "reviewSwipeRightAction": cls._normalize_review_swipe_actions(cfg)[1],
                 "zenSoundEnabled": cls._normalize_zen_audio_prefs(cfg)[0],
                 "zenSfxVolume": cls._normalize_zen_audio_prefs(cfg)[1],
                 "zenAmbienceVolume": cls._normalize_zen_audio_prefs(cfg)[2],
                 "zenAmbience": cls._normalize_zen_audio_prefs(cfg)[3],
                 "supportPrompt": cls._normalize_support_prompt(cfg),
+                "lastSeenWhatsNewId": cls._normalize_whats_new_id(cfg),
                 "debugMode": bool(cfg.get("debug_mode", False)),
             },
             "vacation": {
@@ -2177,12 +3153,14 @@ class DeckService:
                 "weekTotalDays": 7,
             },
             "decks": [],
+            "currentDeckId": None,
             "heatmap": {
                 "totalYearReviews": 0,
                 "weekTotalCards": 0,
                 "dailyAverage": 0,
                 "retentionRate": 0,
                 "wowChange": "--",
+                "wowDeltaPct": None,
                 "cells": [
                     {
                         "date": (now.date() - datetime.timedelta(days=(364 - i))).isoformat(),

@@ -126,6 +126,7 @@ class ProfileConfigUnitTests(unittest.TestCase):
                 "custom_nickname": "耀哥",
                 "custom_avatar": {"kind": "preset", "presetId": "owl"},
                 "collapsed_deck_ids": ["123456"],
+                "deck_order_ids": ["999", "123456"],
                 "sandbox_notetype_ids": ["7890"],
                 "vacation_state": {"active": True, "days": 3, "start_date": "2026-11-15", "end_date": "2026-11-17"},
                 "vacation_history": [{"id": "vac-1", "status": "active"}],
@@ -156,6 +157,7 @@ class ProfileConfigUnitTests(unittest.TestCase):
         self.assertIsNone(test_cfg.get("custom_nickname"))
         self.assertIsNone(test_cfg.get("custom_avatar"))
         self.assertEqual(test_cfg["collapsed_deck_ids"], [])
+        self.assertEqual(test_cfg["deck_order_ids"], [])
         self.assertIsNone(test_cfg.get("sandbox_notetype_ids"))
         self.assertIsNone(test_cfg.get("last_sync_checked_map"))
 
@@ -172,6 +174,7 @@ class ProfileConfigUnitTests(unittest.TestCase):
         self.assertEqual(cfg_11["custom_nickname"], "耀哥")
         self.assertEqual(cfg_11["custom_avatar"], {"kind": "preset", "presetId": "owl"})
         self.assertEqual(cfg_11["collapsed_deck_ids"], ["123456"])
+        self.assertEqual(cfg_11["deck_order_ids"], ["999", "123456"])
         self.assertEqual(cfg_11["sandbox_notetype_ids"], ["7890"])
         self.assertEqual(cfg_11["last_sync_checked_map"], {"11": 1700000111000})
 

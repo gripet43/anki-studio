@@ -266,7 +266,12 @@ class MockCol:
                 return col_self._media_dir
 
         class Sched:
-            day_cutoff = int(time.time()) + 3600
+            day_cutoff = int(
+                datetime.datetime.combine(
+                    datetime.date.today() + datetime.timedelta(days=1),
+                    datetime.time(0, 0),
+                ).timestamp()
+            )
             today = 10
 
             @staticmethod
@@ -477,8 +482,8 @@ class MockCol:
         self.updated_cards.append(card.id)
         try:
             self.db.conn.execute(
-                "UPDATE cards SET due = ?, ivl = ?, queue = ? WHERE id = ?",
-                (card.due, card.ivl, card.queue, card.id),
+                "UPDATE cards SET due = ?, ivl = ?, queue = ?, flags = ? WHERE id = ?",
+                (card.due, card.ivl, card.queue, int(getattr(card, "flags", 0) or 0), card.id),
             )
             self.db.conn.commit()
         except Exception:
@@ -721,6 +726,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
                 "reviewContentScale": 130,
                 "reviewDockPosition": "side",
                 "reviewSwipeGestures": False,
+                "reviewSwipeLeftAction": "hard",
+                "reviewSwipeRightAction": "easy",
                 "zenSoundEnabled": False,
                 "zenSfxVolume": 0.35,
                 "zenAmbienceVolume": 0.65,
@@ -742,6 +749,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertEqual(prefs_res["data"]["preferences"]["reviewContentScale"], 130)
         self.assertEqual(prefs_res["data"]["preferences"]["reviewDockPosition"], "side")
         self.assertFalse(prefs_res["data"]["preferences"]["reviewSwipeGestures"])
+        self.assertEqual(prefs_res["data"]["preferences"]["reviewSwipeLeftAction"], "hard")
+        self.assertEqual(prefs_res["data"]["preferences"]["reviewSwipeRightAction"], "easy")
         self.assertFalse(prefs_res["data"]["preferences"]["zenSoundEnabled"])
         self.assertEqual(prefs_res["data"]["preferences"]["zenSfxVolume"], 0.35)
         self.assertEqual(prefs_res["data"]["preferences"]["zenAmbienceVolume"], 0.65)
@@ -761,6 +770,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertEqual(get_prefs["data"]["reviewContentScale"], 130)
         self.assertEqual(get_prefs["data"]["reviewDockPosition"], "side")
         self.assertFalse(get_prefs["data"]["reviewSwipeGestures"])
+        self.assertEqual(get_prefs["data"]["reviewSwipeLeftAction"], "hard")
+        self.assertEqual(get_prefs["data"]["reviewSwipeRightAction"], "easy")
         self.assertFalse(get_prefs["data"]["zenSoundEnabled"])
         self.assertEqual(get_prefs["data"]["zenSfxVolume"], 0.35)
         self.assertEqual(get_prefs["data"]["zenAmbienceVolume"], 0.65)
@@ -776,6 +787,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertTrue(dash_prefs["continuousCardCreation"])
         self.assertEqual(dash_prefs["reviewDockPosition"], "side")
         self.assertFalse(dash_prefs["reviewSwipeGestures"])
+        self.assertEqual(dash_prefs["reviewSwipeLeftAction"], "hard")
+        self.assertEqual(dash_prefs["reviewSwipeRightAction"], "easy")
         self.assertFalse(dash_prefs["zenSoundEnabled"])
         self.assertEqual(dash_prefs["zenSfxVolume"], 0.35)
         self.assertEqual(dash_prefs["zenAmbienceVolume"], 0.65)
@@ -798,6 +811,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
                 "reviewContentScale": 999,
                 "reviewDockPosition": "invalid-pos",
                 "reviewSwipeGestures": "1",
+                "reviewSwipeLeftAction": "bogus",
+                "reviewSwipeRightAction": "4",
             },
         )
         self.assertEqual(fallback_res["data"]["preferences"]["theme"], "auto")
@@ -807,6 +822,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertEqual(fallback_res["data"]["preferences"]["reviewContentScale"], 100)
         self.assertEqual(fallback_res["data"]["preferences"]["reviewDockPosition"], "bottom")
         self.assertTrue(fallback_res["data"]["preferences"]["reviewSwipeGestures"])
+        self.assertEqual(fallback_res["data"]["preferences"]["reviewSwipeLeftAction"], "again")
+        self.assertEqual(fallback_res["data"]["preferences"]["reviewSwipeRightAction"], "easy")
         self.assertFalse(
             self._call("save_preferences", {"reviewSwipeGestures": "false"})["data"]["preferences"][
                 "reviewSwipeGestures"
@@ -909,6 +926,11 @@ class BridgeRouterAuditTest(unittest.TestCase):
             self.assertTrue(res_hap["data"]["applied"])
             mocked_haptic.assert_called_once_with("alignment")
 
+            res_hap_firm = self._call("trigger_haptic", {"pattern": "firm"})
+            self.assertEqual(res_hap_firm["status"], "success")
+            self.assertEqual(res_hap_firm["data"]["pattern"], "firm")
+            self.assertTrue(res_hap_firm["data"]["applied"])
+
             res_hap_strong = self._call("trigger_haptic", {"pattern": "strong"})
             self.assertEqual(res_hap_strong["status"], "success")
             self.assertEqual(res_hap_strong["data"]["pattern"], "strong")
@@ -923,11 +945,60 @@ class BridgeRouterAuditTest(unittest.TestCase):
             self.assertEqual(res_hap_bad["status"], "success")
             self.assertEqual(res_hap_bad["data"]["pattern"], "alignment")
 
+        # Verify pulse schedule spacing (>=45ms to clear Taptic Engine ~30ms coalescing) & generation cancellation
+        import anki_modern_os.bridge.router as router_mod
+
+        fired_codes = []
+        scheduled_timers = []
+        fake_cache = {
+            "msg_id": lambda cls, sel: 1,
+            "msg_perform": lambda perf, sel, code, perf_time: fired_codes.append((code, perf_time)),
+            "mgr_cls": 1,
+            "sel_default": 1,
+            "sel_perform": 1,
+        }
+        fake_qt_timer = SimpleNamespace(
+            QTimer=SimpleNamespace(
+                singleShot=lambda delay, cb: scheduled_timers.append((delay, cb))
+            )
+        )
+        orig_cache = router_mod._COCOA_HAPTIC_CACHE
+        try:
+            router_mod._COCOA_HAPTIC_CACHE = fake_cache
+            with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(
+                sys.modules, {"aqt.qt": fake_qt_timer}
+            ):
+                # 1. strong -> immediate Generic(0) + 45ms + 90ms
+                self.assertTrue(router_mod.trigger_cocoa_haptic_feedback("strong"))
+                self.assertEqual(fired_codes, [(0, 1)])
+                self.assertEqual([d for d, _ in scheduled_timers], [45, 90])
+                for _, cb in scheduled_timers:
+                    cb()
+                self.assertEqual(fired_codes, [(0, 1), (0, 1), (0, 1)])
+
+                # 2. firm -> immediate Generic(0) + 48ms; newer gesture cancels stale timer
+                fired_codes.clear()
+                scheduled_timers.clear()
+                self.assertTrue(router_mod.trigger_cocoa_haptic_feedback("firm"))
+                self.assertEqual(fired_codes, [(0, 1)])
+                self.assertEqual([d for d, _ in scheduled_timers], [48])
+                stale_cb = scheduled_timers[0][1]
+                # Trigger newer haptic before stale timer fires
+                self.assertTrue(router_mod.trigger_cocoa_haptic_feedback("generic"))
+                self.assertEqual(len(fired_codes), 2)
+                stale_cb()
+                self.assertEqual(len(fired_codes), 2)
+        finally:
+            router_mod._COCOA_HAPTIC_CACHE = orig_cache
+
         from anki_modern_os import (
             _is_qt_discrete_mouse_wheel,
             _is_qt_linux_discrete_mouse_wheel,
             _is_qt_no_scroll_phase,
+            _is_qt_windows_discrete_mouse_wheel,
+            _is_qt_windows_precision_touchpad_wheel,
             _normalize_qt_wheel_phase,
+            _read_windows_touchpad_natural_scroll,
         )
 
         self.assertEqual(_normalize_qt_wheel_phase(SimpleNamespace(name="ScrollBegin", value=1)), "begin")
@@ -988,6 +1059,67 @@ class BridgeRouterAuditTest(unittest.TestCase):
             _is_qt_linux_discrete_mouse_wheel(
                 SimpleNamespace(name="NoScrollPhase", value=0), (10, 0), (120, 0), 0
             )
+        )
+
+        # Windows notched wheel vs Precision Touchpad helpers
+        self.assertTrue(
+            _is_qt_windows_discrete_mouse_wheel(
+                SimpleNamespace(name="NoScrollPhase", value=0), (0, 0), (0, -120), 0
+            )
+        )
+        self.assertFalse(
+            _is_qt_windows_precision_touchpad_wheel(
+                SimpleNamespace(name="NoScrollPhase", value=0), (0, 0), (0, -120), 0
+            )
+        )
+        self.assertFalse(
+            _is_qt_windows_discrete_mouse_wheel(
+                SimpleNamespace(name="NoScrollPhase", value=0), (0, 0), (-18, 0), 0
+            )
+        )
+        self.assertTrue(
+            _is_qt_windows_precision_touchpad_wheel(
+                SimpleNamespace(name="NoScrollPhase", value=0), (0, 0), (-18, 0), 0
+            )
+        )
+        self.assertTrue(
+            _is_qt_windows_precision_touchpad_wheel(
+                SimpleNamespace(name="NoScrollPhase", value=0), (12, 0), (120, 0), 0
+            )
+        )
+
+        # Windows registry ScrollDirection -> natural scrolling mapping (0 -> True, 1 -> False, error -> True)
+        class _FakeKey:
+            def __init__(self, value, exc=None):
+                self._value = value
+                self._exc = exc
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        def _make_fake_winreg(val=None, exc=None):
+            class _FakeWinreg:
+                HKEY_CURRENT_USER = object()
+
+                @staticmethod
+                def OpenKey(root, subkey):
+                    if exc is not None:
+                        raise exc
+                    return _FakeKey(val)
+
+                @staticmethod
+                def QueryValueEx(key, name):
+                    return (key._value, 4)
+
+            return _FakeWinreg
+
+        self.assertTrue(_read_windows_touchpad_natural_scroll(_make_fake_winreg(val=0)))
+        self.assertFalse(_read_windows_touchpad_natural_scroll(_make_fake_winreg(val=1)))
+        self.assertTrue(
+            _read_windows_touchpad_natural_scroll(_make_fake_winreg(exc=FileNotFoundError("missing")))
         )
 
         # Wayland backend defense: move_window must decline client-side mw.move on Wayland
@@ -5238,6 +5370,836 @@ class BridgeRouterAuditTest(unittest.TestCase):
             bad["data"]["preferences"]["supportPrompt"],
             {"status": "idle", "promptCount": 3, "lastPromptedAt": 0, "lastVersion": "1.8.0"},
         )
+
+        # Activity tracking fields (activeDays / lastActiveDate / coreActionCount) round-trip cleanly
+        activity_saved = self._call(
+            "save_preferences",
+            {
+                "supportPrompt": {
+                    "status": "idle",
+                    "promptCount": 0,
+                    "lastPromptedAt": 0,
+                    "lastVersion": "1.8.0",
+                    "activeDays": 4,
+                    "lastActiveDate": "2026-11-26",
+                    "coreActionCount": 14,
+                }
+            },
+        )
+        expected_activity = {
+            "status": "idle",
+            "promptCount": 0,
+            "lastPromptedAt": 0,
+            "lastVersion": "1.8.0",
+            "activeDays": 4,
+            "lastActiveDate": "2026-11-26",
+            "coreActionCount": 14,
+        }
+        self.assertEqual(activity_saved["data"]["preferences"]["supportPrompt"], expected_activity)
+        self.assertEqual(self._call("get_preferences")["data"]["supportPrompt"], expected_activity)
+        self.assertEqual(
+            self.config_store.get("support_prompt"),
+            {
+                "status": "idle",
+                "prompt_count": 0,
+                "last_prompted_at": 0,
+                "last_version": "1.8.0",
+                "active_days": 4,
+                "last_active_date": "2026-11-26",
+                "core_action_count": 14,
+            },
+        )
+
+        # Invalid activity fields are sanitized cleanly without polluting default sparse output
+        bad_activity = self._call(
+            "save_preferences",
+            {
+                "supportPrompt": {
+                    "status": "idle",
+                    "promptCount": 0,
+                    "lastPromptedAt": 0,
+                    "lastVersion": "1.8.0",
+                    "activeDays": -5,
+                    "lastActiveDate": "invalid-date",
+                    "coreActionCount": "not-a-number",
+                }
+            },
+        )
+        self.assertEqual(
+            bad_activity["data"]["preferences"]["supportPrompt"],
+            {"status": "idle", "promptCount": 0, "lastPromptedAt": 0, "lastVersion": "1.8.0"},
+        )
+
+        # Default indigo theme now resolves showIllustrations=True unless explicitly disabled
+        from anki_modern_os.bridge.deck_service import DeckService
+
+        self.assertTrue(DeckService._resolve_show_illustrations({}))
+        self.assertTrue(DeckService._resolve_show_illustrations({"accent_color": "indigo"}))
+        self.assertFalse(
+            DeckService._resolve_show_illustrations(
+                {"accent_color": "indigo", "show_illustrations": False}
+            )
+        )
+
+    def test_56_heatmap_rolling_7d_wow_delta_pct(self):
+        """Heatmap rolling 7-day comparison must expose structured wowDeltaPct and accurate 7-day labels."""
+        cur = self.mock_col.db.conn.cursor()
+        cur.execute("DELETE FROM revlog")
+        cutoff = self.mock_col.sched.day_cutoff
+        today_start_sec = cutoff - 86400
+        # Seed 3 reviews in rolling last 7 days (today + 2 days ago) and 2 reviews in prior 7 days (9 days ago) -> +50%
+        ts_recent = [
+            (today_start_sec + 3600) * 1000,
+            (today_start_sec + 3700) * 1000,
+            (today_start_sec - 2 * 86400 + 3600) * 1000,
+        ]
+        ts_prev = [
+            (today_start_sec - 9 * 86400 + 3600) * 1000,
+            (today_start_sec - 9 * 86400 + 3700) * 1000,
+        ]
+        for ts in ts_recent + ts_prev:
+            cur.execute(
+                "INSERT INTO revlog VALUES (?, 201, 0, 3, 4, 2, 2500, 4200, 1)",
+                (ts,),
+            )
+        self.mock_col.db.conn.commit()
+
+        dash_zh = self._call("get_dashboard", {"language": "zh-CN"})["data"]
+        hm_zh = dash_zh["heatmap"]
+        self.assertEqual(hm_zh["weekTotalCards"], 3)
+        self.assertEqual(hm_zh["wowDeltaPct"], 50)
+        self.assertEqual(hm_zh["wowChange"], "较前 7 天 +50%")
+
+        dash_en = self._call("get_dashboard", {"language": "en"})["data"]
+        hm_en = dash_en["heatmap"]
+        self.assertEqual(hm_en["wowDeltaPct"], 50)
+        self.assertEqual(hm_en["wowChange"], "vs prev 7d +50%")
+
+        # When prior 7 days had zero reviews, wowDeltaPct is None and wowChange stays '+100%'
+        cur.execute("DELETE FROM revlog WHERE id < ?", ((today_start_sec - 7 * 86400) * 1000,))
+        self.mock_col.db.conn.commit()
+        dash_no_prev = self._call("get_dashboard", {"language": "zh-CN"})["data"]
+        self.assertIsNone(dash_no_prev["heatmap"]["wowDeltaPct"])
+        self.assertEqual(dash_no_prev["heatmap"]["wowChange"], "+100%")
+
+    def test_57_search_spaced_deck_auto_quoting_and_buried_suspended(self):
+        """Unquoted `deck:<Multi Word>` queries matching real spaced decks must auto-quote cleanly."""
+        from types import SimpleNamespace
+        from anki_modern_os.bridge.search_service import SearchService
+
+        class SpacedDecks:
+            @staticmethod
+            def all_names_and_ids():
+                return [
+                    SimpleNamespace(name="Default", id=1),
+                    SimpleNamespace(name="4000 Words", id=2),
+                    SimpleNamespace(name="4000 Words::Unit 1", id=3),
+                ]
+
+            @staticmethod
+            def get(did, default=False):
+                return {"id": did, "name": "4000 Words"} if int(did) == 2 else default
+
+        fake_col = SimpleNamespace(decks=SpacedDecks())
+
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="deck:4000 Words"),
+            'deck:"4000 Words"',
+        )
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="deck:4000 Words is:due"),
+            'deck:"4000 Words" is:due',
+        )
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="-deck:4000 Words"),
+            '-deck:"4000 Words"',
+        )
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="deck:4000 Words::Unit 1"),
+            'deck:"4000 Words::Unit 1"',
+        )
+        # Already quoted or single-word deck followed by keyword stays untouched
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q='deck:"4000 Words"'),
+            'deck:"4000 Words"',
+        )
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="deck:Default apple"),
+            "deck:Default apple",
+        )
+        # Buried and suspended quick queries pass cleanly
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="is:buried"),
+            "is:buried",
+        )
+        self.assertEqual(
+            SearchService._build_anki_search_query(fake_col, raw_q="is:suspended"),
+            "is:suspended",
+        )
+
+    def test_58_windows_swipe_defaults_and_qt_wheel_phase(self):
+        """Platform-aware default ('auto': macOS ON, Windows/Linux OFF) & explicit user overrides."""
+        from anki_modern_os.bridge.deck_service import DeckService
+
+        # Direct helper behavior across platforms
+        self.assertTrue(DeckService._resolve_review_swipe_gestures({}, platform="darwin"))
+        self.assertTrue(
+            DeckService._resolve_review_swipe_gestures(
+                {"review_swipe_gestures": "auto"}, platform="darwin"
+            )
+        )
+        self.assertFalse(DeckService._resolve_review_swipe_gestures({}, platform="win32"))
+        self.assertFalse(
+            DeckService._resolve_review_swipe_gestures(
+                {"review_swipe_gestures": "auto"}, platform="win32"
+            )
+        )
+        self.assertFalse(DeckService._resolve_review_swipe_gestures({}, platform="linux"))
+        self.assertFalse(
+            DeckService._resolve_review_swipe_gestures(
+                {"review_swipe_gestures": "auto"}, platform="linux"
+            )
+        )
+        # Explicit overrides win regardless of platform
+        self.assertTrue(
+            DeckService._resolve_review_swipe_gestures(
+                {"review_swipe_gestures": True}, platform="win32"
+            )
+        )
+        self.assertFalse(
+            DeckService._resolve_review_swipe_gestures(
+                {"review_swipe_gestures": False}, platform="darwin"
+            )
+        )
+
+        # Router get_preferences / save_preferences roundtrip under mocked sys.platform='win32'
+        self.config_store["review_swipe_gestures"] = "auto"
+        with unittest.mock.patch.object(sys, "platform", "win32"):
+            self.assertFalse(self._call("get_preferences")["data"]["reviewSwipeGestures"])
+            self.assertFalse(
+                self._call("get_dashboard")["data"]["preferences"]["reviewSwipeGestures"]
+            )
+            saved_on = self._call("save_preferences", {"reviewSwipeGestures": True})["data"]
+            self.assertTrue(saved_on["preferences"]["reviewSwipeGestures"])
+            self.assertTrue(self._call("get_preferences")["data"]["reviewSwipeGestures"])
+
+            saved_auto = self._call("save_preferences", {"reviewSwipeGestures": "auto"})["data"]
+            self.assertFalse(saved_auto["preferences"]["reviewSwipeGestures"])
+
+        with unittest.mock.patch.object(sys, "platform", "darwin"):
+            self.assertTrue(self._call("get_preferences")["data"]["reviewSwipeGestures"])
+
+    def test_61_css_head_script_sandbox_and_ciphertext_placeholder(self):
+        """GitHub #3: CSS 注入 <script> 必须在沙盒 <head> 执行，且脚本加密卡不把大段 Base64 密文泄露到普通回退与卡片库。"""
+        cipher_front = (
+            "U2FsdGVkX1+9xK2mN8pQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789=="
+        )
+        cipher_back = (
+            "U2FsdGVkX1+AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsTtUuVvWwXxYyZz0123456789+/AbCd=="
+        )
+        css_with_crypto = (
+            ".card { font-family: sans-serif; }</style>"
+            "<script>window.CryptoJS = { decrypt: function () { return 'decrypted question'; } };</script>"
+            "<style>"
+        )
+        enc_model = {
+            "id": 9901,
+            "name": "医学备考加密模板",
+            "type": 0,
+            "css": css_with_crypto,
+            "flds": [{"name": "Data"}, {"name": "Answer"}],
+            "tmpls": [
+                {
+                    "name": "Card 1",
+                    "qfmt": '<div id="q"></div><script>document.getElementById("q").textContent = CryptoJS.decrypt();</script>',
+                    "afmt": '<div id="a"></div><script>document.getElementById("a").textContent = CryptoJS.decrypt();</script>',
+                }
+            ],
+        }
+        plain_hash_model = {
+            "id": 9902,
+            "name": "Basic CS",
+            "type": 0,
+            "css": ".card { font-family: sans-serif; }",
+            "flds": [{"name": "Front"}, {"name": "Back"}],
+            "tmpls": [{"name": "Card 1", "qfmt": "{{Front}}", "afmt": "{{Back}}"}],
+        }
+
+        class _EncRenderOut:
+            question_text = (
+                '<div id="q"></div>'
+                '<script>document.getElementById("q").textContent = CryptoJS.decrypt();</script>'
+            )
+            answer_text = (
+                '<div id="a"></div>'
+                '<script>document.getElementById("a").textContent = CryptoJS.decrypt();</script>'
+            )
+            # 模拟 Anki sanitize 过 render_output().css 后剥掉 <script> 的情形
+            css = ".card { font-family: sans-serif; }"
+            question_av_tags = []
+            answer_av_tags = []
+
+        enc_note = MockNote(
+            9901,
+            {"Data": cipher_front, "Answer": cipher_back},
+            tags=["exam"],
+        )
+        enc_note.note_type = lambda: enc_model
+        enc_card = MockCard(9911, enc_note, queue=0, ctype=0)
+        enc_card.render_output = lambda *a, **k: _EncRenderOut()
+
+        sha_front = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        plain_note = MockNote(
+            9902,
+            {"Front": sha_front, "Back": "Empty string SHA-256"},
+            tags=["cs"],
+        )
+        plain_note.note_type = lambda: plain_hash_model
+        plain_card = MockCard(9912, plain_note, queue=0, ctype=0)
+
+        self.mock_col._cards[9911] = enc_card
+        self.mock_col._cards[9912] = plain_card
+        try:
+            # 1. Reviewer 序列化：needsSandbox=True、sandboxHeadHtml 含 CryptoJS、回退区为简洁占位、原始 fields 完好
+            rev_enc = self.router.review_service._serialize_review_card(
+                self.mock_col, 9911, lang="zh-CN"
+            )
+            self.assertIsNotNone(rev_enc)
+            self.assertTrue(rev_enc["needsSandbox"])
+            self.assertIn("window.CryptoJS", rev_enc["sandboxHeadHtml"])
+            self.assertNotIn("<script", rev_enc["sandboxCss"])
+            self.assertIn(".card", rev_enc["sandboxCss"])
+            self.assertIn("CryptoJS.decrypt()", rev_enc["sandboxFrontHtml"])
+            self.assertIn("加密卡片", rev_enc["front"])
+            self.assertNotIn("U2FsdGVkX1", rev_enc["front"])
+            self.assertNotIn("U2FsdGVkX1", rev_enc["frontHtml"])
+            self.assertNotIn("U2FsdGVkX1", rev_enc["meaning"])
+            self.assertNotIn("U2FsdGVkX1", rev_enc["backHtml"])
+            self.assertEqual(rev_enc["fields"]["Data"], cipher_front)
+
+            # 2. Library / Cmd+K 序列化：同样屏蔽密文乱码，不污染原始字段
+            lib_enc = self.router.search_service._serialize_library_card(
+                self.mock_col, 9911, self.temp_media, lang="en"
+            )
+            self.assertIsNotNone(lib_enc)
+            self.assertIn("Encrypted card", lib_enc["front"])
+            self.assertNotIn("U2FsdGVkX1", lib_enc["front"])
+            self.assertNotIn("U2FsdGVkX1", lib_enc["frontHtml"])
+            self.assertEqual(lib_enc["back"], "")
+            self.assertEqual(lib_enc["fields"]["Data"], cipher_front)
+
+            # 3. 无脚本的普通密码学卡片不可误判为加密卡片
+            rev_plain = self.router.review_service._serialize_review_card(
+                self.mock_col, 9912, lang="zh-CN"
+            )
+            self.assertIsNotNone(rev_plain)
+            self.assertFalse(rev_plain["needsSandbox"])
+            self.assertEqual(rev_plain["sandboxHeadHtml"], "")
+            self.assertEqual(rev_plain["front"], sha_front)
+
+            lib_plain = self.router.search_service._serialize_library_card(
+                self.mock_col, 9912, self.temp_media, lang="zh-CN"
+            )
+            self.assertIsNotNone(lib_plain)
+            self.assertEqual(lib_plain["front"], sha_front)
+        finally:
+            self.mock_col._cards.pop(9911, None)
+            self.mock_col._cards.pop(9912, None)
+
+    def test_62_vacation_limit_restore_error_reporting_and_manual_retry(self):
+        """GitHub #4: 休假冻结/恢复新卡限额优先走 update_config、逐个预设隔离报错、读回校验，并支持失败提示与手动一键重新恢复。"""
+        from anki_modern_os.bridge.vacation_service import VacationService
+
+        class _MultiPresetDecks:
+            def __init__(self):
+                self.configs = {
+                    1: {"id": 1, "name": "Default", "new": {"perDay": 20}},
+                    2: {"id": 2, "name": "Medical Preset", "new": {"perDay": 15}},
+                    3: {"id": 3, "name": "Vocab Preset", "new": {"perDay": 30}},
+                }
+                self.fail_ids = set()
+                self.silent_drop_ids = set()
+                self.update_config_calls = []
+                self.save_calls = []
+
+            def all_config(self):
+                # Return shallow copies with nested dict copies like Anki's Rust backend
+                return [
+                    {"id": c["id"], "name": c["name"], "new": dict(c["new"])}
+                    for c in self.configs.values()
+                ]
+
+            def get_config(self, conf_id):
+                c = self.configs.get(int(conf_id))
+                if not c:
+                    return None
+                return {"id": c["id"], "name": c["name"], "new": dict(c["new"])}
+
+            def update_config(self, conf):
+                cid = int(conf["id"])
+                self.update_config_calls.append((cid, conf.get("new", {}).get("perDay")))
+                if cid in self.fail_ids:
+                    raise RuntimeError("simulated preset write lock")
+                if cid in self.silent_drop_ids:
+                    return
+                self.configs[cid] = {
+                    "id": cid,
+                    "name": conf["name"],
+                    "new": dict(conf["new"]),
+                }
+
+            def save(self, conf):
+                self.save_calls.append(conf)
+
+        class _StubCol:
+            def __init__(self):
+                self.decks = _MultiPresetDecks()
+
+            def find_cards(self, _q):
+                return []
+
+        stub_col = _StubCol()
+        cfg_box = {}
+
+        def _write_cfg(patch):
+            cfg_box.update(patch)
+            return cfg_box
+
+        svc = VacationService(
+            col_getter=lambda: stub_col,
+            mw_getter=lambda: None,
+            config_getter=lambda: cfg_box,
+            config_writer=_write_cfg,
+        )
+
+        # 1. Start vacation with freezeNewCards=True: must call update_config (not legacy save)
+        start_res = svc.set_vacation({"days": 3, "freezeNewCards": True, "shiftReviewCards": False})
+        self.assertTrue(start_res["success"])
+        self.assertEqual(stub_col.decks.save_calls, [])
+        self.assertEqual([c["new"]["perDay"] for c in stub_col.decks.configs.values()], [0, 0, 0])
+        self.assertEqual(cfg_box["vacation_state"]["frozen_deck_limits"], {"1": 20, "2": 15, "3": 30})
+
+        # 2. Simulate Medical Preset (#2) failing on end_vacation: #1 and #3 MUST still restore, #2 MUST be reported
+        stub_col.decks.fail_ids = {2}
+        end_res = svc.end_vacation({})
+        self.assertTrue(end_res["success"])
+        self.assertFalse(end_res["limitRestoreOk"])
+        self.assertEqual(stub_col.decks.configs[1]["new"]["perDay"], 20)
+        self.assertEqual(stub_col.decks.configs[2]["new"]["perDay"], 0)
+        self.assertEqual(stub_col.decks.configs[3]["new"]["perDay"], 30)
+        self.assertEqual(len(end_res["limitRestoreFailedPresets"]), 1)
+        self.assertEqual(end_res["limitRestoreFailedPresets"][0]["name"], "Medical Preset")
+        self.assertIn("Medical Preset", end_res["message"])
+        self.assertNotIn("已恢复正常", end_res["message"])
+        self.assertIsNotNone(end_res["pendingLimitRestore"])
+        self.assertEqual(end_res["pendingLimitRestore"]["failedCount"], 1)
+
+        # get_vacation_status must surface pendingLimitRestore
+        status_after_fail = svc.get_vacation_status({})
+        self.assertFalse(status_after_fail["vacation"]["isActive"])
+        self.assertIsNotNone(status_after_fail["vacation"]["pendingLimitRestore"])
+        self.assertEqual(
+            status_after_fail["vacation"]["pendingLimitRestore"]["stuckPresets"][0]["target"],
+            15,
+        )
+
+        # 3. Silent persistence mismatch (no exception, but read-back still 0) must ALSO fail loudly
+        stub_col.decks.fail_ids = set()
+        stub_col.decks.silent_drop_ids = {2}
+        retry_mismatch = svc.restore_vacation_limits({})
+        self.assertFalse(retry_mismatch["success"])
+        self.assertFalse(retry_mismatch["limitRestoreOk"])
+        self.assertEqual(retry_mismatch["failedPresets"][0]["id"], "2")
+        self.assertIn("verification mismatch", retry_mismatch["failedPresets"][0]["error"])
+
+        # 4. Manual retry succeeds once backend is writable again
+        stub_col.decks.silent_drop_ids = set()
+        retry_ok = svc.restore_vacation_limits({})
+        self.assertTrue(retry_ok["success"])
+        self.assertTrue(retry_ok["limitRestoreOk"])
+        self.assertEqual(stub_col.decks.configs[2]["new"]["perDay"], 15)
+        self.assertIsNone(retry_ok["pendingLimitRestore"])
+        self.assertIsNone(svc.get_vacation_status({})["vacation"]["pendingLimitRestore"])
+
+        # 5. Legacy v1.7.4 silent-failure state (no limits_verified_restored flag, preset still 0) is auto-detected
+        stub_col.decks.configs[2]["new"]["perDay"] = 0
+        cfg_box["vacation_state"] = {
+            "active": False,
+            "freeze_new_cards": True,
+            "frozen_deck_limits": {"1": 20, "2": 15, "3": 30},
+        }
+        legacy_status = svc.get_vacation_status({})
+        self.assertIsNotNone(legacy_status["vacation"]["pendingLimitRestore"])
+        self.assertEqual(
+            legacy_status["vacation"]["pendingLimitRestore"]["stuckPresets"][0]["name"],
+            "Medical Preset",
+        )
+        # If user manually fixes it back in Anki, warning clears automatically
+        stub_col.decks.configs[2]["new"]["perDay"] = 15
+        self.assertIsNone(svc.get_vacation_status({})["vacation"]["pendingLimitRestore"])
+
+        # 6. Empty frozen_deck_limits snapshot with a 0-limit preset surfaces empty_snapshot warning & fallback restore
+        stub_col.decks.configs[2]["new"]["perDay"] = 0
+        cfg_box["vacation_state"] = {
+            "active": True,
+            "freeze_new_cards": True,
+            "frozen_deck_limits": {},
+        }
+        empty_end = svc.end_vacation({})
+        self.assertFalse(empty_end["limitRestoreOk"])
+        self.assertEqual(empty_end["pendingLimitRestore"]["reason"], "empty_snapshot")
+        self.assertFalse(empty_end["pendingLimitRestore"]["hasSavedLimits"])
+        # Without explicit fallback flag, restore_vacation_limits must not silently claim success
+        refused = svc.restore_vacation_limits({})
+        self.assertFalse(refused["success"])
+        # With explicit default fallback, restores 0-limit preset to 20/day
+        fallback_ok = svc.restore_vacation_limits({"useDefaultFallback": True, "fallbackLimit": 20})
+        self.assertTrue(fallback_ok["success"])
+        self.assertEqual(stub_col.decks.configs[2]["new"]["perDay"], 20)
+        self.assertIsNone(svc.get_vacation_status({})["vacation"]["pendingLimitRestore"])
+
+        # 7. reconcile_expired_vacation waits when col is None so frozen limits are never skipped
+        yesterday = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+        cfg_box["vacation_state"] = {
+            "active": True,
+            "end_date": yesterday,
+            "freeze_new_cards": True,
+            "frozen_deck_limits": {"1": 20},
+        }
+        svc_no_col = VacationService(
+            col_getter=lambda: None,
+            mw_getter=lambda: None,
+            config_getter=lambda: cfg_box,
+            config_writer=_write_cfg,
+        )
+        self.assertIsNone(svc_no_col.reconcile_expired_vacation())
+        self.assertTrue(cfg_box["vacation_state"]["active"])
+
+        # 8. Router exposes restore_vacation_limits action cleanly
+        res_router = self._call("restore_vacation_limits", {"dismiss": True})
+        self.assertEqual(res_router["status"], "success")
+        self.assertTrue(res_router["data"]["dismissed"])
+
+    def test_65_deck_order_preferences_and_dashboard_sorting(self):
+        orig_tree_fn = self.mock_col.sched.deck_due_tree
+
+        def custom_tree():
+            c_a = MockTreeNode(2, "图论算法", 2, 1, 5)
+            c_b = MockTreeNode(3, "操作系统", 1, 0, 4)
+            p_cs = MockTreeNode(1, "计算机科学", 3, 1, 9, children=[c_a, c_b])
+            p_lang = MockTreeNode(4, "外语听力", 5, 0, 12)
+            return MockTreeNode(0, "root", children=[p_cs, p_lang])
+
+        self.mock_col.sched.deck_due_tree = custom_tree
+        try:
+            default_dash = self._call("get_dashboard")["data"]
+            self.assertEqual([d["id"] for d in default_dash["decks"]], ["1", "2", "3", "4"])
+            self.assertEqual(default_dash["preferences"]["deckOrderIds"], [])
+
+            # Save custom order (including top-level + child reordering + duplicate trimming)
+            save_res = self._call(
+                "save_preferences",
+                {"deckOrderIds": ["4", " 1 ", "3", "2", "4", ""]},
+            )
+            self.assertEqual(save_res["status"], "success")
+            self.assertEqual(
+                save_res["data"]["preferences"]["deckOrderIds"],
+                ["4", "1", "3", "2"],
+            )
+
+            sorted_dash = self._call("get_dashboard")["data"]
+            self.assertEqual([d["id"] for d in sorted_dash["decks"]], ["4", "1", "3", "2"])
+            self.assertEqual(sorted_dash["preferences"]["deckOrderIds"], ["4", "1", "3", "2"])
+
+            # Reset order back to empty list restores Anki default tree sequence
+            reset_res = self._call("save_preferences", {"deckOrderIds": []})
+            self.assertEqual(reset_res["status"], "success")
+            self.assertEqual(reset_res["data"]["preferences"]["deckOrderIds"], [])
+            restored_dash = self._call("get_dashboard")["data"]
+            self.assertEqual([d["id"] for d in restored_dash["decks"]], ["1", "2", "3", "4"])
+        finally:
+            self.mock_col.sched.deck_due_tree = orig_tree_fn
+
+    def test_66_select_filtered_card_ids_respects_note_grouping_and_filters(self):
+        # Default mock collection has notes 101 (cid 201) and 102 (cid 202);
+        # add a sibling card 203 under note 101 so we verify rep vs expanded IDs.
+        orig_cards = dict(self.mock_col._cards)
+        orig_note_101_cids = list(self.mock_col._note_101._cids)
+        orig_find_cards = self.mock_col.find_cards
+        try:
+            sib_card = MockCard(203, self.mock_col._note_101, queue=2, ctype=2, due=12, ivl=20)
+            self.mock_col._cards[203] = sib_card
+            self.mock_col._note_101._cids = [201, 203]
+            captured_queries = []
+
+            def _mock_find_cards(q):
+                captured_queries.append(q)
+                if "算法" in q:
+                    return [201, 203]
+                return [201, 202, 203]
+
+            self.mock_col.find_cards = _mock_find_cards
+
+            all_res = self._call("select_filtered_card_ids", {"status": "all", "sortBy": "newest"})
+            self.assertEqual(all_res["status"], "success")
+            data = all_res["data"]
+            # Two distinct notes -> 2 representative row IDs, 3 expanded card IDs
+            self.assertEqual(data["total"], 2)
+            self.assertEqual(len(data["cardIds"]), 2)
+            self.assertEqual(data["expandedTotal"], 3)
+            self.assertEqual(set(data["expandedCardIds"]), {"201", "202", "203"})
+
+            # Filtered by tag:算法 -> only note 101 (1 representative row ID, 2 sibling card IDs)
+            tag_res = self._call("select_filtered_card_ids", {"tag": "算法"})
+            self.assertEqual(tag_res["status"], "success")
+            self.assertTrue(any("tag:" in q and "算法" in q for q in captured_queries))
+            self.assertEqual(tag_res["data"]["total"], 1)
+            self.assertEqual(tag_res["data"]["expandedTotal"], 2)
+            self.assertEqual(set(tag_res["data"]["expandedCardIds"]), {"201", "203"})
+
+            # Empty query match -> empty lists
+            self.mock_col.find_cards = lambda q: []
+            empty_res = self._call("select_filtered_card_ids", {"query": "nomatch"})
+            self.assertEqual(empty_res["status"], "success")
+            self.assertEqual(empty_res["data"]["cardIds"], [])
+            self.assertEqual(empty_res["data"]["expandedCardIds"], [])
+            self.assertEqual(empty_res["data"]["total"], 0)
+        finally:
+            self.mock_col._cards = orig_cards
+            self.mock_col._note_101._cids = orig_note_101_cids
+            self.mock_col.find_cards = orig_find_cards
+
+    def test_native_menubar_action_uses_prism_svg_qicon_with_qtsvg_fallback(self):
+        """Native menu bar QAction uses official prism SVG QIcon + plain 'Anki Studio', degrading cleanly without QtSvg."""
+        from anki_modern_os import (
+            AnkiModernHost,
+            _NATIVE_MENUBAR_LOGO_SVG,
+            _build_menubar_logo_icon,
+        )
+
+        # 1. SVG constant matches official dual-facet prism geometry and brand colors, with no emoji
+        self.assertIn("M 3 7.53 L 10.85 4.27 L 10.85 19.85 L 3 16.47 Z", _NATIVE_MENUBAR_LOGO_SVG)
+        self.assertIn("M 13.15 4.15 L 21 7.53 L 21 16.47 L 13.15 19.85 Z", _NATIVE_MENUBAR_LOGO_SVG)
+        self.assertIn("#A1C1E4", _NATIVE_MENUBAR_LOGO_SVG)
+        self.assertIn("#3076C3", _NATIVE_MENUBAR_LOGO_SVG)
+        self.assertNotIn("🌟", _NATIVE_MENUBAR_LOGO_SVG)
+
+        # 2. Outside Qt runtime (aqt.qt unavailable) -> returns None without raising
+        with mock.patch.dict(sys.modules, {"aqt": None, "aqt.qt": None}):
+            self.assertIsNone(_build_menubar_logo_icon())
+
+        # Shared fake Qt primitives for testing QSvgRenderer path, loadFromData fallback, and no-SVG degradation
+        state = {"load_ok": True, "rendered": 0, "painter_ended": 0}
+
+        class _FakeQByteArray:
+            def __init__(self, data: bytes):
+                self.data = data
+
+        class _FakeQPixmap:
+            def __init__(self, w: int = 0, h: int = 0):
+                self.w = w
+                self.h = h
+                self.dpr = 1.0
+                self.filled = None
+                self.loaded_bytes = None
+                self.loaded_fmt = None
+                self._null = (w == 0 or h == 0)
+
+            def fill(self, color):
+                self.filled = color
+
+            def setDevicePixelRatio(self, ratio: float):
+                self.dpr = ratio
+
+            def loadFromData(self, raw: bytes, fmt: str = ""):
+                self.loaded_bytes = raw
+                self.loaded_fmt = fmt
+                if state["load_ok"]:
+                    self._null = False
+                    return True
+                self._null = True
+                return False
+
+            def isNull(self):
+                return self._null
+
+        class _FakeQPainter:
+            class RenderHint:
+                Antialiasing = 1
+
+            def __init__(self, pixmap):
+                self.pixmap = pixmap
+                self.hints = []
+
+            def setRenderHint(self, hint, on):
+                self.hints.append((hint, on))
+
+            def end(self):
+                state["painter_ended"] += 1
+
+        class _FakeQIcon:
+            def __init__(self, pixmap):
+                self.pixmap = pixmap
+
+        class _FakeQt:
+            class GlobalColor:
+                transparent = 0
+
+            class ShortcutContext:
+                ApplicationShortcut = 2
+
+        class _FakeQSvgRenderer:
+            def __init__(self, qba):
+                self.qba = qba
+
+            def isValid(self):
+                return b"<svg" in self.qba.data
+
+            def render(self, painter):
+                state["rendered"] += 1
+
+        # 3. Path 1: QSvgRenderer present -> HiDPI 32x32 pixmap with DPR=2.0
+        fake_qt_with_svg = types.ModuleType("aqt.qt")
+        fake_qt_with_svg.QByteArray = _FakeQByteArray
+        fake_qt_with_svg.QIcon = _FakeQIcon
+        fake_qt_with_svg.QPainter = _FakeQPainter
+        fake_qt_with_svg.QPixmap = _FakeQPixmap
+        fake_qt_with_svg.Qt = _FakeQt
+        fake_qt_with_svg.QSvgRenderer = _FakeQSvgRenderer
+        fake_aqt = types.ModuleType("aqt")
+        fake_aqt.qt = fake_qt_with_svg
+
+        with mock.patch.dict(sys.modules, {"aqt": fake_aqt, "aqt.qt": fake_qt_with_svg}):
+            icon = _build_menubar_logo_icon()
+            self.assertIsInstance(icon, _FakeQIcon)
+            self.assertEqual((icon.pixmap.w, icon.pixmap.h), (32, 32))
+            self.assertEqual(icon.pixmap.dpr, 2.0)
+            self.assertEqual(state["rendered"], 1)
+            self.assertEqual(state["painter_ended"], 1)
+
+        # 4. Path 2: No QtSvg module at all -> falls back to QPixmap.loadFromData(..., "SVG")
+        fake_qt_no_svg = types.ModuleType("aqt.qt")
+        fake_qt_no_svg.QByteArray = _FakeQByteArray
+        fake_qt_no_svg.QIcon = _FakeQIcon
+        fake_qt_no_svg.QPainter = _FakeQPainter
+        fake_qt_no_svg.QPixmap = _FakeQPixmap
+        fake_qt_no_svg.Qt = _FakeQt
+        fake_aqt_no_svg = types.ModuleType("aqt")
+        fake_aqt_no_svg.qt = fake_qt_no_svg
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "aqt": fake_aqt_no_svg,
+                "aqt.qt": fake_qt_no_svg,
+                "PyQt6.QtSvg": None,
+                "PyQt5.QtSvg": None,
+            },
+        ):
+            state["load_ok"] = True
+            fallback_icon = _build_menubar_logo_icon()
+            self.assertIsInstance(fallback_icon, _FakeQIcon)
+            self.assertEqual(fallback_icon.pixmap.loaded_fmt, "SVG")
+            self.assertIn(b"M 3 7.53 L 10.85 4.27", fallback_icon.pixmap.loaded_bytes)
+
+            # 5. Path 3: Neither QtSvg nor SVG imageformat plugin available -> returns None safely
+            state["load_ok"] = False
+            self.assertIsNone(_build_menubar_logo_icon())
+
+        # 6. End-to-end AnkiModernHost.initialize() mounts plain "Anki Studio" action (no 🌟)
+        #    with QIcon when available and degrades gracefully without raising when QtSvg is absent.
+        class _FakeSignal:
+            def __init__(self):
+                self.callbacks = []
+
+            def connect(self, cb):
+                self.callbacks.append(cb)
+
+        class _FakeQAction:
+            def __init__(self, text, parent=None):
+                self.text = text
+                self.parent = parent
+                self.icon = None
+                self.icon_visible_in_menu = None
+                self.tooltip = ""
+                self.shortcut = None
+                self.shortcut_context = None
+                self.triggered = _FakeSignal()
+
+            def setIcon(self, icon):
+                self.icon = icon
+
+            def setIconVisibleInMenu(self, visible: bool):
+                self.icon_visible_in_menu = visible
+
+            def setToolTip(self, tip: str):
+                self.tooltip = tip
+
+            def setShortcut(self, seq):
+                self.shortcut = seq
+
+            def setShortcutContext(self, ctx):
+                self.shortcut_context = ctx
+
+        class _FakeMenuBar:
+            def __init__(self):
+                self.actions = []
+
+            def addAction(self, act):
+                self.actions.append(act)
+
+        for has_svg in (True, False):
+            state["load_ok"] = False
+            qt_mod = fake_qt_with_svg if has_svg else fake_qt_no_svg
+            qt_mod.QAction = _FakeQAction
+            qt_mod.QKeySequence = lambda s: s
+
+            menubar = _FakeMenuBar()
+            tools_menu = _FakeMenuBar()
+            fake_mw = SimpleNamespace(form=SimpleNamespace(menuTools=tools_menu, menubar=menubar))
+            fake_hooks = SimpleNamespace(
+                webview_did_receive_js_message=[],
+                main_window_did_init=[],
+                top_toolbar_did_init_links=[],
+            )
+            aqt_mod = types.ModuleType("aqt")
+            aqt_mod.qt = qt_mod
+            aqt_mod.mw = fake_mw
+            aqt_mod.gui_hooks = fake_hooks
+
+            host = AnkiModernHost.__new__(AnkiModernHost)
+            host._on_js_message = lambda *a, **k: None
+            host._on_main_window_init = lambda: None
+            host._on_top_toolbar_init_links = lambda *a, **k: None
+            host._ensure_rollover_watchers = lambda: None
+            host._schedule_next_rollover_shot = lambda: None
+            host._resolve_host_language = lambda: "zh-CN"
+            host.toggle_modern_ui = lambda: None
+            host._patch_preferences_action = lambda: None
+            host._patch_anki_dialogs = lambda: None
+            host.refresh_patch_health = lambda log=False: {}
+
+            with mock.patch.dict(
+                sys.modules,
+                {
+                    "aqt": aqt_mod,
+                    "aqt.qt": qt_mod,
+                    "PyQt6.QtSvg": None,
+                    "PyQt5.QtSvg": None,
+                },
+            ):
+                host.initialize()
+
+            self.assertEqual(len(menubar.actions), 1)
+            mb_act = menubar.actions[0]
+            self.assertEqual(mb_act.text, "Anki Studio")
+            self.assertNotIn("🌟", mb_act.text)
+            self.assertIs(host._menubar_toggle_action, mb_act)
+            if has_svg:
+                self.assertIsInstance(mb_act.icon, _FakeQIcon)
+                self.assertTrue(mb_act.icon_visible_in_menu)
+            else:
+                self.assertIsNone(mb_act.icon)
 
 
 if __name__ == "__main__":

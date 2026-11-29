@@ -22,13 +22,19 @@ import { StatsView } from '../../../frontend/src/components/stats/StatsView';
 import { VacationModal } from '../../../frontend/src/components/vacation/VacationModal';
 import { IcuRescueModal } from '../../../frontend/src/components/vacation/IcuRescueModal';
 import {
+  BacklogReliefIllustration,
   CelebrationIllustration,
+  CountdownCreatedIllustration,
   EmptyStateIllustration,
   GreetingVignette,
   ReviewerCornerDecor,
+  SearchEmptyIllustration,
+  StatsEmptyIllustration,
+  ThanksHeartIllustration,
   ThemedDeckEmblem,
+  VacationNapIllustration,
 } from '../../../frontend/src/components/common/ThemeIllustrations';
-import { ACCENT_COLOR_LIST } from '../../../frontend/src/utils/themeTokens';
+import { ACCENT_COLOR_LIST, defaultShowIllustrationsForAccent } from '../../../frontend/src/utils/themeTokens';
 import { translate } from '../../../frontend/src/i18n/translations';
 import { getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
 import {
@@ -349,24 +355,45 @@ test('open card editor modal renders ui-modal-backdrop without GPU backdrop-blur
   }
 });
 
-section('render · ThemeIllustrations (color-bound artworks)');
+section('render · ThemeIllustrations (unified artworks)');
 
-test('official default indigo renders zero decorative illustration markup', () => {
-  for (const Comp of [GreetingVignette, ReviewerCornerDecor, CelebrationIllustration, EmptyStateIllustration]) {
-    equal(renderToStaticMarkup(React.createElement(Comp, { accentColor: 'indigo' })), '');
+test('indigo defaults illustrations on and renders zero illustration markup when showIllustrations=false', () => {
+  equal(defaultShowIllustrationsForAccent('indigo'), true, 'indigo should default illustrations on');
+  const prevState = getAppState();
+  setAppState({ accentColor: 'indigo', showIllustrations: false });
+  try {
+    for (const Comp of [
+      GreetingVignette,
+      ReviewerCornerDecor,
+      CelebrationIllustration,
+      EmptyStateIllustration,
+      CountdownCreatedIllustration,
+      VacationNapIllustration,
+      SearchEmptyIllustration,
+      BacklogReliefIllustration,
+      StatsEmptyIllustration,
+      ThanksHeartIllustration,
+    ]) {
+      equal(renderToStaticMarkup(React.createElement(Comp, { accentColor: 'indigo' })), '');
+    }
+    equal(
+      renderToStaticMarkup(React.createElement(ThemedDeckEmblem, { accentColor: 'indigo', deckAccent: 'indigo' })),
+      ''
+    );
+  } finally {
+    setAppState({
+      accentColor: prevState.accentColor,
+      showIllustrations: prevState.showIllustrations,
+    });
   }
-  equal(
-    renderToStaticMarkup(React.createElement(ThemedDeckEmblem, { accentColor: 'indigo', deckAccent: 'indigo' })),
-    ''
-  );
 });
 
-test('all 7 themed accent colors render valid accessible masked illustrations and greeting watermarks across light and dark modes', () => {
-  const nonDefault = ACCENT_COLOR_LIST.filter((a) => a.id !== 'indigo').map((a) => a.id);
+test('all 8 accent colors (including indigo when enabled) render valid accessible masked unified illustrations across light and dark modes', () => {
+  const allAccents = ACCENT_COLOR_LIST.map((a) => a.id);
   const deckSlots = ['indigo', 'blue', 'emerald', 'amber', 'rose', 'purple'] as const;
-  for (const accent of nonDefault) {
+  for (const accent of allAccents) {
     for (const isDark of [false, true]) {
-      const greetingHtml = render(React.createElement(GreetingVignette, { accentColor: accent, isDark }));
+      const greetingHtml = render(React.createElement(GreetingVignette, { accentColor: accent, isDark, enabled: true }));
       ok(
         greetingHtml.includes('greeting-watermark-stage') &&
           greetingHtml.includes('greeting-watermark-glyph') &&
@@ -375,7 +402,7 @@ test('all 7 themed accent colors render valid accessible masked illustrations an
         `${accent}: expected accessible masked greeting watermark`
       );
 
-      const cornerHtml = render(React.createElement(ReviewerCornerDecor, { accentColor: accent, isDark }));
+      const cornerHtml = render(React.createElement(ReviewerCornerDecor, { accentColor: accent, isDark, enabled: true }));
       ok(
         cornerHtml.includes('reviewer-corner-decor') &&
           cornerHtml.includes('reviewer-corner-glyph--left') &&
@@ -388,14 +415,14 @@ test('all 7 themed accent colors render valid accessible masked illustrations an
       );
 
       const cornerInspectorHtml = render(
-        React.createElement(ReviewerCornerDecor, { accentColor: accent, isDark, inspectorOpen: true })
+        React.createElement(ReviewerCornerDecor, { accentColor: accent, isDark, enabled: true, inspectorOpen: true })
       );
       ok(
         cornerInspectorHtml.includes('opacity-0'),
         `${accent}: expected ReviewerCornerDecor to hide with opacity-0 when inspectorOpen=true`
       );
 
-      const celebrationHtml = render(React.createElement(CelebrationIllustration, { accentColor: accent, isDark }));
+      const celebrationHtml = render(React.createElement(CelebrationIllustration, { accentColor: accent, isDark, enabled: true }));
       ok(
         celebrationHtml.includes('celebration-illustration-stage') &&
           celebrationHtml.includes('celebration-illustration-glyph') &&
@@ -405,7 +432,7 @@ test('all 7 themed accent colors render valid accessible masked illustrations an
         `${accent}: expected accessible masked CelebrationIllustration without inline SVG`
       );
 
-      const emptyHtml = render(React.createElement(EmptyStateIllustration, { accentColor: accent, isDark }));
+      const emptyHtml = render(React.createElement(EmptyStateIllustration, { accentColor: accent, isDark, enabled: true }));
       ok(
         emptyHtml.includes('empty-illustration-stage') &&
           emptyHtml.includes('empty-illustration-glyph') &&
@@ -415,7 +442,56 @@ test('all 7 themed accent colors render valid accessible masked illustrations an
         `${accent}: expected accessible masked EmptyStateIllustration without inline SVG`
       );
 
-      for (const Comp of [GreetingVignette, ReviewerCornerDecor, CelebrationIllustration, EmptyStateIllustration]) {
+      const greetingDoneHtml = render(
+        React.createElement(GreetingVignette, { accentColor: accent, isDark, enabled: true, allDone: true })
+      );
+      ok(
+        greetingDoneHtml.includes('greeting-watermark-glyph--done') &&
+          greetingDoneHtml.includes('data-done="true"') &&
+          greetingDoneHtml.includes(`data-accent="${accent}"`),
+        `${accent}: expected off-duty tea-time GreetingVignette when allDone=true`
+      );
+
+      const countdownHtml = render(React.createElement(CountdownCreatedIllustration, { accentColor: accent, isDark, enabled: true }));
+      ok(
+        countdownHtml.includes('countdown-illustration-stage') &&
+          countdownHtml.includes('countdown-illustration-glyph') &&
+          countdownHtml.includes(`data-accent="${accent}"`) &&
+          countdownHtml.includes('aria-hidden="true"') &&
+          !countdownHtml.includes('<svg'),
+        `${accent}: expected accessible masked CountdownCreatedIllustration without inline SVG`
+      );
+
+      for (const [Comp, stageCls, glyphCls] of [
+        [VacationNapIllustration, 'vacation-illustration-stage', 'vacation-illustration-glyph'],
+        [SearchEmptyIllustration, 'search-empty-illustration-stage', 'search-empty-illustration-glyph'],
+        [BacklogReliefIllustration, 'rescue-illustration-stage', 'rescue-illustration-glyph'],
+        [StatsEmptyIllustration, 'stats-empty-illustration-stage', 'stats-empty-illustration-glyph'],
+        [ThanksHeartIllustration, 'thanks-illustration-stage', 'thanks-illustration-glyph'],
+      ] as const) {
+        const html = render(React.createElement(Comp, { accentColor: accent, isDark, enabled: true }));
+        ok(
+          html.includes(stageCls) &&
+            html.includes(glyphCls) &&
+            html.includes(`data-accent="${accent}"`) &&
+            html.includes('aria-hidden="true"') &&
+            !html.includes('<svg'),
+          `${accent}: expected accessible masked ${stageCls} without inline SVG`
+        );
+      }
+
+      for (const Comp of [
+      GreetingVignette,
+      ReviewerCornerDecor,
+      CelebrationIllustration,
+      EmptyStateIllustration,
+      CountdownCreatedIllustration,
+      VacationNapIllustration,
+      SearchEmptyIllustration,
+      BacklogReliefIllustration,
+      StatsEmptyIllustration,
+      ThanksHeartIllustration,
+    ]) {
         equal(
           renderToStaticMarkup(React.createElement(Comp, { accentColor: accent, isDark, enabled: false })),
           '',
@@ -425,7 +501,7 @@ test('all 7 themed accent colors render valid accessible masked illustrations an
 
       for (const deckAccent of deckSlots) {
         const html = render(
-          React.createElement(ThemedDeckEmblem, { accentColor: accent, deckAccent, isDark })
+          React.createElement(ThemedDeckEmblem, { accentColor: accent, deckAccent, isDark, enabled: true })
         );
         ok(html.includes('<svg') && html.includes('aria-hidden="true"'), `${accent}/${deckAccent}: expected emblem SVG`);
       }
@@ -443,7 +519,18 @@ test('showIllustrations=false suppresses all theme illustrations and appearance 
     settingsInitialTab: 'appearance',
   });
   try {
-    for (const Comp of [GreetingVignette, ReviewerCornerDecor, CelebrationIllustration, EmptyStateIllustration]) {
+    for (const Comp of [
+      GreetingVignette,
+      ReviewerCornerDecor,
+      CelebrationIllustration,
+      EmptyStateIllustration,
+      CountdownCreatedIllustration,
+      VacationNapIllustration,
+      SearchEmptyIllustration,
+      BacklogReliefIllustration,
+      StatsEmptyIllustration,
+      ThanksHeartIllustration,
+    ]) {
       equal(renderToStaticMarkup(React.createElement(Comp, { accentColor: 'rose' })), '');
     }
     equal(
@@ -461,8 +548,13 @@ test('showIllustrations=false suppresses all theme illustrations and appearance 
     );
     doesNotMatch(
       modalHtml,
-      />橘猫伴读</,
-      'theme color card header should replace atmosphere pill badge with the switch control'
+      /纯净默认 · 无插画|植物手账|京都和纸|窗边咖啡馆|橘猫伴读|星夜天文台|云端纸飞机|古典藏书阁/,
+      'theme color swatches must not leak obsolete v1.6.0 per-theme illustration pack names'
+    );
+    ok(
+      modalHtml.includes('aria-label="Linear 靛蓝 · 净白默认画布"') &&
+        modalHtml.includes('aria-label="北欧青碧 · 清岚淡青和纸"'),
+      'theme color swatches should expose current color + paper canvas descriptions'
     );
   } finally {
     setAppState({
@@ -552,7 +644,16 @@ test('ReviewerView session-complete screen renders semantic article, subgrid sta
   });
   try {
     const html = renderToStaticMarkup(React.createElement(ReviewerView));
-    ok(html.includes('<article class="reviewer-card-shell reviewer-complete-card'), 'expected semantic <article> card container');
+    const rootClassMatch = html.match(/^<div class="([^"]+)"/);
+    ok(Boolean(rootClassMatch), 'expected session-complete root container');
+    ok(
+      !rootClassMatch![1].includes('ui-view-enter'),
+      'session-complete fullscreen backdrop must stay opaque without ui-view-enter (prevents underlying Dashboard/Sidebar flash)'
+    );
+    ok(
+      html.includes('<article class="reviewer-card-shell reviewer-complete-card ui-card-enter'),
+      'expected semantic <article> card container with smooth inner ui-card-enter animation'
+    );
     ok(html.includes('<header class="reviewer-complete-header">'), 'expected <header> region inside completion card');
     ok(html.includes('<h2 class="reviewer-complete-title">恭喜完成当前牌组复习！</h2>'), 'expected balanced heading');
     ok(html.includes('<div class="reviewer-complete-stats">'), 'expected 3-col subgrid stats container');
@@ -828,6 +929,11 @@ test('SettingsModal enforces ARIA tablist semantics, de-noised tabs, schematics,
       ansHtml.includes('class="anki-switch shrink-0"') && ansHtml.includes('aria-checked="true"'),
       'swipe gestures switch should render as accessible enabled anki-switch'
     );
+    ok(
+      ansHtml.includes('左滑动作') && ansHtml.includes('右滑动作') && ansHtml.includes('role="combobox"'),
+      'expected customizable Left/Right swipe action StudioSelect controls in Answer tab'
+    );
+    doesNotMatch(ansHtml, /<select\b/, 'Answer tab must use StudioSelect rather than native <select>');
     doesNotMatch(ansHtml, /\btitle="/, 'SettingsModal Answer tab must never emit raw HTML title= attributes');
     doesNotMatch(ansHtml, /backdrop-blur/, 'SettingsModal Answer tab must not mount live backdrop-blur layers');
 

@@ -11,6 +11,10 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { usePresence } from '../../hooks/usePresence';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { Tooltip } from '../common/Tooltip';
+import {
+  BacklogReliefIllustration,
+  hasIllustrationPack,
+} from '../common/ThemeIllustrations';
 import { translate } from '../../i18n/translations';
 import { appActions, RescueReceipt, useAppStore } from '../../stores/useAppStore';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
@@ -259,19 +263,23 @@ export const IcuRescueModal: React.FC = () => {
                   </div>
                 </div>
 
-                <svg
-                  className="w-4 h-4 text-[var(--text-secondary)] opacity-70 shrink-0"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <line x1="5" y1="12" x2="19" y2="12" />
-                  <polyline points="12 5 19 12 12 19" />
-                </svg>
+                {hasIllustrationPack(store.accentColor, store.showIllustrations) ? (
+                  <BacklogReliefIllustration accentColor={store.accentColor} compact />
+                ) : (
+                  <svg
+                    className="w-4 h-4 text-[var(--text-secondary)] opacity-70 shrink-0"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <line x1="5" y1="12" x2="19" y2="12" />
+                    <polyline points="12 5 19 12 12 19" />
+                  </svg>
+                )}
 
                 <div className="text-end ms-auto">
                   <div className="text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
@@ -350,22 +358,26 @@ export const IcuRescueModal: React.FC = () => {
             <div>
               {rescueHistory.length === 0 ? (
                 <div className="p-8 vacation-section-card text-center space-y-2">
-                  <div className="w-10 h-10 mx-auto rounded-xl bg-[var(--brand-soft)] text-[var(--brand-text)] flex items-center justify-center">
-                    <svg
-                      className="w-5 h-5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M12 2L2 7l10 5 10-5-10-5z" />
-                      <path d="M2 17l10 5 10-5" />
-                      <path d="M2 12l10 5 10-5" />
-                    </svg>
-                  </div>
+                  {hasIllustrationPack(store.accentColor, store.showIllustrations) ? (
+                    <BacklogReliefIllustration accentColor={store.accentColor} />
+                  ) : (
+                    <div className="w-10 h-10 mx-auto rounded-xl bg-[var(--brand-soft)] text-[var(--brand-text)] flex items-center justify-center">
+                      <svg
+                        className="w-5 h-5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M12 2L2 7l10 5 10-5-10-5z" />
+                        <path d="M2 17l10 5 10-5" />
+                        <path d="M2 12l10 5 10-5" />
+                      </svg>
+                    </div>
+                  )}
                   <div className="text-[13px] font-semibold">
                     {t('icuNoHistoryTitle')}
                   </div>

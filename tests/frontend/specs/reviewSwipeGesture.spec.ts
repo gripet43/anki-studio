@@ -5,15 +5,19 @@ import {
   computeDragVisuals,
   computeSwipeFlyDurationMs,
   createSwipeGestureState,
+  DEFAULT_SWIPE_LEFT_ACTION,
+  DEFAULT_SWIPE_RIGHT_ACTION,
   detectDefaultNaturalScrolling,
   HORIZONTAL_LOCK_MIN_PX,
   HORIZONTAL_LOCK_SLOPE_RATIO,
+  normalizeReviewSwipeAction,
   PULL_FLIP_THRESHOLD_PX,
   resetSwipeForCardChange,
   stepNativeWheelPhase,
   stepSwipeRelease,
   stepSwipeWheel,
   SWIPE_COMMIT_THRESHOLD_PX,
+  swipeActionToEase,
   TOP_ARRIVAL_SETTLE_MS,
   UNFLIPPED_MAX_WOBBLE_DEG,
   UNFLIPPED_MAX_WOBBLE_PX,
@@ -67,11 +71,11 @@ test('unflipped two-finger pull-down flips at threshold when at top of card', ()
     });
     assert.equal(res.handled, true);
     assert.equal(res.pose.axis, 'pull_flip');
-    if (res.hapticPattern === 'generic') hapticCount += 1;
+    if (res.hapticPattern === 'firm') hapticCount += 1;
   }
 
   assert.ok(state.rawY >= PULL_FLIP_THRESHOLD_PX);
-  assert.equal(hapticCount, 1, 'should fire firm generic haptic once at pull-flip threshold');
+  assert.equal(hapticCount, 1, 'should fire firm double-pulse haptic once at pull-flip threshold');
 
   const flipDecision = stepSwipeRelease(state, false, 2120, true);
   assert.equal(flipDecision.kind, 'flip');
@@ -593,4 +597,112 @@ test('Linux X11 touchpad phase unlocks mouse lock, syncs OS inverted flag, and p
   assert.equal(move.handled, true);
   assert.equal(move.pose.axis, 'horizontal');
   assert.ok(move.pose.visualX > 0, 'synced natural scrolling moves visualX rightward on negative deltaX');
+});
+
+test('custom left/right swipe action mapping supports all 4 ratings, swapped sides, and identical sides', () => {
+  assert.equal(DEFAULT_SWIPE_LEFT_ACTION, 'again');
+  assert.equal(DEFAULT_SWIPE_RIGHT_ACTION, 'good');
+  assert.equal(normalizeReviewSwipeAction('HARD', 'again'), 'hard');
+  assert.equal(normalizeReviewSwipeAction('4', 'good'), 'easy');
+  assert.equal(normalizeReviewSwipeAction('invalid', 'good'), 'good');
+  assert.equal(swipeActionToEase('again'), 1);
+  assert.equal(swipeActionToEase('hard'), 2);
+  assert.equal(swipeActionToEase('good'), 3);
+  assert.equal(swipeActionToEase('easy'), 4);
+
+  // 1. Swapped + Hard/Easy mapping via silence-release
+  const leftState = createSwipeGestureState(true);
+  for (let i = 1; i <= 7; i++) {
+    stepSwipeWheel(leftState, {
+      deltaX: 22, // inverted=true -> physical left (-rawX)
+      deltaY: 0,
+      deltaMode: 0,
+      timestampMs: 1000 + i * 16,
+      isCardFlipped: true,
+      atScrollTop: true,
+    });
+  }
+  const leftDecision = stepSwipeRelease(leftState, true, 1140, true, {
+    left: 'hard',
+    right: 'easy',
+  });
+  assert.equal(leftDecision.kind, 'rate');
+  if (leftDecision.kind === 'rate') {
+    assert.equal(leftDecision.dir, 'left');
+    assert.equal(leftDecision.action, 'hard');
+    assert.equal(leftDecision.ease, 2);
+  }
+
+  // 2. Identical action bound to both sides via native momentum release
+  const rightState = createSwipeGestureState(true);
+  stepNativeWheelPhase(rightState, 'begin', true, true, 2000);
+  for (let i = 1; i <= 7; i++) {
+    stepSwipeWheel(rightState, {
+      deltaX: -22, // inverted=true -> physical right (+rawX)
+      deltaY: 0,
+      deltaMode: 0,
+      timestampMs: 2000 + i * 16,
+      isCardFlipped: true,
+      atScrollTop: true,
+    });
+  }
+  const rightDecision = stepNativeWheelPhase(rightState, 'momentum', true, true, 2140, {
+    left: 'easy',
+    right: 'easy',
+  });
+  assert.equal(rightDecision.kind, 'rate');
+  if (rightDecision.kind === 'rate') {
+    assert.equal(rightDecision.dir, 'right');
+    assert.equal(rightDecision.action, 'easy');
+    assert.equal(rightDecision.ease, 4);
+  }
+});
+
+test('Windows/Linux native touchpad phase unlocks mouse isolation and syncs scrolling direction', () => {
+  const winState = createSwipeGestureState(true);
+  // External mechanical mouse wheel locks gesture recognition
+  stepNativeWheelPhase(winState, 'mouse', false, true, 1000);
+  assert.equal(winState.nativeDeviceIsMouse, true);
+  const blockedMouse = stepSwipeWheel(winState, {
+    deltaX: -30,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 1016,
+    isCardFlipped: true,
+    atScrollTop: true,
+  });
+  assert.equal(blockedMouse.handled, false);
+
+  // Switching to Precision Touchpad with traditional scroll direction (inverted=false)
+  stepNativeWheelPhase(winState, 'touchpad', false, true, 1200);
+  assert.equal(winState.nativeDeviceIsMouse, false);
+  assert.equal(winState.nativeWheelActive, false, 'touchpad phase preserves JS silence-timer release');
+  assert.equal(winState.inverted, false);
+
+  // With inverted=false, physical right drag emits positive deltaX -> right direction
+  const resTradRight = stepSwipeWheel(winState, {
+    deltaX: 24,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 1216,
+    isCardFlipped: true,
+    atScrollTop: true,
+  });
+  assert.equal(resTradRight.handled, true);
+  assert.equal(resTradRight.pose.direction, 'right');
+
+  // Re-sync after silence to natural scrolling (inverted=true): negative deltaX -> physical right
+  stepSwipeRelease(winState, true, 1400, false);
+  stepNativeWheelPhase(winState, 'touchpad', true, true, 1600);
+  assert.equal(winState.inverted, true);
+  const resNatRight = stepSwipeWheel(winState, {
+    deltaX: -24,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 1616,
+    isCardFlipped: true,
+    atScrollTop: true,
+  });
+  assert.equal(resNatRight.handled, true);
+  assert.equal(resNatRight.pose.direction, 'right');
 });

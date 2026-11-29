@@ -44,7 +44,10 @@ export const ZenReviewView: React.FC = () => {
     currentCardIndex,
     isCardFlipped,
     isSessionComplete,
+    reviewLoading,
+    reviewLoadError,
     isPreviewSession,
+    sessionStudiedCount,
     reviewScopeDeckId,
     activeDeckId,
     revealedHintsCount,
@@ -74,7 +77,7 @@ export const ZenReviewView: React.FC = () => {
   const [introBarVisible, setIntroBarVisible] = useState(true);
   const [cursorIdle, setCursorIdle] = useState(false);
   const [pulsingEase, setPulsingEase] = useState<1 | 2 | 3 | 4 | null>(null);
-  const [isDissolvingCard, setIsDissolvingCard] = useState(false);
+  const [dissolvingCardKey, setDissolvingCardKey] = useState<string | null>(null);
   const [incenseKey, setIncenseKey] = useState(0);
   const [agitationSignal, setAgitationSignal] = useState(0);
   const [incenseExtinguished, setIncenseExtinguished] = useState(false);
@@ -89,6 +92,9 @@ export const ZenReviewView: React.FC = () => {
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dissolveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const incenseSheetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dissolveAttemptSeqRef = useRef<number>(0);
+  const answerInFlightRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
   const lastRateTimestampRef = useRef<number>(0);
   const burnCompletedPendingRef = useRef(false);
 
@@ -101,6 +107,12 @@ export const ZenReviewView: React.FC = () => {
   const completeSubKey = resolveZenCompleteSubKey(timePeriod);
 
   const currentCard = reviewQueue[currentCardIndex] || null;
+  const cardInstanceKey = currentCard
+    ? `${currentCard.id}:${sessionStudiedCount}:${currentCardIndex}`
+    : '';
+  const isDissolvingCard = Boolean(
+    dissolvingCardKey && dissolvingCardKey === cardInstanceKey
+  );
   const canUndo = undoStack.length > 0;
 
   const visibleAudioFiles = useMemo(
@@ -144,7 +156,11 @@ export const ZenReviewView: React.FC = () => {
   };
 
   const triggerRateWithInkPulse = (ease: 1 | 2 | 3 | 4) => {
-    if (showIncenseSheet || isDissolvingCard) return;
+    if (showIncenseSheet || isDissolvingCard || answerInFlightRef.current || !cardInstanceKey) {
+      return;
+    }
+    const attemptId = ++dissolveAttemptSeqRef.current;
+    const targetCardKey = cardInstanceKey;
     if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
     setPulsingEase(ease);
     pulseTimerRef.current = setTimeout(() => {
@@ -175,12 +191,19 @@ export const ZenReviewView: React.FC = () => {
     }
     lastRateTimestampRef.current = now;
 
-    const commitAnswer = () => {
-      setIsDissolvingCard(false);
-      appActions.answerCurrentCard(ease, { skipZenTouchSound: playedTouchNow });
+    const commitAnswer = async () => {
+      answerInFlightRef.current = true;
+      try {
+        await appActions.answerCurrentCard(ease, { skipZenTouchSound: playedTouchNow });
+      } finally {
+        if (mountedRef.current && dissolveAttemptSeqRef.current === attemptId) {
+          answerInFlightRef.current = false;
+          setDissolvingCardKey((prev) => (prev === targetCardKey ? null : prev));
+        }
+      }
 
       // 燃尽时不打断正在做的那张卡，等答完后熄火、余烟散开再浮出「一炷香尽」
-      if (burnCompletedPendingRef.current) {
+      if (mountedRef.current && burnCompletedPendingRef.current) {
         burnCompletedPendingRef.current = false;
         setIncenseExtinguished(true);
         setIncenseHoverInfo(null);
@@ -197,15 +220,15 @@ export const ZenReviewView: React.FC = () => {
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (prefersReduced) {
-      commitAnswer();
+      void commitAnswer();
       return;
     }
 
-    setIsDissolvingCard(true);
+    setDissolvingCardKey(targetCardKey);
     if (dissolveTimerRef.current) clearTimeout(dissolveTimerRef.current);
     dissolveTimerRef.current = setTimeout(() => {
       dissolveTimerRef.current = null;
-      commitAnswer();
+      void commitAnswer();
     }, 250);
   };
 
@@ -224,8 +247,12 @@ export const ZenReviewView: React.FC = () => {
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     prewarmZenAudio(zenSoundEnabled);
     return () => {
+      mountedRef.current = false;
+      dissolveAttemptSeqRef.current += 1;
+      answerInFlightRef.current = false;
       if (idleCursorTimerRef.current) clearTimeout(idleCursorTimerRef.current);
       if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
       if (dissolveTimerRef.current) clearTimeout(dissolveTimerRef.current);
@@ -277,12 +304,14 @@ export const ZenReviewView: React.FC = () => {
 
   useEffect(() => {
     setLightboxTarget(null);
-    setIsDissolvingCard(false);
+    dissolveAttemptSeqRef.current += 1;
+    answerInFlightRef.current = false;
+    setDissolvingCardKey(null);
     if (dissolveTimerRef.current) {
       clearTimeout(dissolveTimerRef.current);
       dissolveTimerRef.current = null;
     }
-  }, [currentCard?.id]);
+  }, [cardInstanceKey, isSessionComplete]);
 
   // Irreducible keyboard loop for Zen Review — excludes Edit, Inspector, Flags, Search, Settings
   useEffect(() => {
@@ -327,6 +356,8 @@ export const ZenReviewView: React.FC = () => {
         }
         return;
       }
+
+      if (reviewLoading || reviewLoadError) return;
 
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -433,7 +464,10 @@ export const ZenReviewView: React.FC = () => {
     };
   }, [
     isSessionComplete,
+    reviewLoading,
+    reviewLoadError,
     currentCard,
+    cardInstanceKey,
     isCardFlipped,
     answerButtonMode,
     optionKeyHeld,
@@ -463,6 +497,96 @@ export const ZenReviewView: React.FC = () => {
   const hasOtherPendingToday =
     (dashboard?.todayStats?.totalPending ?? 0) > 0 && reviewScopeDeckId !== 'all';
 
+  // ============== ZEN LOADING / ERROR STATES ==============
+  if (reviewLoading || reviewLoadError) {
+    return (
+      <div
+        data-zen-view={reviewLoading ? 'loading' : 'error'}
+        data-zen-period={timePeriod}
+        className="zen-sanctuary-bg zen-review-shell fixed inset-0 z-30 flex flex-col select-none overflow-hidden"
+      >
+        <nav
+          aria-label={t('zenHoverBarAria')}
+          onMouseDown={startWindowDrag}
+          onDoubleClick={handleWindowDoubleClick}
+          className="zen-review-hoverbar relative z-20 shrink-0 h-14 px-7 flex items-center justify-between gap-4"
+        >
+          <button
+            type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={() => appActions.exitReview()}
+            className="zen-edge-btn"
+          >
+            <svg
+              className="w-3.5 h-3.5 shrink-0 rtl:rotate-180"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+            <span>{t('zenReturnHomeBtn')}</span>
+          </button>
+        </nav>
+
+        <main className="relative z-10 flex-1 min-h-0 overflow-y-auto px-6 pb-16 flex flex-col items-center">
+          <div
+            role={reviewLoading ? 'status' : 'alert'}
+            aria-live="polite"
+            className="zen-complete-stage ui-view-enter my-auto w-full max-w-[420px] flex flex-col items-center text-center"
+          >
+            {reviewLoading ? (
+              <>
+                <div
+                  aria-hidden="true"
+                  className="w-8 h-8 rounded-full border-2 border-[var(--border-subtle)] border-t-[var(--brand)] motion-safe:animate-spin mb-5"
+                />
+                <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                  {t('reviewLoadingCards')}
+                </p>
+              </>
+            ) : (
+              <>
+                <h1 className="zen-home-title zen-serif settings-heading">
+                  {t('reviewLoadFailedTitle')}
+                </h1>
+                <p className="mt-3.5 text-[13px] leading-relaxed text-[var(--text-secondary)] selectable-text break-words max-w-[340px]">
+                  {reviewLoadError}
+                </p>
+                <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      appActions.startReview(
+                        reviewScopeDeckId || activeDeckId || 'all',
+                        false,
+                        isPreviewSession
+                      )
+                    }
+                    className="zen-start-btn zen-ink-btn"
+                  >
+                    {t('retryBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => appActions.exitReview()}
+                    className="zen-secondary-btn zen-ink-ghost-btn"
+                  >
+                    {t('zenReturnHomeBtn')}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </main>
+      </div>
+    );
+  }
+
   // ============== ZEN CLOSURE CEREMONY (Ensō Sealed + Carved Vermilion Stamp) ==============
   if (isSessionComplete || !currentCard) {
     const isAllDoneToday = !isNewDayReady && !hasOtherPendingToday;
@@ -470,7 +594,7 @@ export const ZenReviewView: React.FC = () => {
       <div
         data-zen-view="complete"
         data-zen-period={timePeriod}
-        className="zen-sanctuary-bg zen-review-shell fixed inset-0 z-30 flex flex-col select-none overflow-hidden ui-view-enter"
+        className="zen-sanctuary-bg zen-review-shell fixed inset-0 z-30 flex flex-col select-none overflow-hidden"
       >
         <nav
           aria-label={t('zenHoverBarAria')}
@@ -519,7 +643,7 @@ export const ZenReviewView: React.FC = () => {
           <div
             role="status"
             aria-live="polite"
-            className="zen-complete-stage my-auto w-full max-w-[420px] flex flex-col items-center text-center"
+            className="zen-complete-stage ui-view-enter my-auto w-full max-w-[420px] flex flex-col items-center text-center"
           >
             <ZenEnsoGlyph
               variant={isNewDayReady ? 'open' : 'closed'}
@@ -846,7 +970,7 @@ export const ZenReviewView: React.FC = () => {
           className={`my-auto flex flex-col items-center w-full transition-[max-width] duration-200 ${stageMaxWidthClass}`}
         >
           <article
-            key={currentCard.id}
+            key={cardInstanceKey}
             onClick={handleCardMediaClick}
             className={`zen-card-paper w-full rounded-[20px] p-9 sm:p-12 relative ${
               isDissolvingCard ? 'zen-paper-dissolve' : 'zen-paper-enter'
@@ -894,10 +1018,13 @@ export const ZenReviewView: React.FC = () => {
                   frontHtml={currentCard.sandboxFrontHtml || currentCard.frontHtml}
                   backHtml={currentCard.sandboxBackHtml || currentCard.backHtml}
                   cssText={currentCard.sandboxCss || ''}
+                  headHtml={currentCard.sandboxHeadHtml || ''}
+                  sandboxFonts={currentCard.sandboxFonts}
                   mediaHttpBaseUrl={currentCard.sandboxMediaBaseUrl || envInfo?.mediaHttpBaseUrl}
                   preloadScripts={currentCard.sandboxPreloadScripts}
                   isFlipped={isCardFlipped}
                   isDark={isDark}
+                  platform={envInfo?.platform}
                   audioFiles={currentCard.audioFiles}
                   frontAudioFiles={currentCard.frontAudioFiles}
                   backAudioFiles={currentCard.backAudioFiles}

@@ -1,14 +1,21 @@
 // ============================================================================
-// Math rendering in card HTML
-// 卡包常把 LaTeX 直接写进字段（PCSI 法语数学卡组用 `[$]&nbsp;sin(\frac{\pi}{2}-t)[/$]`）。
-// 这里守住三件事：HTML 实体不能在公式里变字面量、函数名是正体、原始 < > 不被当标签。
+// Math rendering in card HTML (KaTeX offline engine + GitHub #5 regressions)
+// 卡包常把 LaTeX 直接写进字段（PCSI 法语数学卡组用 `[$]&nbsp;sin(\frac{\pi}{2}-t)[/$]`，
+// 德国数学卡组用 `\(\mathbb Q=\bigcup_n\{\frac xn\mid x\in\mathbb Z\}\)` 等）。
+// 这里守住：实体不泄露出字面量、函数名与黑板体正确排版、原始 < > 不被当标签、
+// 编辑器分裂出的 HTML 样式碎片不会在公式内原样印出、KaTeX 样式/SVG 在预览中安全保真。
 // ============================================================================
 
 import { section, test, ok, equal, doesNotMatch } from '../harness';
 import {
   renderMathAndRichHtml,
+  formatCardPreviewHtml,
   hasSubstantiveMediaPreview,
 } from '../../../frontend/src/utils/mathRenderer';
+
+function extractKatexHtmlPortion(rendered: string): string {
+  return rendered.replace(/<span class="katex-mathml">[\s\S]*?<\/span>/g, '');
+}
 
 section('math renderer · entities');
 
@@ -16,32 +23,85 @@ test('&nbsp; inside a math expression never leaks as literal text', () => {
   const out = renderMathAndRichHtml('[$]&nbsp;sin(\\frac{\\pi}{2} - t )[/$]');
   doesNotMatch(out, /&nbsp;/i, '公式里不应出现字面量 &nbsp;');
   doesNotMatch(out, /&amp;nbsp;/i, '公式里不应出现被转义两次的 &amp;nbsp;');
-  ok(out.includes('π'), '\\pi 应转成 π');
+  doesNotMatch(out, /katex-error/i, 'KaTeX 不应报错');
+  ok(out.includes('class="katex"'), '应通过 KaTeX 渲染');
+  ok(out.includes('mfrac'), '\\frac 应渲染为 KaTeX 分数结构');
+  ok(out.includes('π') || out.includes('𝜋'), '\\pi 应渲染为圆周率符号');
   ok(out.includes('sin'), '函数名应保留');
-  ok(out.includes('inline-flex flex-col'), '\\frac 应渲染成分数结构');
 });
 
-test('&amp; is decoded once and re-escaped safely', () => {
+test('&amp; is decoded once and re-escaped safely without KaTeX parse errors', () => {
   const out = renderMathAndRichHtml('[$]A &amp; B[/$]');
-  ok(out.includes('A &amp; B'), '输出应保留安全的 &amp; 实体');
-  doesNotMatch(out, /&amp;amp;/i);
+  doesNotMatch(out, /&amp;amp;/i, '不应出现双重转义 &amp;amp;');
+  doesNotMatch(out, /katex-error/i, '非环境中的裸 &amp; 应自动转义为 \\& 并正常渲染');
+  ok(out.includes('&amp;'), '输出应包含安全的 &amp; 实体');
+  ok(out.includes('class="katex"'));
 });
 
-section('math renderer · operators');
+section('math renderer · operators & advanced LaTeX (GitHub #5)');
 
-test('LaTeX function names render upright, not italic', () => {
+test('LaTeX function names render upright via KaTeX', () => {
   const out = renderMathAndRichHtml('[$]\\sin(x) + \\cos(y)[/$]');
-  ok(
-    out.includes('<span class="not-italic">sin</span>'),
-    '\\sin 应渲染为正体（not-italic）'
-  );
-  ok(out.includes('<span class="not-italic">cos</span>'));
+  const katexHtml = extractKatexHtmlPortion(out);
+  doesNotMatch(out, /katex-error/i);
+  ok(katexHtml.includes('<span class="mop">sin</span>'), '\\sin 应由 KaTeX 渲染为正体 mop');
+  ok(katexHtml.includes('<span class="mop">cos</span>'), '\\cos 应由 KaTeX 渲染为正体 mop');
 });
 
-test('\\left / \\right sizing commands are removed', () => {
+test('\\left / \\right sizing commands render cleanly without raw commands in visual HTML', () => {
   const out = renderMathAndRichHtml('[$]\\left( x \\right)[/$]');
-  doesNotMatch(out, /\\left|\\right/);
-  ok(out.includes('x'));
+  const katexHtml = extractKatexHtmlPortion(out);
+  doesNotMatch(katexHtml, /\\left|\\right/);
+  ok(katexHtml.includes('x'));
+});
+
+test('renders Issue #5 German math formulas (\\mathbb, \\frac xn, \\bigcup, \\{ \\}, \\mid, \\dots, aligned, \\mathcal, \\operatorname) with no colored pill box', () => {
+  const formulas = [
+    '\\(X\\subset\\mathbb R^n\\)',
+    '\\(\\Phi:X\\to X\\)',
+    '\\(\\mathbb Q=\\bigcup_n\\{\\frac xn\\mid x\\in\\mathbb Z\\}\\)',
+    '\\(M^{(n)}=M\\times\\dots\\times M\\)',
+    '\\(\\operatorname{rank}(A) + \\mathcal{F}\\)',
+    '\\[\\begin{aligned}f(x) &= x^2 \\\\ g(x) &= \\frac{x}{2}\\end{aligned}\\]',
+  ];
+
+  for (const raw of formulas) {
+    const out = renderMathAndRichHtml(raw);
+    const katexHtml = extractKatexHtmlPortion(out);
+    ok(out.includes('class="katex"'), `公式应由 KaTeX 渲染: ${raw}`);
+    doesNotMatch(out, /katex-error/i, `公式不应触发 KaTeX 解析错误: ${raw}`);
+    doesNotMatch(katexHtml, /\\(?:mathbb|bigcup|frac|mid|dots|operatorname|mathcal|begin)/, `可视化 DOM 中不应残留未解析 LaTeX 命令: ${raw}`);
+    doesNotMatch(out, /bg-\[var\(--brand-soft\)\]/, '不应强行套用主题粉/彩色底框');
+  }
+
+  const multilineOut = renderMathAndRichHtml(
+    'Line 1\n\\[\\begin{aligned}a &= 1 \\\\ b &= 2\\end{aligned}\\]\nLine 2'
+  );
+  ok(multilineOut.includes('Line 1<br/>'), '公式外换行应保留 <br/>');
+  ok(multilineOut.includes('<br/>Line 2'), '公式后换行应保留 <br/>');
+  const mathMatch = multilineOut.match(/<span class="anki-math-display">[\s\S]*<\/span>/);
+  ok(mathMatch && !mathMatch[0].includes('<br/>'), 'KaTeX 公式内部与 MathML 注解绝不能被插入 <br/>');
+});
+
+test('strips accidental Blink bold/span tags inside math delimiters without breaking KaTeX', () => {
+  const corrupted =
+    '<strong>Satz 4.1 (Brouwer, \\(</strong><span style="font-weight: bolder;">\\mathbb R^n</span><strong>\\))</strong>';
+  const out = renderMathAndRichHtml(corrupted);
+  const katexHtml = extractKatexHtmlPortion(out);
+  doesNotMatch(out, /katex-error/i, '清理碎片标签后 KaTeX 应无报错');
+  doesNotMatch(katexHtml, /font-weight|&lt;\/strong&gt;|&lt;span/, '视觉区绝不能把 HTML 碎片当文字印出');
+  ok(out.includes('class="katex"'));
+});
+
+test('formatCardPreviewHtml preserves KaTeX styles and hasSubstantiveMediaPreview ignores KaTeX SVG', () => {
+  const sqrtPreview = formatCardPreviewHtml('Let $y = \\sqrt{x^2 + 1}$ be continuous.');
+  ok(sqrtPreview.includes('class="katex"'), '卡片库预览应保留完整 KaTeX 输出');
+  ok(sqrtPreview.includes('style="'), '卡片库预览不能剥离 KaTeX 所需的内联定位 style');
+  equal(
+    hasSubstantiveMediaPreview(sqrtPreview),
+    false,
+    '纯数学公式中的 KaTeX <svg> 根号不应把文本数学卡误判为大图媒体卡'
+  );
 });
 
 section('math renderer · raw angle brackets');
