@@ -27,7 +27,16 @@ const __dirname = path.dirname(__filename);
 const ADDON_ROOT = path.resolve(__dirname, '..');
 const WEB_JS = path.resolve(ADDON_ROOT, 'web/assets/index.js');
 const WEB_CSS = path.resolve(ADDON_ROOT, 'web/assets/index.css');
-const ANKIADDON_FILE = path.resolve(ADDON_ROOT, 'anki_modern_os.ankiaddon');
+const MANIFEST_JSON = JSON.parse(
+  fs.readFileSync(path.resolve(ADDON_ROOT, 'manifest.json'), 'utf-8')
+);
+const ADDON_VERSION = String(MANIFEST_JSON.human_version || MANIFEST_JSON.version || '')
+  .trim()
+  .replace(/^v/, '');
+const ANKIADDON_FILENAME = ADDON_VERSION
+  ? `anki_modern_os-v${ADDON_VERSION}.ankiaddon`
+  : 'anki_modern_os.ankiaddon';
+const ANKIADDON_FILE = path.resolve(ADDON_ROOT, ANKIADDON_FILENAME);
 
 /**
  * 按 LF 读取文本文件。
@@ -749,7 +758,7 @@ assert(
     reviewerSrc.includes('reviewer-side-stage') &&
     reviewerSrc.includes('reviewDockPosition') &&
     fs.existsSync(ANKIADDON_FILE),
-  'Compiled production bundle and anki_modern_os.ankiaddon must exist with Library card, Reviewer dock, and Side Rail CSS/TSX rules'
+  `Compiled production bundle and ${ANKIADDON_FILENAME} must exist with Library card, Reviewer dock, and Side Rail CSS/TSX rules`
 );
 
 const addonZipEntries = listZipEntries(ANKIADDON_FILE);
@@ -760,7 +769,7 @@ assert(
     addonZipEntries.includes('config.json') &&
     addonZipEntries.includes('web/index.html') &&
     !addonZipEntries.some((entry) => /^(tests|frontend|scripts|node_modules)\/|^(meta\.json|\.git)/.test(entry)),
-  `anki_modern_os.ankiaddon must contain valid runtime whitelist and web/index.html (got ${addonZipEntries.length} entries)`
+  `${ANKIADDON_FILENAME} must contain valid runtime whitelist and web/index.html (got ${addonZipEntries.length} entries)`
 );
 
 // Item #35: 动效体系整体补齐门禁 —— 校验构建产物 CSS 包含全部核心动效类、令牌与无障碍降级，且源码中任意 animate-* 类均在产物 CSS 中真实存在

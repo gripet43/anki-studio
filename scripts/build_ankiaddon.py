@@ -3,7 +3,7 @@
 """
 Anki Studio — Standard .ankiaddon Packaging Script (Part 3 Task 6)
 1. Optionally builds the React/Vite frontend into `web/`
-2. Packages strictly the runtime whitelist into `anki_modern_os.ankiaddon` (ZIP archive):
+2. Packages strictly the runtime whitelist into `anki_modern_os-v{human_version}.ankiaddon` (ZIP archive):
    - `__init__.py`
    - `manifest.json`
    - `config.json`
@@ -11,10 +11,9 @@ Anki Studio — Standard .ankiaddon Packaging Script (Part 3 Task 6)
    - `bridge/*.py`
    - `web/**`
 3. Strictly excludes `node_modules/`, `frontend/`, `tests/`, `scripts/`, `__pycache__/`, `.git/`, `.DS_Store`, `meta.json`.
-4. Prints the archive SHA-256 and copies it to `~/Downloads/` so the freshly built
-   `.ankiaddon` is immediately available for AnkiWeb upload / installing on another
-   machine (disable with `--no-downloads`). This is a convenience step only: a
-   missing Downloads folder or a failed copy logs a warning and never fails the build.
+4. Prints the archive SHA-256 and copies the versioned `.ankiaddon` to the user's
+   real `~/Downloads/` folder so it is immediately ready for AnkiWeb upload or
+   installing on another machine (disable with `--no-downloads`).
 """
 
 import hashlib
@@ -26,10 +25,13 @@ import sys
 import time
 import zipfile
 from pathlib import Path
+from typing import Optional
 
 ADDON_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = ADDON_ROOT / "frontend"
-OUTPUT_ARCHIVE = ADDON_ROOT / "anki_modern_os.ankiaddon"
+# Tests may override OUTPUT_ARCHIVE to a temporary path; when None, the output
+# filename is derived automatically from manifest.json as `anki_modern_os-v{version}.ankiaddon`.
+OUTPUT_ARCHIVE: Optional[Path] = None
 
 TOP_LEVEL_FILES = [
     "__init__.py",
@@ -139,8 +141,36 @@ def build_manifest_payload() -> dict:
     return manifest
 
 
+def resolve_versioned_filename(manifest: dict) -> str:
+    version = str(manifest.get("human_version") or manifest.get("version") or "").strip().lstrip("v")
+    if not version:
+        return "anki_modern_os.ankiaddon"
+    return f"anki_modern_os-v{version}.ankiaddon"
+
+
+def resolve_output_archive(manifest: dict) -> Path:
+    if OUTPUT_ARCHIVE is not None:
+        return OUTPUT_ARCHIVE
+    return ADDON_ROOT / resolve_versioned_filename(manifest)
+
+
+def resolve_downloads_dir() -> Path:
+    """Resolve the real OS user's Downloads directory (even if $HOME is sandbox-overridden)."""
+    if os.name != "nt":
+        try:
+            import pwd
+
+            pw_home = pwd.getpwuid(os.getuid()).pw_dir
+            if pw_home:
+                return Path(pw_home) / "Downloads"
+        except Exception:
+            pass
+    return Path.home() / "Downloads"
+
+
 def create_ankiaddon_package() -> Path:
     manifest = build_manifest_payload()
+    output_archive = resolve_output_archive(manifest)
     print(
         f"[build_ankiaddon] manifest: v{manifest.get('human_version')} "
         f"mod={manifest['mod']} min_point_version={manifest['min_point_version']}"
@@ -151,7 +181,7 @@ def create_ankiaddon_package() -> Path:
         raise FileNotFoundError("web/index.html is missing. Run frontend build first.")
 
     included_files = []
-    staging_archive = OUTPUT_ARCHIVE.with_suffix(".ankiaddon.tmp")
+    staging_archive = output_archive.with_suffix(".ankiaddon.tmp")
     if staging_archive.exists():
         staging_archive.unlink()
 
@@ -225,14 +255,14 @@ def create_ankiaddon_package() -> Path:
         if "web/index.html" not in included_files:
             raise RuntimeError("Packaged bundle is missing web/index.html; refusing to emit a broken add-on")
 
-        os.replace(staging_archive, OUTPUT_ARCHIVE)
+        os.replace(staging_archive, output_archive)
     except Exception:
         if staging_archive.exists():
             staging_archive.unlink()
         raise
 
-    print(f"[build_ankiaddon] Packaged {len(included_files)} runtime files -> {OUTPUT_ARCHIVE}")
-    return OUTPUT_ARCHIVE
+    print(f"[build_ankiaddon] Packaged {len(included_files)} runtime files -> {output_archive}")
+    return output_archive
 
 
 def print_archive_digest(archive: Path) -> str:
@@ -242,27 +272,27 @@ def print_archive_digest(archive: Path) -> str:
     return digest
 
 
-def copy_to_downloads(archive: Path) -> None:
-    """把产物带版本号复制到 ``~/Downloads/``（如 ``anki_modern_os-v1.5.8.ankiaddon``）。
+def copy_to_downloads(archive: Path) -> Optional[Path]:
+    """把带版本号的产物复制到用户真实 ``~/Downloads/``（如 ``anki_modern_os-v1.8.6.ankiaddon``）。
 
-    只是构建便利，不是发布步骤：Downloads 不可写时只警告，绝不让打包失败。
+    Downloads 不可写时打印明确告警（不静默写进临时沙盒目录），绝不让打包流程中断。
     """
-    target_dir = Path.home() / "Downloads"
-    version = ""
+    target_dir = resolve_downloads_dir()
+    dest_name = archive.name
     try:
         manifest = json.loads((ADDON_ROOT / "manifest.json").read_text(encoding="utf-8"))
-        version = str(manifest.get("human_version") or manifest.get("version") or "").strip().lstrip("v")
+        dest_name = resolve_versioned_filename(manifest)
     except Exception:
-        version = ""
-    dest_name = f"{archive.stem}-v{version}{archive.suffix}" if version else archive.name
+        pass
     target = target_dir / dest_name
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(archive, target)
     except Exception as exc:  # noqa: BLE001 - convenience step must never break a release
-        print(f"[build_ankiaddon] WARN: could not copy to {target_dir}: {exc}")
-        return
+        print(f"[build_ankiaddon] WARN: could not copy to {target}: {exc}")
+        return None
     print(f"[build_ankiaddon] Copied -> {target}")
+    return target
 
 
 def main() -> None:

@@ -41,3 +41,5 @@ node tests/test_frontend_bundle.mjs
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ./tests/scenarios/gate.sh --with-project
 ```
+
+打包产物约定：`python3 scripts/build_ankiaddon.py` 必须按 `manifest.json` 的 `human_version` 输出带版本号的文件名 `anki_modern_os-v{version}.ankiaddon`（禁止无版本号命名），并同步复制一份到用户真实 `~/Downloads/` 目录；`tests/test_frontend_bundle.mjs` 会强制校验该带版本号产物存在。
