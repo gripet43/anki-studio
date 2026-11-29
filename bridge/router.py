@@ -399,8 +399,29 @@ class BridgeRouter:
 
     # ---- Dashboard, Statistics & Deck Actions ----
 
+    def _ensure_onboarding_seeded(self, cfg: Optional[Dict[str, Any]] = None) -> str:
+        """Seeds global `onboarding_completed_id` once: `'legacy'` for existing users, `'pending'` for fresh installs."""
+        cur_cfg = cfg if isinstance(cfg, dict) else self._get_config()
+        existing = self.deck_service._normalize_onboarding_id(cur_cfg)
+        if existing:
+            return existing
+        seeded = (
+            "legacy"
+            if self.deck_service._has_existing_studio_footprint(cur_cfg)
+            else "pending"
+        )
+        try:
+            self._write_config({"onboarding_completed_id": seeded})
+        except Exception:
+            pass
+        return seeded
+
     def action_get_dashboard(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        seeded_onboarding = self._ensure_onboarding_seeded()
         result = self.deck_service.get_dashboard(data)
+        prefs = result.get("preferences")
+        if isinstance(prefs, dict):
+            prefs["onboardingCompletedId"] = seeded_onboarding
         day_boundary = result.get("dayBoundary")
         if isinstance(day_boundary, dict):
             self.day_tracker.observe(day_boundary)
@@ -526,6 +547,7 @@ class BridgeRouter:
 
     def action_get_preferences(self, data: Dict[str, Any]) -> Dict[str, Any]:
         cfg = self._get_config()
+        seeded_onboarding = self._ensure_onboarding_seeded(cfg)
         review_stage_width, review_content_scale = self.deck_service._normalize_review_display_prefs(cfg)
         review_dock_position = self.deck_service._normalize_review_dock_position(cfg)
         auto_play_front_audio, auto_play_back_audio = self.deck_service._normalize_review_audio_prefs(cfg)
@@ -564,6 +586,7 @@ class BridgeRouter:
             "zenAmbience": zen_ambience,
             "supportPrompt": self.deck_service._normalize_support_prompt(cfg),
             "lastSeenWhatsNewId": self.deck_service._normalize_whats_new_id(cfg),
+            "onboardingCompletedId": seeded_onboarding,
             "envInfo": self.deck_service._resolve_platform_and_version(),
         }
 
@@ -711,6 +734,8 @@ class BridgeRouter:
                 cur_cfg.pop("support_prompt_status", None)
         if "lastSeenWhatsNewId" in data:
             patch["last_seen_whats_new_id"] = str(data["lastSeenWhatsNewId"] or "").strip()[:64]
+        if "onboardingCompletedId" in data:
+            patch["onboarding_completed_id"] = str(data["onboardingCompletedId"] or "").strip()[:64]
 
         has_avatar_update = "customAvatar" in data
         prev_avatar: Any = None
@@ -786,6 +811,7 @@ class BridgeRouter:
                 "zenAmbience": zen_ambience,
                 "supportPrompt": self.deck_service._normalize_support_prompt(saved),
                 "lastSeenWhatsNewId": self.deck_service._normalize_whats_new_id(saved),
+                "onboardingCompletedId": self.deck_service._normalize_onboarding_id(saved),
             },
         }
 

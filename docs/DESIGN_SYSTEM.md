@@ -205,7 +205,7 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
 
 ### 5.3 多步骤弹窗与分步展示转场（View Transitions）
 
-> 标杆实现：[`WhatsNewModal.tsx`](../frontend/src/components/common/WhatsNewModal.tsx)、[`viewTransition.ts`](../frontend/src/utils/viewTransition.ts)（`runWhatsNewSlideTransition`）、[`index.css`](../frontend/src/index.css)（`whats-new-*` 转场规则）
+> 标杆实现：[`WhatsNewModal.tsx`](../frontend/src/components/common/WhatsNewModal.tsx)、[`OnboardingModal.tsx`](../frontend/src/components/common/OnboardingModal.tsx)、[`viewTransition.ts`](../frontend/src/utils/viewTransition.ts)（`runWhatsNewSlideTransition`）、[`index.css`](../frontend/src/index.css)（`whats-new-*` / `onboarding-*` 规则）
 
 在固定外壳内切换步骤或图文页（如「新版亮点」、多步引导向导）时，必须遵循以下编排规范，保证从容、稳定、无重影撞车：
 
@@ -222,6 +222,24 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
 4. **渐进回退、RTL 与减弱动态**：
    - 不支持 View Transitions / `:active-view-transition-type()` 时，回退到同曲线、同 `+45ms` 错峰的纯 CSS 合成层 `@keyframes`（`data-slide-dir`）。
    - 方向判断必须随 RTL 语言镜像反转；`@media (prefers-reduced-motion: reduce)` 下关闭空间位移与 View Transition 动画，仅保留即时切换。
+
+### 5.4 Windows Qt6 WebEngine 防频闪铁律（Anti-Flicker Rules）
+
+Windows 平台运行在 Qt6 WebEngine（Chromium ANGLE D3D11）之上，对 GPU 合成层频繁升层/销毁、全屏截帧与主线程同步阻塞极为敏感。所有新增页面、浮层与动效必须遵守以下铁律（已写入 `tests/test_frontend_bundle.mjs` 自动化静态门禁）：
+
+1. **浮层状态机铁律（稳态 `none`、离场纯透明）**：
+   - 所有弹窗、抽屉、下拉菜单、日期选择器、Toast、灯箱、引导遮罩与原生 `<dialog>` / `[popover]` 在打开稳态（`[data-state="entered"]`、`:popover-open`、`dialog[open]`）**必须**使用 `transform: none`，禁止保留 `translate3d(0, 0, 0)` 或 `scale(1)` 导致常驻独立 GPU 层。
+   - 退场态（`[data-state="leaving"]`、`[data-closing]`）**严禁**重新施加非 `none` 的 `transform` 或 `will-change`，一律只做纯 `opacity` 淡出，避免关闭瞬间触发「重新升层 → 立刻销毁」的闪白尖峰。
+2. **禁止大面积实时模糊与常驻 3D 列表层**：
+   - 全站禁止使用 `backdrop-filter: blur(...)` / `backdrop-blur`。
+   - 卡片库等大列表在 Windows（`:root[data-platform="win"]`）下禁用常驻 `perspective` / `preserve-3d` / `backface-visibility` 3D 合成层，改用平滑 2D 透明度切换；禅意模式在 Windows 下禁用大面积 `filter: blur(...)` 动画与整屏常驻背景漂移。
+3. **Windows 跳过全屏 `document.startViewTransition()`**：
+   - `utils/viewTransition.ts` 在 Windows 运行时自动跳过 `startViewTransition`（走安全同步/CSS 动效回退），防止 ANGLE D3D11 跨 `<iframe>` / `<dialog>` / Canvas 全屏截帧闪白或黑帧。
+4. **关窗动画期与同步 `pycmd` 错峰**：
+   - 编辑卡片（`saveCardEdits`）、新建卡片（`quickAddCard`）、批量操作（`executeBatchAction`）等关闭浮层或收起菜单后，后台全量刷新（`initFromAnki`）**必须**延迟 ≥ `220ms`（晚于 120ms 离场动画），并携带 `profileGeneration` 防串号守卫，防止同步 `pycmd` 抢占 Qt 主线程导致动画撕裂。
+5. **宿主 WebView 底色与原生刷新隔离**：
+   - 主题切换（Light / Dark / Auto）必须实时同步 `QWebEnginePage.setBackgroundColor`，避免窗口缩放或从系统弹窗返回时露出反色底边。
+   - 现代界面激活期间，后端休假/减负操作避免触发原生 `mw.reset()` 重显 Anki 原生工具栏与主 WebView。
 
 ---
 

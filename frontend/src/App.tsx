@@ -15,6 +15,7 @@ import { VacationModal } from './components/vacation/VacationModal';
 import { IcuRescueModal } from './components/vacation/IcuRescueModal';
 import { SupportPromptModal } from './components/common/SupportPromptModal';
 import { WhatsNewModal } from './components/common/WhatsNewModal';
+import { OnboardingModal } from './components/common/OnboardingModal';
 import { ZenHomeView } from './components/zen/ZenHomeView';
 import { ZenReviewView } from './components/zen/ZenReviewView';
 import { ZenThresholdOverlay } from './components/zen/ZenThresholdOverlay';
@@ -32,6 +33,11 @@ import {
   shouldAutoOpenWhatsNew,
   WHATS_NEW_SETTLE_MS,
 } from './utils/whatsNew';
+import {
+  ONBOARDING_PENDING_ID,
+  ONBOARDING_SETTLE_MS,
+  shouldAutoOpenOnboarding,
+} from './utils/onboarding';
 import { isThemeViewTransitionActive } from './utils/viewTransition';
 import { isZenBlockedGlobalShortcut } from './utils/zenMode';
 
@@ -58,6 +64,10 @@ export const App: React.FC = () => {
     whatsNewHydrated,
     whatsNewShownThisSession,
     lastSeenWhatsNewId,
+    onboardingModalOpen,
+    onboardingHydrated,
+    onboardingShownThisSession,
+    onboardingCompletedId,
     studyGoalsModalOpen,
     inlineEditing,
     supportPrompt,
@@ -74,6 +84,7 @@ export const App: React.FC = () => {
 
   const workspacePromptTriggeredRef = useRef(false);
   const whatsNewAutoTriggeredRef = useRef(false);
+  const onboardingAutoTriggeredRef = useRef(false);
 
   const resolvedTheme = resolveThemeMode(theme, systemDark);
   const themeVars = useMemo(
@@ -142,6 +153,7 @@ export const App: React.FC = () => {
     rootEl.dataset.themeMode = theme;
     rootEl.dataset.resolvedTheme = resolvedTheme;
     rootEl.dataset.accent = accentColor;
+    rootEl.dataset.platform = envInfo.platform;
     rootEl.dir = isRtl ? 'rtl' : 'ltr';
     rootEl.lang = resolvedLang;
     const metaScheme = document.querySelector('meta[name="color-scheme"]');
@@ -151,7 +163,7 @@ export const App: React.FC = () => {
     for (const [k, v] of Object.entries(themeVars)) {
       rootEl.style.setProperty(k, v);
     }
-  }, [theme, resolvedTheme, accentColor, themeVars, isRtl, resolvedLang]);
+  }, [theme, resolvedTheme, accentColor, envInfo.platform, themeVars, isRtl, resolvedLang]);
 
   useEffect(() => {
     appActions.initFromAnki();
@@ -298,10 +310,10 @@ export const App: React.FC = () => {
     };
   }, [dayBoundary?.available, dayBoundary?.dayCutoff, dayBoundary?.schedToday]);
 
-  // What's New feature showcase: waits until initial sync settles cleanly on Dashboard
-  // with no active dialogs/overlays or typing focus, then opens once per release highlight ID.
+  // First-Launch Onboarding wizard: opens once for fresh installs (`onboardingCompletedId === 'pending'`)
+  // after initial sync settles cleanly on Dashboard with no overlays or typing focus.
   useEffect(() => {
-    if (whatsNewAutoTriggeredRef.current) return;
+    if (onboardingAutoTriggeredRef.current) return;
     const isBusyOrOverlayOpen =
       inlineEditing ||
       cmdKOpen ||
@@ -313,18 +325,18 @@ export const App: React.FC = () => {
       customStudyModalOpen ||
       supportPromptModalOpen ||
       whatsNewModalOpen ||
+      onboardingModalOpen ||
       studyGoalsModalOpen;
-    const eligible = shouldAutoOpenWhatsNew({
-      lastSeenId: lastSeenWhatsNewId,
-      currentId: CURRENT_WHATS_NEW_ID,
-      hydrated: whatsNewHydrated,
+    const eligible = shouldAutoOpenOnboarding({
+      completedId: onboardingCompletedId,
+      hydrated: onboardingHydrated,
       isInitialSyncing,
       syncing,
       activeTab,
       inReviewMode,
       zenMode,
       isBusyOrOverlayOpen,
-      hasShownThisSession: whatsNewShownThisSession,
+      hasShownThisSession: onboardingShownThisSession,
     });
     if (!eligible) return;
 
@@ -345,6 +357,107 @@ export const App: React.FC = () => {
         live.customStudyModalOpen ||
         live.supportPromptModalOpen ||
         live.whatsNewModalOpen ||
+        live.onboardingModalOpen ||
+        live.studyGoalsModalOpen ||
+        hasNativeDialogOpen ||
+        typingNow;
+      if (
+        !shouldAutoOpenOnboarding({
+          completedId: live.onboardingCompletedId,
+          hydrated: live.onboardingHydrated,
+          isInitialSyncing: live.isInitialSyncing,
+          syncing: live.syncing,
+          activeTab: live.activeTab,
+          inReviewMode: live.inReviewMode,
+          zenMode: live.zenMode,
+          isBusyOrOverlayOpen: stillBusy,
+          hasShownThisSession: live.onboardingShownThisSession,
+        })
+      ) {
+        return;
+      }
+      onboardingAutoTriggeredRef.current = true;
+      appActions.openOnboardingModal(false);
+    }, ONBOARDING_SETTLE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    activeTab,
+    isInitialSyncing,
+    syncing,
+    inReviewMode,
+    zenMode,
+    inlineEditing,
+    cmdKOpen,
+    quickAddOpen,
+    editingCardData,
+    settingsOpen,
+    vacationModalOpen,
+    icuModalOpen,
+    customStudyModalOpen,
+    supportPromptModalOpen,
+    whatsNewModalOpen,
+    onboardingModalOpen,
+    onboardingHydrated,
+    onboardingShownThisSession,
+    onboardingCompletedId,
+    studyGoalsModalOpen,
+  ]);
+
+  // What's New feature showcase: waits until initial sync settles cleanly on Dashboard
+  // with no active dialogs/overlays or typing focus, then opens once per release highlight ID.
+  useEffect(() => {
+    if (whatsNewAutoTriggeredRef.current) return;
+    const isBusyOrOverlayOpen =
+      inlineEditing ||
+      cmdKOpen ||
+      quickAddOpen ||
+      Boolean(editingCardData) ||
+      settingsOpen ||
+      vacationModalOpen ||
+      icuModalOpen ||
+      customStudyModalOpen ||
+      supportPromptModalOpen ||
+      whatsNewModalOpen ||
+      onboardingModalOpen ||
+      studyGoalsModalOpen;
+    const onboardingPendingOrShown =
+      onboardingCompletedId === ONBOARDING_PENDING_ID ||
+      onboardingModalOpen ||
+      onboardingShownThisSession;
+    const eligible = shouldAutoOpenWhatsNew({
+      lastSeenId: lastSeenWhatsNewId,
+      currentId: CURRENT_WHATS_NEW_ID,
+      hydrated: whatsNewHydrated,
+      isInitialSyncing,
+      syncing,
+      activeTab,
+      inReviewMode,
+      zenMode,
+      isBusyOrOverlayOpen,
+      hasShownThisSession: whatsNewShownThisSession,
+      onboardingPendingOrShown,
+    });
+    if (!eligible) return;
+
+    const timer = window.setTimeout(() => {
+      const live = getAppState();
+      const hasNativeDialogOpen =
+        typeof document !== 'undefined' && Boolean(document.querySelector('dialog[open]'));
+      const typingNow =
+        typeof document !== 'undefined' && isTypingTarget(document.activeElement);
+      const stillBusy =
+        live.inlineEditing ||
+        live.cmdKOpen ||
+        live.quickAddOpen ||
+        Boolean(live.editingCardData) ||
+        live.settingsOpen ||
+        live.vacationModalOpen ||
+        live.icuModalOpen ||
+        live.customStudyModalOpen ||
+        live.supportPromptModalOpen ||
+        live.whatsNewModalOpen ||
+        live.onboardingModalOpen ||
         live.studyGoalsModalOpen ||
         hasNativeDialogOpen ||
         typingNow;
@@ -360,6 +473,10 @@ export const App: React.FC = () => {
           zenMode: live.zenMode,
           isBusyOrOverlayOpen: stillBusy,
           hasShownThisSession: live.whatsNewShownThisSession,
+          onboardingPendingOrShown:
+            live.onboardingCompletedId === ONBOARDING_PENDING_ID ||
+            live.onboardingModalOpen ||
+            live.onboardingShownThisSession,
         })
       ) {
         return;
@@ -388,6 +505,10 @@ export const App: React.FC = () => {
     whatsNewHydrated,
     whatsNewShownThisSession,
     lastSeenWhatsNewId,
+    onboardingModalOpen,
+    onboardingHydrated,
+    onboardingShownThisSession,
+    onboardingCompletedId,
     studyGoalsModalOpen,
   ]);
 
@@ -395,7 +516,14 @@ export const App: React.FC = () => {
   // waits until user settles back onto Dashboard with zero open dialogs/overlays/typing targets.
   useEffect(() => {
     if (workspacePromptTriggeredRef.current) return;
-    if (whatsNewModalOpen || whatsNewShownThisSession) return;
+    if (
+      whatsNewModalOpen ||
+      whatsNewShownThisSession ||
+      onboardingModalOpen ||
+      onboardingShownThisSession
+    ) {
+      return;
+    }
     if (activeTab !== 'dashboard' || inReviewMode || zenMode) return;
     const isBusyOrOverlayOpen =
       isInitialSyncing ||
@@ -411,6 +539,8 @@ export const App: React.FC = () => {
       supportPromptModalOpen ||
       whatsNewModalOpen ||
       whatsNewShownThisSession ||
+      onboardingModalOpen ||
+      onboardingShownThisSession ||
       studyGoalsModalOpen;
     const eligible = shouldTriggerWorkspaceSupportPrompt({
       state: supportPrompt,
@@ -443,6 +573,8 @@ export const App: React.FC = () => {
         live.supportPromptModalOpen ||
         live.whatsNewModalOpen ||
         live.whatsNewShownThisSession ||
+        live.onboardingModalOpen ||
+        live.onboardingShownThisSession ||
         live.studyGoalsModalOpen ||
         hasNativeDialogOpen ||
         typingNow;
@@ -472,6 +604,8 @@ export const App: React.FC = () => {
     supportPromptModalOpen,
     whatsNewModalOpen,
     whatsNewShownThisSession,
+    onboardingModalOpen,
+    onboardingShownThisSession,
     studyGoalsModalOpen,
     supportPrompt,
     supportPromptTaskCompleted,
@@ -516,6 +650,7 @@ export const App: React.FC = () => {
           !customStudyModalOpen &&
           !supportPromptModalOpen &&
           !whatsNewModalOpen &&
+          !onboardingModalOpen &&
           !studyGoalsModalOpen
         ) {
           e.preventDefault();
@@ -550,6 +685,7 @@ export const App: React.FC = () => {
         customStudyModalOpen ||
         supportPromptModalOpen ||
         whatsNewModalOpen ||
+        onboardingModalOpen ||
         studyGoalsModalOpen;
 
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
@@ -657,6 +793,7 @@ export const App: React.FC = () => {
     customStudyModalOpen,
     supportPromptModalOpen,
     whatsNewModalOpen,
+    onboardingModalOpen,
     studyGoalsModalOpen,
   ]);
 
@@ -725,6 +862,9 @@ export const App: React.FC = () => {
 
           {/* What's New Feature Showcase Modal */}
           <WhatsNewModal />
+
+          {/* First-Launch Onboarding Wizard Modal */}
+          <OnboardingModal />
 
           {/* Study Countdowns & Exam Pacing Modal */}
           <StudyGoalsModal />

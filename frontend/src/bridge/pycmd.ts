@@ -485,6 +485,8 @@ export interface UserPreferences {
   supportPrompt?: SupportPromptState;
   /** 最近一次查看的「新版亮点（What's New）」版本开屏弹窗 ID（全局）。 */
   lastSeenWhatsNewId?: string;
+  /** 首次打开新手引导（Onboarding）完成状态（全局：'' / 'pending' / 'legacy' / 'v1'）。 */
+  onboardingCompletedId?: string;
 }
 
 export interface SafetyWarning {

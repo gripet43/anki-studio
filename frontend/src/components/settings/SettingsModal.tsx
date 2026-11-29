@@ -2145,6 +2145,28 @@ export const SettingsModal: React.FC = () => {
 
                 <div className="pt-3.5 border-t border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
+                    <div className="text-[13px] font-semibold tracking-tight">{t('onboardingReplayTitle')}</div>
+                    <p className={`text-[12px] ${subText} mt-0.5 text-pretty`}>{t('onboardingReplaySub')}</p>
+                  </div>
+                  <button
+                    type="button"
+                    data-onboarding-replay="settings-about"
+                    onClick={() => {
+                      setAppState({ settingsOpen: false });
+                      appActions.openOnboardingModal(true);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
+                      isDark
+                        ? 'border-white/[0.12] bg-white/[0.04] text-[#ECECF2] hover:bg-white/[0.08] hover:border-white/[0.2]'
+                        : 'border-[#DCDCE2] bg-white text-[#1D1D1F] hover:border-[var(--brand-border)] hover:bg-[var(--brand-surface)] shadow-2xs'
+                    }`}
+                  >
+                    <span>{t('onboardingReplayBtn')}</span>
+                  </button>
+                </div>
+
+                <div className="pt-3.5 border-t border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
                     <div className="text-[13px] font-semibold tracking-tight">{t('whatsNewReplayTitle')}</div>
                     <p className={`text-[12px] ${subText} mt-0.5 text-pretty`}>{t('whatsNewReplaySub')}</p>
                   </div>

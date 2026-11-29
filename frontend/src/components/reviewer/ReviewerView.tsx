@@ -271,6 +271,8 @@ export const ReviewerView: React.FC = () => {
     supportPrompt,
     whatsNewModalOpen,
     whatsNewShownThisSession,
+    onboardingModalOpen,
+    onboardingShownThisSession,
     zenMode,
     dashboard,
     undoStack,
@@ -1900,7 +1902,13 @@ export const ReviewerView: React.FC = () => {
       supportModalTriggeredRef.current = false;
       return;
     }
-    if (supportModalTriggeredRef.current || whatsNewModalOpen || whatsNewShownThisSession) {
+    if (
+      supportModalTriggeredRef.current ||
+      whatsNewModalOpen ||
+      whatsNewShownThisSession ||
+      onboardingModalOpen ||
+      onboardingShownThisSession
+    ) {
       return;
     }
     const eligible = shouldTriggerSupportPromptModal({
@@ -1924,6 +1932,8 @@ export const ReviewerView: React.FC = () => {
         studyGoalsModalOpen,
         whatsNewModalOpen: liveWhatsNewOpen,
         whatsNewShownThisSession: liveWhatsNewShown,
+        onboardingModalOpen: liveOnboardingOpen,
+        onboardingShownThisSession: liveOnboardingShown,
         zenMode: liveZen,
       } = getAppState();
       if (
@@ -1933,6 +1943,8 @@ export const ReviewerView: React.FC = () => {
         studyGoalsModalOpen ||
         liveWhatsNewOpen ||
         liveWhatsNewShown ||
+        liveOnboardingOpen ||
+        liveOnboardingShown ||
         liveZen
       ) {
         return;
@@ -1946,6 +1958,8 @@ export const ReviewerView: React.FC = () => {
     supportPrompt,
     whatsNewModalOpen,
     whatsNewShownThisSession,
+    onboardingModalOpen,
+    onboardingShownThisSession,
     streakDaysForPrompt,
     sessionStudiedCount,
     accuracyPct,

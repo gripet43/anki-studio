@@ -429,6 +429,52 @@ class DeckService:
         return str(cfg.get("last_seen_whats_new_id") or "").strip()[:64]
 
     @staticmethod
+    def _normalize_onboarding_id(cfg: Dict[str, Any]) -> str:
+        """Normalizes global First-Launch Onboarding state ID."""
+        if not isinstance(cfg, dict):
+            return ""
+        return str(cfg.get("onboarding_completed_id") or "").strip()[:64]
+
+    @classmethod
+    def _has_existing_studio_footprint(cls, cfg: Dict[str, Any]) -> bool:
+        """Returns True if the raw config carries trace of prior Anki Studio usage."""
+        if not isinstance(cfg, dict):
+            return False
+        if str(cfg.get("analytics_install_id") or "").strip():
+            return True
+        if str(cfg.get("last_seen_whats_new_id") or "").strip():
+            return True
+        marks = cfg.get("analytics_marks")
+        if isinstance(marks, dict) and len(marks) > 0:
+            return True
+        sp = cfg.get("support_prompt")
+        if isinstance(sp, dict) and (
+            int(sp.get("prompt_count") or 0) > 0
+            or int(sp.get("active_days") or 0) > 0
+            or int(sp.get("core_action_count") or 0) > 0
+            or str(sp.get("status") or "idle").strip().lower() != "idle"
+        ):
+            return True
+        ps = cfg.get("profile_states")
+        if isinstance(ps, dict) and len(ps) > 0:
+            return True
+        avatar = cfg.get("custom_avatar")
+        if isinstance(avatar, dict) and str(avatar.get("kind") or "").strip().lower() in ("preset", "image"):
+            return True
+        for key in (
+            "custom_nickname",
+            "study_goals",
+            "deck_order_ids",
+            "collapsed_deck_ids",
+            "vacation_history",
+            "last_rescue_receipt",
+            "last_sync_checked_map",
+        ):
+            if cfg.get(key):
+                return True
+        return False
+
+    @staticmethod
     def _normalize_support_prompt(cfg: Dict[str, Any]) -> Dict[str, Any]:
         """Normalizes global AnkiWeb support prompt state with legacy migration."""
         valid_statuses = (
@@ -780,6 +826,7 @@ class DeckService:
                     "zenAmbience": zen_ambience,
                     "supportPrompt": self._normalize_support_prompt(cfg),
                     "lastSeenWhatsNewId": self._normalize_whats_new_id(cfg),
+                    "onboardingCompletedId": self._normalize_onboarding_id(cfg),
                     "debugMode": bool(cfg.get("debug_mode", False)),
                 },
                 "vacation": {
@@ -3114,6 +3161,7 @@ class DeckService:
                 "zenAmbience": cls._normalize_zen_audio_prefs(cfg)[3],
                 "supportPrompt": cls._normalize_support_prompt(cfg),
                 "lastSeenWhatsNewId": cls._normalize_whats_new_id(cfg),
+                "onboardingCompletedId": cls._normalize_onboarding_id(cfg),
                 "debugMode": bool(cfg.get("debug_mode", False)),
             },
             "vacation": {

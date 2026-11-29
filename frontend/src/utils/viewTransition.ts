@@ -18,16 +18,28 @@ export function isThemeViewTransitionActive(): boolean {
   return activeThemeViewTransition;
 }
 
+function isWindowsRuntime(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement?.dataset?.platform === 'win') {
+    return true;
+  }
+  if (typeof navigator !== 'undefined' && /\bWindows\b/i.test(navigator.userAgent || '')) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Progressive theme / accent cross-fade via `document.startViewTransition`.
  * Safely falls back to a synchronous state update in SSR, reduced-motion,
- * hidden documents, or runtimes without `startViewTransition`.
+ * Windows Qt6 WebEngine (ANGLE D3D11 snapshot flash prevention), hidden
+ * documents, or runtimes without `startViewTransition`.
  */
 export function runThemeViewTransition(apply: () => void): boolean {
   if (
     typeof document === 'undefined' ||
     typeof window === 'undefined' ||
-    document.visibilityState === 'hidden'
+    document.visibilityState === 'hidden' ||
+    isWindowsRuntime()
   ) {
     apply();
     return false;
@@ -88,7 +100,7 @@ export function runZenViewTransition(
     startViewTransition?: (cb: () => void) => ViewTransitionLike;
   };
   const root = document.documentElement;
-  if (reduced || typeof docWithVT.startViewTransition !== 'function') {
+  if (reduced || isWindowsRuntime() || typeof docWithVT.startViewTransition !== 'function') {
     if (!reduced && direction === 'enter') {
       root.classList.add('zen-vt-fallback');
       window.setTimeout(() => {
@@ -140,7 +152,7 @@ function runTypedViewTransition(
   }
 
   const reduced = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-  if (reduced) {
+  if (reduced || isWindowsRuntime()) {
     apply(false);
     return false;
   }

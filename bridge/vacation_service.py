@@ -343,6 +343,18 @@ class VacationService:
     def mw(self):
         return self._get_mw()
 
+    def _reset_native_mw_if_needed(self) -> None:
+        """Avoids flashing native Anki toolbars/webviews via mw.reset() while Modern OS UI is active."""
+        mw = self.mw
+        if mw is None or not hasattr(mw, "reset"):
+            return
+        if getattr(mw, "_anki_modern_os_visible", False):
+            return
+        try:
+            mw.reset()
+        except Exception:
+            pass
+
     # ---- Vacation Status & Inspection ----
 
     def get_vacation_status(self, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -805,12 +817,7 @@ class VacationService:
 
         self._write_config(write_payload)
 
-        mw = self.mw
-        if mw is not None and hasattr(mw, "reset"):
-            try:
-                mw.reset()
-            except Exception:
-                pass
+        self._reset_native_mw_if_needed()
 
         pending_limit_restore = inspect_pending_limit_restore(col, updated_state)
         message = (
@@ -894,12 +901,7 @@ class VacationService:
             FROZEN_DATES_KEY: sorted(cumulative),
         })
 
-        mw = self.mw
-        if mw is not None and hasattr(mw, "reset"):
-            try:
-                mw.reset()
-            except Exception:
-                pass
+        self._reset_native_mw_if_needed()
 
         pending_limit_restore = inspect_pending_limit_restore(col, updated_state)
         message = (
@@ -1056,12 +1058,7 @@ class VacationService:
         vacation_cfg["limit_restore_issue"] = None
         self._write_config({"vacation_state": vacation_cfg})
 
-        mw = self.mw
-        if mw is not None and hasattr(mw, "reset"):
-            try:
-                mw.reset()
-            except Exception:
-                pass
+        self._reset_native_mw_if_needed()
 
         return {
             "success": True,
@@ -1234,12 +1231,7 @@ class VacationService:
 
             _save_col_if_legacy(col)
 
-            mw = self.mw
-            if mw is not None and hasattr(mw, "reset"):
-                try:
-                    mw.reset()
-                except Exception:
-                    pass
+            self._reset_native_mw_if_needed()
 
             total_after = total_before
             if hasattr(col, "card_count"):
@@ -1513,12 +1505,7 @@ class VacationService:
 
             _save_col_if_legacy(col)
 
-            mw = self.mw
-            if mw is not None and hasattr(mw, "reset"):
-                try:
-                    mw.reset()
-                except Exception:
-                    pass
+            self._reset_native_mw_if_needed()
 
             receipt["canUndo"] = False
             receipt["status"] = "undone"
@@ -1646,12 +1633,7 @@ class VacationService:
             if hasattr(col, "sched") and hasattr(col.sched, "set_due_date"):
                 col.sched.set_due_date(cids_list, str(days))
 
-            mw = self.mw
-            if mw is not None and hasattr(mw, "reset"):
-                try:
-                    mw.reset()
-                except Exception:
-                    pass
+            self._reset_native_mw_if_needed()
 
             return len(cids_list), cids_list, snapshot
         except Exception:

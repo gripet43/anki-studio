@@ -92,7 +92,18 @@
           opacity: 0.5;
         }
       }
+      /* First-launch boot: suppress Dashboard skeleton on frame 0 so Welcome renders directly */
+      html[data-boot-onboarding="1"] .premount-shell {
+        display: none;
+      }
     </style>
+    <script>
+      try {
+        if (window.location && /(?:^|[?&])onboarding=1(?:&|$)/.test(window.location.search || '')) {
+          document.documentElement.dataset.bootOnboarding = '1';
+        }
+      } catch (_err) {}
+    </script>
     <script>
       window.addEventListener('error', function(e) {
         console.error('[Global Fatal Error]', e);

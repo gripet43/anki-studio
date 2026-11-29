@@ -492,3 +492,47 @@ export const WhatsNewSlideIllustration: React.FC<WhatsNewSlideIllustrationProps>
     </div>
   );
 };
+
+export type OnboardingIllustrationVariant =
+  | 'welcome'
+  | 'customize'
+  | 'workspace'
+  | 'sanctuary';
+
+export interface OnboardingSlideIllustrationProps extends IllustrationProps {
+  variant: OnboardingIllustrationVariant;
+}
+
+/**
+ * 位点 D10 · 首次启动新手引导（Onboarding）主插画：统一伴读小猫单色 Alpha 蒙版。
+ * 作为新装引导向导的核心视觉区，默认始终展示并随第 2 页实时换色。
+ */
+export const OnboardingSlideIllustration: React.FC<OnboardingSlideIllustrationProps> = ({
+  variant,
+  accentColor,
+  enabled = true,
+}) => {
+  if (!enabled) return null;
+
+  const glyphClass =
+    variant === 'welcome'
+      ? 'onboarding-welcome-glyph'
+      : variant === 'customize'
+      ? 'onboarding-customize-glyph'
+      : variant === 'workspace'
+      ? 'onboarding-workspace-glyph'
+      : 'onboarding-sanctuary-glyph';
+
+  return (
+    <div
+      className="whats-new-illustration-stage w-[236px] h-[148px] max-w-full mx-auto flex items-center justify-center"
+      aria-hidden="true"
+    >
+      <div
+        className={glyphClass}
+        data-accent={accentColor}
+        data-onboarding-variant={variant}
+      />
+    </div>
+  );
+};

@@ -151,7 +151,6 @@ export const SyncStatusPill: React.FC = () => {
           ) : (
             <svg
               aria-hidden="true"
-              style={isSyncActive ? { willChange: 'transform' } : undefined}
               className={`w-3.5 h-3.5 shrink-0 transition-colors motion-safe:transition-[transform,rotate,color] motion-safe:duration-500 ${
                 isSyncActive
                   ? 'motion-safe:animate-spin text-[var(--status-warning)]'

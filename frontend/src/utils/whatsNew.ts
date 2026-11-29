@@ -66,6 +66,7 @@ export interface WhatsNewAutoOpenCheck {
   zenMode: boolean;
   isBusyOrOverlayOpen: boolean;
   hasShownThisSession: boolean;
+  onboardingPendingOrShown?: boolean;
 }
 
 /**
@@ -73,7 +74,7 @@ export interface WhatsNewAutoOpenCheck {
  * per release highlights ID after Dashboard initial sync has settled.
  */
 export function shouldAutoOpenWhatsNew(opts: WhatsNewAutoOpenCheck): boolean {
-  if (!opts.hydrated || opts.hasShownThisSession) return false;
+  if (!opts.hydrated || opts.hasShownThisSession || opts.onboardingPendingOrShown) return false;
   if (opts.isInitialSyncing || opts.syncing) return false;
   if (opts.activeTab !== 'dashboard') return false;
   if (opts.inReviewMode || opts.zenMode || opts.isBusyOrOverlayOpen) return false;

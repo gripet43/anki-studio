@@ -20,6 +20,7 @@
   "zen_ambience_volume": 0.5,
   "zen_ambience": "silent",
   "last_seen_whats_new_id": "",
+  "onboarding_completed_id": "",
   "review_dock_position": "bottom",
   "review_swipe_gestures": "auto",
   "review_swipe_left_action": "again",

@@ -106,6 +106,13 @@ import {
   CURRENT_WHATS_NEW_ID,
   normalizeWhatsNewId,
 } from '../utils/whatsNew';
+import {
+  CURRENT_ONBOARDING_ID,
+  detectBootOnboardingPending,
+  isOnboardingCompleted,
+  normalizeOnboardingId,
+  ONBOARDING_PENDING_ID,
+} from '../utils/onboarding';
 import { EMPTY_ADVANCED_STATS, EMPTY_DASHBOARD } from '../data/mockData';
 import {
   detectBrowserLanguage,
@@ -259,6 +266,10 @@ export interface AppState {
   whatsNewManualOpen: boolean;
   whatsNewHydrated: boolean;
   whatsNewShownThisSession: boolean;
+  onboardingModalOpen: boolean;
+  onboardingManualOpen: boolean;
+  onboardingHydrated: boolean;
+  onboardingShownThisSession: boolean;
   studyGoalsModalOpen: boolean;
   studyGoalsModalMode: 'overview' | 'create' | 'edit';
   studyGoalsInitialGoalId: string | null;
@@ -330,6 +341,8 @@ export interface AppState {
   supportPrompt: SupportPromptState;
   /** 最近一次查看的新版亮点弹窗 ID（全局持久化）。 */
   lastSeenWhatsNewId: string;
+  /** 首次打开新手引导完成状态（全局持久化：'' / 'pending' / 'legacy' / 'v1'）。 */
+  onboardingCompletedId: string;
   envInfo: EnvInfo;
 
   // Dashboard, Decks & Statistics
@@ -421,6 +434,7 @@ export interface AppState {
 
 const initialPlatform = detectOSPlatform();
 const initialLang = detectBrowserLanguage();
+const initialBootOnboarding = detectBootOnboardingPending();
 
 export const DEFAULT_LIBRARY_SORT: LibrarySortOption = 'newest';
 export const LIBRARY_VISIBLE_STEP = 24;
@@ -500,6 +514,10 @@ const initialState: AppState = {
   whatsNewManualOpen: false,
   whatsNewHydrated: false,
   whatsNewShownThisSession: false,
+  onboardingModalOpen: initialBootOnboarding,
+  onboardingManualOpen: false,
+  onboardingHydrated: false,
+  onboardingShownThisSession: initialBootOnboarding,
   studyGoalsModalOpen: false,
   studyGoalsModalMode: 'overview',
   studyGoalsInitialGoalId: null,
@@ -545,6 +563,7 @@ const initialState: AppState = {
   reviewSwipeRightAction: DEFAULT_SWIPE_RIGHT_ACTION,
   supportPrompt: { ...DEFAULT_SUPPORT_PROMPT_STATE },
   lastSeenWhatsNewId: '',
+  onboardingCompletedId: initialBootOnboarding ? ONBOARDING_PENDING_ID : '',
   envInfo: {
     platform: initialPlatform,
     osName: initialPlatform === 'mac' ? 'macOS' : initialPlatform === 'win' ? 'Windows' : 'Linux',
@@ -1347,7 +1366,11 @@ function buildReviewUndoSnapshot(
 export const appActions = {
   async initFromAnki(
     silent = false,
-    options?: { skipReviewQueueRefresh?: boolean; syncNativeActiveDeck?: boolean }
+    options?: {
+      skipReviewQueueRefresh?: boolean;
+      syncNativeActiveDeck?: boolean;
+      skipLibraryRefresh?: boolean;
+    }
   ) {
     if (!isAnkiNativeEnv()) {
       setAppState({ isLoading: false, isInitialSyncing: false });
@@ -1366,10 +1389,10 @@ export const appActions = {
     }
 
     const startTs = coldStartStartTs || Date.now();
-    const MIN_INITIAL_SYNC_ANIMATION_MS = isFirstLaunch ? 1800 : 0;
+    const MIN_INITIAL_SYNC_ANIMATION_MS = isFirstLaunch && !state.onboardingModalOpen ? 1800 : 0;
     const reqGen = state.profileGeneration;
 
-    const shouldRefreshLibrary = state.activeTab === 'library';
+    const shouldRefreshLibrary = state.activeTab === 'library' && !options?.skipLibraryRefresh;
 
     try {
       const [dash, searchRes] = await Promise.all([
@@ -1601,6 +1624,18 @@ export const appActions = {
             ? normalizeWhatsNewId(prefs.lastSeenWhatsNewId)
             : state.lastSeenWhatsNewId,
         whatsNewHydrated: dashValid ? true : state.whatsNewHydrated,
+        onboardingCompletedId:
+          prefs?.onboardingCompletedId !== undefined
+            ? normalizeOnboardingId(prefs.onboardingCompletedId)
+            : state.onboardingCompletedId,
+        onboardingHydrated: dashValid ? true : state.onboardingHydrated,
+        ...(dashValid &&
+        prefs?.onboardingCompletedId !== undefined &&
+        isOnboardingCompleted(prefs.onboardingCompletedId) &&
+        state.onboardingModalOpen &&
+        !state.onboardingManualOpen
+          ? { onboardingModalOpen: false }
+          : {}),
         debugModeUnlocked: Boolean(prefs?.debugMode) || state.debugModeUnlocked,
         envInfo: dash?.envInfo || state.envInfo,
         lastSyncedTimestamp: genuineSyncTs,
@@ -1635,7 +1670,7 @@ export const appActions = {
               libraryLoadingMore: false,
             }
           : {
-              libraryStale: true,
+              libraryStale: options?.skipLibraryRefresh ? state.libraryStale : true,
               libraryAllTags:
                 Array.isArray(dash?.allTags) && dash!.allTags!.length > 0
                   ? dash!.allTags!
@@ -1930,6 +1965,7 @@ export const appActions = {
     reviewSwipeRightAction?: ReviewSwipeAction;
     supportPrompt?: SupportPromptState;
     lastSeenWhatsNewId?: string;
+    onboardingCompletedId?: string;
   }): Promise<boolean> {
     const normalizedTheme = patch.theme !== undefined ? normalizeThemeMode(patch.theme) : undefined;
     const nextLangPref = patch.language !== undefined ? patch.language : state.languagePref;
@@ -2016,6 +2052,9 @@ export const appActions = {
         : {}),
       ...(patch.lastSeenWhatsNewId !== undefined
         ? { lastSeenWhatsNewId: normalizeWhatsNewId(patch.lastSeenWhatsNewId) }
+        : {}),
+      ...(patch.onboardingCompletedId !== undefined
+        ? { onboardingCompletedId: normalizeOnboardingId(patch.onboardingCompletedId) }
         : {}),
     });
 
@@ -2845,6 +2884,33 @@ export const appActions = {
     if (state.lastSeenWhatsNewId !== CURRENT_WHATS_NEW_ID) {
       void appActions.updatePreferences({ lastSeenWhatsNewId: CURRENT_WHATS_NEW_ID });
     }
+  },
+
+  openOnboardingModal(manual = false) {
+    setAppState({
+      onboardingModalOpen: true,
+      onboardingManualOpen: Boolean(manual),
+      onboardingShownThisSession: true,
+    });
+    trackAnalytics('feature_use', { feature: 'onboarding_open' });
+  },
+
+  completeOnboardingModal() {
+    setAppState({
+      onboardingModalOpen: false,
+      onboardingManualOpen: false,
+    });
+    const patch: { onboardingCompletedId?: string; lastSeenWhatsNewId?: string } = {};
+    if (!isOnboardingCompleted(state.onboardingCompletedId)) {
+      patch.onboardingCompletedId = CURRENT_ONBOARDING_ID;
+    }
+    if (state.lastSeenWhatsNewId !== CURRENT_WHATS_NEW_ID) {
+      patch.lastSeenWhatsNewId = CURRENT_WHATS_NEW_ID;
+    }
+    if (Object.keys(patch).length > 0) {
+      void appActions.updatePreferences(patch);
+    }
+    trackAnalytics('feature_use', { feature: 'onboarding_complete' });
   },
 
   openStudyGoalsModal(
@@ -6006,7 +6072,20 @@ export const appActions = {
     if (isAnkiNativeEnv()) {
       applyInlineUpdateResponse(payload.cardId, nativeRes);
       trackAnalytics('feature_use', { feature: 'card_edit' });
-      await appActions.initFromAnki(true, { skipReviewQueueRefresh: state.inReviewMode });
+      // Defer background dashboard sync past the 120ms modal exit transition so synchronous
+      // Qt WebEngine pycmd IPC never stalls D3D11 frame presentation mid-close (Windows anti-flicker).
+      // `applyInlineUpdateResponse` already merged the authoritative `libraryCard` in place.
+      const deferredGen = state.profileGeneration;
+      const deferTimer = setTimeout(() => {
+        if (deferredGen !== state.profileGeneration) return;
+        void appActions.initFromAnki(true, {
+          skipReviewQueueRefresh: state.inReviewMode,
+          skipLibraryRefresh: true,
+        });
+      }, 220);
+      if (typeof (deferTimer as { unref?: () => void })?.unref === 'function') {
+        (deferTimer as { unref?: () => void }).unref!();
+      }
     }
 
     trackSupportWorkspaceActivity({ markTaskCompleted: true });
@@ -6069,7 +6148,16 @@ export const appActions = {
         if (state.inReviewMode && state.undoStack.length > 0) {
           setAppState({ undoStack: [] });
         }
-        await appActions.initFromAnki(false);
+        const deferredGen = state.profileGeneration;
+        const deferTimer = setTimeout(() => {
+          if (deferredGen !== state.profileGeneration) return;
+          void appActions.initFromAnki(true, {
+            skipReviewQueueRefresh: state.inReviewMode,
+          });
+        }, 220);
+        if (typeof (deferTimer as unknown as { unref?: () => void }).unref === 'function') {
+          (deferTimer as unknown as { unref: () => void }).unref();
+        }
         trackAnalytics('feature_use', { feature: 'quick_add' });
         trackSupportWorkspaceActivity({ markTaskCompleted: true });
         showToast(
@@ -6480,7 +6568,14 @@ export const appActions = {
     }
 
     if (isAnkiNativeEnv()) {
-      await appActions.initFromAnki(true);
+      const deferredGen = state.profileGeneration;
+      const deferTimer = setTimeout(() => {
+        if (deferredGen !== state.profileGeneration) return;
+        void appActions.initFromAnki(true, { skipLibraryRefresh: true });
+      }, 220);
+      if (typeof (deferTimer as unknown as { unref?: () => void }).unref === 'function') {
+        (deferTimer as unknown as { unref: () => void }).unref();
+      }
     }
   },
 
@@ -6585,6 +6680,8 @@ export const appActions = {
       supportPromptTaskCompleted: false,
       whatsNewModalOpen: false,
       whatsNewManualOpen: false,
+      onboardingModalOpen: false,
+      onboardingManualOpen: false,
       studyGoalsModalOpen: false,
       studyGoalsModalMode: 'overview',
       studyGoalsInitialGoalId: null,

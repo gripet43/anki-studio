@@ -59,6 +59,8 @@
   AnkiWeb 支持引导弹窗的全局状态（跨所有 Anki 用户档案共享，含 `status` / `prompt_count` / `last_prompted_at` / `last_version` 及可选活跃计数 `active_days` / `last_active_date` / `core_action_count`）；记录用户确认已赞、不再提醒、冷却重提（最多 3 次）或问题反馈迁移版本触发条件。
 - `last_seen_whats_new_id`：`""`（默认空字符串）
   最近一次查看的「新版亮点（What's New）」版本开屏弹窗 ID（全局配置，跨 Anki 用户档案共享）；首次启动或版本升级且该值不匹配当前亮点 ID 时自动展示一次，之后也可随时在「设置 → 关于」中手动重温。
+- `onboarding_completed_id`：`""`（默认空字符串）
+  首次启动新手引导（First-Launch Onboarding）完成状态（全局配置，跨 Anki 用户档案共享）：`""` 表示未初始化的干净安装包、`"pending"` 表示全新安装待完成引导、`"legacy"` 表示由旧版本升级的存量用户自动免打扰豁免、`"v1"` 表示已完成引导；完成后也会同步写入当期 `last_seen_whats_new_id` 避免连续弹窗，并在「设置 → 关于」提供随时重温入口。
 
 ## 匿名使用统计（可选）
 

@@ -51,6 +51,7 @@ import './specs/librarySelection.spec';
 import './specs/reviewSnoozeAndLibraryStudy.spec';
 import './specs/issue9ReviewStates.spec';
 import './specs/whatsNew.spec';
+import './specs/onboarding.spec';
 
 import { report } from './harness';
 

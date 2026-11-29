@@ -2297,6 +2297,55 @@ assert(
   'WhatsNewModal, auto-open & SupportPrompt mutual-exclusion arbitration, Settings About replay entry, zero-backdrop-filter CSS, and 3 unified cat PNG masks must exist in source and compiled web/'
 );
 
+// First-launch Onboarding dedicated full-screen welcome canvas, live preview, legacy exemption, WhatsNew suppression & replay guard
+const onboardingUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/onboarding.ts')
+);
+const onboardingModalSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/common/OnboardingModal.tsx')
+);
+assert(
+  onboardingUtilSrc.includes("CURRENT_ONBOARDING_ID = 'v1'") &&
+    onboardingUtilSrc.includes("ONBOARDING_PENDING_ID = 'pending'") &&
+    onboardingUtilSrc.includes('ONBOARDING_SETTLE_MS = 180') &&
+    onboardingUtilSrc.includes('shouldAutoOpenOnboarding') &&
+    onboardingUtilSrc.includes('isOnboardingCompleted') &&
+    onboardingUtilSrc.includes('resolveOnboardingFinishMode') &&
+    onboardingModalSrc.includes('onboarding-welcome') &&
+    onboardingModalSrc.includes('onboarding-hero-welcome') &&
+    onboardingModalSrc.includes('data-onboarding-begin="true"') &&
+    onboardingModalSrc.includes('onboarding-preview-frame') &&
+    onboardingModalSrc.includes('onboarding-preview-dashboard') &&
+    onboardingModalSrc.includes('onboarding-preview-reviewer') &&
+    onboardingModalSrc.includes('data-onboarding-skip="true"') &&
+    !onboardingModalSrc.includes('onboarding-pv-heatmap') &&
+    !onboardingModalSrc.includes('onboarding-safety-inline') &&
+    !onboardingModalSrc.includes('<dialog') &&
+    !onboardingModalSrc.includes('showModal') &&
+    !onboardingModalSrc.includes('whats-new-dialog') &&
+    onboardingModalSrc.includes('getClosestFromTarget') &&
+    !onboardingModalSrc.includes('.closest(') &&
+    appSrc.includes('OnboardingModal') &&
+    appSrc.includes('shouldAutoOpenOnboarding') &&
+    appSrc.includes('onboardingPendingOrShown') &&
+    reviewerSrc.includes('onboardingShownThisSession') &&
+    settingsSrc.includes('data-onboarding-replay="settings-about"') &&
+    storeSrc.includes('openOnboardingModal') &&
+    storeSrc.includes('completeOnboardingModal') &&
+    storeSrc.includes('onboardingCompletedId') &&
+    cssBundle.includes('onboarding-welcome') &&
+    cssBundle.includes('onboarding-hero-welcome') &&
+    cssBundle.includes('onboarding-preview-frame') &&
+    cssBundle.includes('onboarding-accent-swatch') &&
+    !cssBundle.includes('onboarding-pv-heatmap') &&
+    jsBundle.includes('onboarding-welcome') &&
+    jsBundle.includes('onboardingWelcomeDesc') &&
+    jsBundle.includes('onboardingBeginBtn') &&
+    jsBundle.includes('onboardingStep1Title') &&
+    jsBundle.includes('onboardingStartStudyBtn'),
+  'OnboardingModal must render as a 3-step full-screen welcome canvas (Welcome arrival -> streamlined Dashboard preview -> Reviewer preview) without heatmap/footer clutter, with Skip/Esc, dynamic finish CTA, and Settings About replay in source and compiled web/'
+);
+
 // Anko (安扣) unified illustration asset guardrail:
 // Every non-zen unified PNG under frontend/src/assets/illustrations/ must be a 4-bit indexed-alpha
 // monochrome mask (bitDepth=4, colorType=3), preventing raw unverified 32-bit RGBA AI outputs from
@@ -2400,6 +2449,51 @@ assert(
   !antiFlickerReviewerSrc.includes('key={cardInstanceKey}') &&
     !antiFlickerZenSrc.includes('key={cardInstanceKey}'),
   'Anti-flicker guardrail: ReviewerView and ZenReviewView must not key-remount card shells on cardInstanceKey'
+);
+assert(
+  /\.ui-modal-panel\[data-state="leaving"\]\s*\{[^}]*transform:\s*none;/s.test(indexCssSrc) &&
+    indexCssSrc.includes(':root[data-platform="win"] .library-card-flip-inner') &&
+    indexCssSrc.includes(':root[data-platform="win"] .zen-paper-dissolve') &&
+    indexCssSrc.includes(':root[data-platform="win"] .zen-sanctuary-bg::before') &&
+    appSrc.includes('rootEl.dataset.platform = envInfo.platform') &&
+    storeSrc.includes('skipLibraryRefresh: true'),
+  'Anti-flicker guardrail: modal leaving state must stay transform:none, Windows LibraryView/Zen must avoid heavy 3D/blur layers, and store must defer background refresh with skipLibraryRefresh'
+);
+
+// Generalized state-machine anti-flicker guardrails across ALL overlays in index.css:
+const leavingBlocks = [...indexCssSrc.matchAll(/([^{}]*\[data-state="leaving"\][^{}]*)\{([^}]*)\}/g)];
+assert(leavingBlocks.length > 0, 'Anti-flicker guardrail: expected [data-state="leaving"] blocks in index.css');
+for (const [, sel, body] of leavingBlocks) {
+  assert(
+    !/will-change\s*:/i.test(body),
+    `Anti-flicker guardrail: leaving selector "${sel.trim()}" must not declare will-change`
+  );
+  const tfMatch = body.match(/transform\s*:\s*([^;]+);/i);
+  if (tfMatch) {
+    assert(
+      /^none(?:\s*!important)?$/i.test(tfMatch[1].trim()),
+      `Anti-flicker guardrail: leaving selector "${sel.trim()}" must use transform: none (got "${tfMatch[1].trim()}")`
+    );
+  }
+}
+const enteredBlocks = [...indexCssSrc.matchAll(/([^{}]*\[data-state="entered"\][^{}]*)\{([^}]*)\}/g)];
+for (const [, sel, body] of enteredBlocks) {
+  assert(
+    !/translate3d\(\s*0/i.test(body) && !/scale\(\s*1\s*\)/i.test(body),
+    `Anti-flicker guardrail: steady-state entered selector "${sel.trim()}" must use transform: none instead of translate3d(0,0,0)/scale(1)`
+  );
+}
+const viewTransitionSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/viewTransition.ts')
+);
+assert(
+  viewTransitionSrc.includes('isWindowsRuntime()'),
+  'Anti-flicker guardrail: viewTransition.ts must bypass document.startViewTransition on Windows Qt6 WebEngine'
+);
+const initPySrc = readText(path.resolve(ADDON_ROOT, '__init__.py'));
+assert(
+  initPySrc.includes('_sync_webview_background_color'),
+  'Anti-flicker guardrail: __init__.py must sync QWebEnginePage.setBackgroundColor when theme changes'
 );
 
 console.log('[Part 1 Guardrails + 9 UX Enhancements Audit Suite] ALL CHECKS PASSED!');

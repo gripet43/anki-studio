@@ -595,16 +595,43 @@ class AnkiModernHost:
                 raw_writer=self._write_raw_config,
             )
 
+    def _sync_webview_background_color(self, theme_override: Optional[str] = None) -> None:
+        """Keep QWebEnginePage background synced with active theme to prevent white/dark resize flashes on Windows."""
+        webview = getattr(self, "webview", None)
+        if webview is None or not hasattr(webview, "page"):
+            return
+        try:
+            page = webview.page()
+            if page is None or not hasattr(page, "setBackgroundColor"):
+                return
+            from aqt.qt import QColor
+            raw_theme = str(
+                theme_override if theme_override is not None else (self.get_config() or {}).get("theme") or "auto"
+            ).strip().lower()
+            if raw_theme in ("dark", "oled"):
+                is_dark_bg = True
+            elif raw_theme == "light":
+                is_dark_bg = False
+            else:
+                is_dark_bg = self._detect_system_dark_mode()
+            bg_hex = "#131418" if is_dark_bg else "#F4F4F6"
+            page.setBackgroundColor(QColor(bg_hex))
+        except Exception:
+            pass
+
     def write_config(self, new_cfg: Dict[str, Any]) -> Dict[str, Any]:
         with self._config_lock:
             mw = self._get_active_mw()
             raw_cfg = self._read_raw_config()
-            return write_profile_scoped_config(
+            saved = write_profile_scoped_config(
                 raw_cfg,
                 new_cfg,
                 mw=mw,
                 raw_writer=self._write_raw_config,
             )
+        if isinstance(new_cfg, dict) and "theme" in new_cfg:
+            self._sync_webview_background_color(theme_override=str(new_cfg.get("theme") or "auto"))
+        return saved
 
     def _resolve_host_language(self) -> str:
         """Resolve the active UI language via DeckService (config preference or Anki locale)."""
@@ -1486,21 +1513,7 @@ class AnkiModernHost:
                 )
             except Exception:
                 pass
-            try:
-                from aqt.qt import QColor
-                cfg = self.get_config()
-                raw_theme = str(cfg.get("theme") or "auto").strip().lower()
-                if raw_theme in ("dark", "oled"):
-                    is_dark_bg = True
-                elif raw_theme == "light":
-                    is_dark_bg = False
-                else:
-                    is_dark_bg = self._detect_system_dark_mode()
-                bg_hex = "#131418" if is_dark_bg else "#F4F4F6"
-                if hasattr(page, "setBackgroundColor"):
-                    page.setBackgroundColor(QColor(bg_hex))
-            except Exception:
-                pass
+            self._sync_webview_background_color()
 
         try:
             self.webview.set_bridge_command(self._on_bridge_direct_cmd, self)
@@ -1511,11 +1524,23 @@ class AnkiModernHost:
         debug_mode = bool(cfg.get("debug_mode", False)) or os.environ.get("ANKI_MODERN_DEBUG") == "1"
         dev_url = cfg.get("dev_server_url", "http://localhost:5173")
         index_file = WEB_DIST_DIR / "index.html"
+        seeded_onboarding = ""
+        try:
+            seeded_onboarding = self.router._ensure_onboarding_seeded(cfg)
+        except Exception:
+            seeded_onboarding = ""
+        boot_onboarding = seeded_onboarding == "pending"
 
         if debug_mode and os.environ.get("ANKI_MODERN_DEV_SERVER") == "1":
-            self.webview.load_url(QUrl(dev_url))
+            target_url = QUrl(dev_url)
+            if boot_onboarding:
+                target_url.setQuery("onboarding=1")
+            self.webview.load_url(target_url)
         elif index_file.exists():
-            self.webview.load_url(QUrl.fromLocalFile(str(index_file)))
+            target_url = QUrl.fromLocalFile(str(index_file))
+            if boot_onboarding:
+                target_url.setQuery("onboarding=1")
+            self.webview.load_url(target_url)
         else:
             self.webview.setHtml(
                 "<html><body style='background:#0A0A0D;color:#fff;font-family:sans-serif;padding:40px'>"
@@ -1836,6 +1861,10 @@ class AnkiModernHost:
 
         try:
             self.is_modern_visible = True
+            try:
+                setattr(mw, "_anki_modern_os_visible", True)
+            except Exception:
+                pass
             self._sync_webview_geometry_and_focus(grab_focus=True)
 
             # Dismiss any stray native tooltip and ensure late-imported modules are patched
@@ -1923,6 +1952,10 @@ class AnkiModernHost:
                 pass
 
         self.is_modern_visible = False
+        try:
+            setattr(mw, "_anki_modern_os_visible", False)
+        except Exception:
+            pass
         try:
             mw.reset()
         except Exception:
