@@ -209,7 +209,7 @@ export const ReviewerImageLightbox: React.FC<ReviewerImageLightboxProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[130] flex flex-col items-center gap-2"
       >
-        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#181922]/90 border border-white/15 text-white shadow-2xl backdrop-blur-xl">
+        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#181922]/95 border border-white/15 text-white shadow-2xl">
           <Tooltip variant="compact" content={t('zoomOutBtn')} shortcut="-">
             <button
               type="button"
@@ -244,7 +244,7 @@ export const ReviewerImageLightbox: React.FC<ReviewerImageLightboxProps> = ({
             {t('lightboxResetBtn')}
           </button>
         </div>
-        <span className="text-[11px] text-white/70 bg-black/40 px-3 py-1 rounded-full backdrop-blur-sm whitespace-nowrap">
+        <span className="text-[11px] text-white/85 bg-black/75 px-3 py-1 rounded-full whitespace-nowrap">
           {t('lightboxCloseHint')}
         </span>
       </div>

@@ -23,7 +23,11 @@ import {
 } from '../../utils/zenMode';
 import { Tooltip } from '../common/Tooltip';
 import { LightboxTarget, ReviewerImageLightbox } from '../reviewer/ReviewerImageLightbox';
-import { SandboxCardFrame } from '../reviewer/SandboxCardFrame';
+import {
+  prefetchSandboxFonts,
+  prefetchSandboxKatexFontCss,
+  SandboxCardFrame,
+} from '../reviewer/SandboxCardFrame';
 import { ZenEnsoGlyph } from './ZenEnsoGlyph';
 import {
   ZEN_INCENSE_BURN_DURATION_MS,
@@ -110,6 +114,31 @@ export const ZenReviewView: React.FC = () => {
   const cardInstanceKey = currentCard
     ? `${currentCard.id}:${sessionStudiedCount}:${currentCardIndex}`
     : '';
+  const cardEnterTrackerRef = useRef<{ key: string; alt: boolean }>({
+    key: cardInstanceKey,
+    alt: false,
+  });
+  if (cardEnterTrackerRef.current.key !== cardInstanceKey) {
+    cardEnterTrackerRef.current = {
+      key: cardInstanceKey,
+      alt: !cardEnterTrackerRef.current.alt,
+    };
+  }
+  const zenPaperEnterClass = cardEnterTrackerRef.current.alt
+    ? 'zen-paper-enter-alt'
+    : 'zen-paper-enter';
+
+  useEffect(() => {
+    if (!currentCard || (!compatMode && !currentCard.needsSandbox)) return;
+    if (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml) {
+      prefetchSandboxKatexFontCss();
+    }
+    const nextCard = reviewQueue[currentCardIndex + 1];
+    if (nextCard?.sandboxFonts?.length) {
+      prefetchSandboxFonts(nextCard.sandboxFonts);
+    }
+  }, [currentCard, currentCardIndex, reviewQueue, compatMode]);
+
   const isDissolvingCard = Boolean(
     dissolvingCardKey && dissolvingCardKey === cardInstanceKey
   );
@@ -959,7 +988,7 @@ export const ZenReviewView: React.FC = () => {
       </nav>
 
       {/* Pure Centered Washi Card Stage */}
-      <main className="relative z-10 flex-1 min-h-0 overflow-y-auto px-6 py-4 flex flex-col items-center">
+      <main className="zen-review-stage relative z-10 flex-1 min-h-0 overflow-y-auto px-6 py-4 flex flex-col items-center">
         <div
           style={
             {
@@ -970,10 +999,9 @@ export const ZenReviewView: React.FC = () => {
           className={`my-auto flex flex-col items-center w-full transition-[max-width] duration-200 ${stageMaxWidthClass}`}
         >
           <article
-            key={cardInstanceKey}
             onClick={handleCardMediaClick}
             className={`zen-card-paper w-full rounded-[20px] p-9 sm:p-12 relative ${
-              isDissolvingCard ? 'zen-paper-dissolve' : 'zen-paper-enter'
+              isDissolvingCard ? 'zen-paper-dissolve' : zenPaperEnterClass
             }`}
           >
             {visibleAudioFiles.length > 0 && (

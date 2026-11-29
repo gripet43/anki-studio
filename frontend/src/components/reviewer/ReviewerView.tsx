@@ -71,7 +71,11 @@ import {
   startWindowDrag,
 } from '../../utils/windowDrag';
 import { LightboxTarget, ReviewerImageLightbox } from './ReviewerImageLightbox';
-import { SandboxCardFrame } from './SandboxCardFrame';
+import {
+  prefetchSandboxFonts,
+  prefetchSandboxKatexFontCss,
+  SandboxCardFrame,
+} from './SandboxCardFrame';
 
 export const ReviewerWidthGlyph: React.FC<{ mode: ReviewStageWidth; active: boolean }> = ({
   mode,
@@ -290,6 +294,31 @@ export const ReviewerView: React.FC = () => {
   const cardInstanceKey = currentCard
     ? `${currentCard.id}:${sessionStudiedCount}:${currentCardIndex}`
     : '';
+  const cardEnterTrackerRef = useRef<{ key: string; alt: boolean }>({
+    key: cardInstanceKey,
+    alt: false,
+  });
+  if (cardEnterTrackerRef.current.key !== cardInstanceKey) {
+    cardEnterTrackerRef.current = {
+      key: cardInstanceKey,
+      alt: !cardEnterTrackerRef.current.alt,
+    };
+  }
+  const cardEnterClass = cardEnterTrackerRef.current.alt
+    ? 'ui-card-enter-alt'
+    : 'ui-card-enter';
+
+  useEffect(() => {
+    if (!currentCard || (!compatMode && !currentCard.needsSandbox)) return;
+    if (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml) {
+      prefetchSandboxKatexFontCss();
+    }
+    const nextCard = reviewQueue[currentCardIndex + 1];
+    if (nextCard?.sandboxFonts?.length) {
+      prefetchSandboxFonts(nextCard.sandboxFonts);
+    }
+  }, [currentCard, currentCardIndex, reviewQueue, compatMode]);
+
   const canUndo = undoStack.length > 0;
 
   const [fieldsDraft, setFieldsDraft] = useState<Record<string, string>>(currentCard?.fields || {});
@@ -1819,8 +1848,8 @@ export const ReviewerView: React.FC = () => {
     : 'bg-[var(--bg-card)] border-[var(--border-subtle)] shadow-[0_20px_50px_rgba(0,0,0,0.07)] text-[#1D1D1F]';
 
   const inspectorSurface = isDark
-    ? 'bg-[#121318]/96 border-white/[0.07] text-[var(--text-primary)]'
-    : 'bg-[var(--bg-card)]/96 border-[var(--border-subtle)] text-[var(--text-primary)] shadow-[-12px_0_36px_rgba(0,0,0,0.06)]';
+    ? 'bg-[#121318] border-white/[0.07] text-[var(--text-primary)]'
+    : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-primary)] shadow-[-12px_0_36px_rgba(0,0,0,0.06)]';
 
   const inspectorActionIdle = isDark
     ? 'bg-white/[0.03] border-white/[0.09] text-[var(--text-primary)] hover:bg-white/[0.08] hover:border-white/[0.16] cursor-pointer'
@@ -2296,7 +2325,7 @@ export const ReviewerView: React.FC = () => {
         </main>
 
         <footer
-          className={`reviewer-bottom-dock min-h-11 py-2 px-7 border-t backdrop-blur-md flex items-center justify-between gap-4 text-[11px] text-[var(--text-secondary)] ${
+          className={`reviewer-bottom-dock min-h-11 py-2 px-7 border-t flex items-center justify-between gap-4 text-[11px] text-[var(--text-secondary)] ${
             isDark ? 'border-white/[0.06]' : 'border-[var(--border-subtle)]'
           }`}
         >
@@ -2699,10 +2728,10 @@ export const ReviewerView: React.FC = () => {
                   }
                 }}
                 style={{ ['positionAnchor' as string]: '--reviewer-audio-anchor' }}
-                className={`reviewer-popover z-50 w-[300px] rounded-2xl border p-3.5 backdrop-blur-xl ${
+                className={`reviewer-popover z-50 w-[300px] rounded-2xl border p-3.5 ${
                   isDark
-                    ? 'bg-[#181922]/96 border-[#2E303E] text-[#F2F3F7] shadow-2xl'
-                    : 'bg-[var(--bg-card)]/96 border-[var(--border-subtle)] text-[var(--text-primary)] shadow-[0_18px_42px_-10px_rgba(20,24,32,0.16),0_4px_12px_-2px_rgba(20,24,32,0.06)]'
+                    ? 'bg-[#181922] border-[#2E303E] text-[#F2F3F7] shadow-2xl'
+                    : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-primary)] shadow-[0_18px_42px_-10px_rgba(20,24,32,0.16),0_4px_12px_-2px_rgba(20,24,32,0.06)]'
                 }`}
               >
                 <div className="flex flex-col gap-3">
@@ -2883,10 +2912,10 @@ export const ReviewerView: React.FC = () => {
                   }
                 }}
                 style={{ ['positionAnchor' as string]: '--reviewer-flag-anchor' }}
-                className={`reviewer-popover z-50 w-[210px] rounded-2xl border shadow-2xl p-2 space-y-0.5 backdrop-blur-xl ${
+                className={`reviewer-popover z-50 w-[210px] rounded-2xl border shadow-2xl p-2 space-y-0.5 ${
                   isDark
-                    ? 'bg-[#181922]/96 border-[#2E303E] text-white'
-                    : 'bg-white/96 border-[var(--border-subtle)] text-[#1D1D1F]'
+                    ? 'bg-[#181922] border-[#2E303E] text-white'
+                    : 'bg-white border-[var(--border-subtle)] text-[#1D1D1F]'
                 }`}
               >
                 <div className="px-2.5 py-1 text-[10px] text-[var(--text-secondary)] flex items-center justify-between">
@@ -2959,10 +2988,10 @@ export const ReviewerView: React.FC = () => {
                   }
                 }}
                 style={{ ['positionAnchor' as string]: '--reviewer-display-anchor' }}
-                className={`reviewer-popover z-50 w-[300px] rounded-2xl border p-3.5 backdrop-blur-xl ${
+                className={`reviewer-popover z-50 w-[300px] rounded-2xl border p-3.5 ${
                   isDark
-                    ? 'bg-[#181922]/96 border-[#2E303E] text-[#F2F3F7] shadow-2xl'
-                    : 'bg-[var(--bg-card)]/96 border-[var(--border-subtle)] text-[var(--text-primary)] shadow-[0_18px_42px_-10px_rgba(20,24,32,0.16),0_4px_12px_-2px_rgba(20,24,32,0.06)]'
+                    ? 'bg-[#181922] border-[#2E303E] text-[#F2F3F7] shadow-2xl'
+                    : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-primary)] shadow-[0_18px_42px_-10px_rgba(20,24,32,0.16),0_4px_12px_-2px_rgba(20,24,32,0.06)]'
                 }`}
               >
                 <div className="flex flex-col gap-3">
@@ -3619,10 +3648,10 @@ export const ReviewerView: React.FC = () => {
           {sessionCrossedDay && (
             <div
               role="status"
-              className={`relative z-20 mx-auto mt-2.5 px-3.5 py-1.5 rounded-full border backdrop-blur-md flex items-center gap-3 text-[12px] shadow-sm ${
+              className={`relative z-20 mx-auto mt-2.5 px-3.5 py-1.5 rounded-full border flex items-center gap-3 text-[12px] shadow-sm ${
                 isDark
-                  ? 'bg-[#1D1F28]/85 border-white/10 text-[#EAEAF0]'
-                  : 'bg-white/85 border-[var(--border-subtle)] text-[#2C2C2E]'
+                  ? 'bg-[#1D1F28] border-white/10 text-[#EAEAF0]'
+                  : 'bg-white border-[var(--border-subtle)] text-[#2C2C2E]'
               }`}
             >
               <span
@@ -3698,7 +3727,6 @@ export const ReviewerView: React.FC = () => {
               {/* Floating Flashcard — Strict Light/Dark Adaptation + Trackpad Drag & Directional Swipe-Out */}
               <div
                 ref={cardShellRef}
-                key={cardInstanceKey}
                 data-reviewer-swipe={swipingDir || 'none'}
                 data-swipe-from-gesture={swipeFromGesture ? 'true' : 'false'}
                 data-swipe-axis="idle"
@@ -3739,7 +3767,7 @@ export const ReviewerView: React.FC = () => {
                     ? 'reviewer-card-swipe-left'
                     : swipingDir === 'right'
                     ? 'reviewer-card-swipe-right'
-                    : 'ui-card-enter'
+                    : cardEnterClass
                 } ${cardContainerSurface}`}
               >
                 <div
@@ -3921,7 +3949,7 @@ export const ReviewerView: React.FC = () => {
                   ref={cardHeaderMetaRef}
                   className={`flex items-center justify-between ${
                     isSandboxCard ? 'mb-2.5' : isStageWidened ? 'mb-3.5' : 'mb-4'
-                  } will-change-[opacity]`}
+                  }`}
                 >
                   <div className="flex items-center gap-2 flex-wrap">
                     <span
@@ -4246,7 +4274,7 @@ export const ReviewerView: React.FC = () => {
           ref={dockFooterRef}
           data-gesture-active-action="none"
           data-shifted={inspectorOpen ? 'true' : 'false'}
-          className={`reviewer-bottom-dock reviewer-stage-shift shrink-0 px-6 py-2.5 flex items-center justify-center border-t backdrop-blur-md z-10 ${
+          className={`reviewer-bottom-dock reviewer-stage-shift shrink-0 px-6 py-2.5 flex items-center justify-center border-t z-10 ${
             isDark ? 'border-white/[0.06]' : 'border-[var(--border-subtle)]'
           } ${inspectorOpen ? 'ltr:-translate-x-28 rtl:translate-x-28' : ''}`}
         >
@@ -4311,7 +4339,7 @@ export const ReviewerView: React.FC = () => {
       ref={dockFooterRef}
       data-gesture-active-action="none"
       aria-label={t('moreCardActions')}
-      className={`reviewer-side-rail shrink-0 h-full relative flex flex-col border-s backdrop-blur-md z-20 ${
+      className={`reviewer-side-rail shrink-0 h-full relative flex flex-col border-s z-20 ${
         isDark ? 'border-white/[0.07]' : 'border-[var(--border-subtle)]'
       }`}
     >
@@ -4644,7 +4672,7 @@ export const ReviewerView: React.FC = () => {
       {inspectorPresence.mounted && (
           <aside
             data-state={inspectorPresence.state}
-            className={`reviewer-inspector absolute end-0 top-0 bottom-0 w-[300px] backdrop-blur-xl border-s p-6 flex flex-col justify-between z-40 ${inspectorSurface}`}
+            className={`reviewer-inspector absolute end-0 top-0 bottom-0 w-[300px] border-s p-6 flex flex-col justify-between z-40 ${inspectorSurface}`}
           >
             <div className="space-y-5 overflow-y-auto pe-0.5">
               <div className="flex items-center justify-between">

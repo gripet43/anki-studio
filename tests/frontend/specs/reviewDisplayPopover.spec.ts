@@ -176,7 +176,8 @@ test('activates header reset & scale reset affordances when scale/width customiz
     const scaleReadoutBtn = pop.match(/<button\b[^>]*aria-label="Reset to default \(115%\)"[^>]*>[\s\S]*?<\/button>/);
     ok(scaleReadoutBtn && !/\bdisabled(?:="")?/.test(scaleReadoutBtn[0]), '115% pill should allow single-click reset');
 
-    ok(pop.includes('bg-[#181922]/96'), 'expected dark popover surface class');
+    ok(pop.includes('bg-[#181922]'), 'expected dark popover surface class');
+    doesNotMatch(pop, /backdrop-blur|\/96/, 'display popover must remain opaque without backdrop-blur');
     doesNotMatch(pop, /anki-switch-sm/, 'compat row should be hidden when card has no notetypeId');
   } finally {
     setAppState({

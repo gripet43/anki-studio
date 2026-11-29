@@ -1645,7 +1645,8 @@ assert(
   audioPopoverStart > 0 &&
     audioPopoverEnd > audioPopoverStart &&
     audioPopoverSrc.includes('w-[300px]') &&
-    audioPopoverSrc.includes('bg-[var(--bg-card)]/96') &&
+    audioPopoverSrc.includes('bg-[var(--bg-card)]') &&
+    !audioPopoverSrc.includes('bg-[var(--bg-card)]/96') &&
     audioPopoverSrc.includes('flex flex-col gap-3') &&
     audioPopoverSrc.includes('h-9 pb-3 border-b') &&
     audioPopoverSrc.includes('autoFrontSwitchId') &&
@@ -2337,6 +2338,68 @@ assert(
     designSystemMdSrc.includes('### 2.6 伴读小猫「安扣（Anko）」视觉圣经与防跑偏铁律') &&
     designSystemMdSrc.includes('倒 V 形小嘴'),
   'Anko guardrail: AGENTS.md and docs/DESIGN_SYSTEM.md must retain the Anko character visual red lines'
+);
+
+// v1.8.5 Windows Qt6 WebEngine anti-flicker static guardrails:
+const walkSrcFiles = (dir, acc = []) => {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      walkSrcFiles(full, acc);
+    } else if (ent.isFile() && /\.(?:tsx?|jsx?)$/.test(ent.name)) {
+      acc.push(full);
+    }
+  }
+  return acc;
+};
+const frontendSrcRoot = path.resolve(ADDON_ROOT, 'frontend/src');
+for (const srcFile of walkSrcFiles(frontendSrcRoot)) {
+  const rel = path.relative(frontendSrcRoot, srcFile);
+  const content = readText(srcFile);
+  assert(
+    !/backdrop-blur/.test(content),
+    `Anti-flicker guardrail: frontend/src/${rel} must not use backdrop-blur (causes full-window ANGLE strobing on Windows Qt6)`
+  );
+}
+assert(
+  !/backdrop-filter\s*:\s*blur/i.test(indexCssSrc),
+  'Anti-flicker guardrail: index.css must not use backdrop-filter blur'
+);
+assert(
+  /\.reviewer-gesture-stage\s*\{[^}]*scrollbar-gutter:\s*stable;/s.test(indexCssSrc) &&
+    /\.zen-review-stage\s*\{[^}]*scrollbar-gutter:\s*stable;/s.test(indexCssSrc),
+  'Anti-flicker guardrail: reviewer-gesture-stage and zen-review-stage must declare scrollbar-gutter: stable'
+);
+assert(
+  /\.reviewer-swipe-glow\s*\{(?![^}]*will-change)[^}]*\}/s.test(indexCssSrc) &&
+    /\.reviewer-swipe-stamp\s*\{(?![^}]*will-change)[^}]*\}/s.test(indexCssSrc) &&
+    /\.reviewer-pull-flip-pill\s*\{(?![^}]*will-change)[^}]*\}/s.test(indexCssSrc),
+  'Anti-flicker guardrail: idle swipe overlays must not promote permanent will-change layers'
+);
+assert(
+  /\.study-goals-dialog-surface\[data-vt-scope="active"\]/.test(indexCssSrc) &&
+    /\.whats-new-viewport\[data-vt-scope="active"\]\s*\{[^}]*view-transition-scope:\s*all;/s.test(indexCssSrc),
+  'Anti-flicker guardrail: view-transition-scope must be gated behind active [data-vt-scope="active"]'
+);
+const antiFlickerSandboxSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/reviewer/SandboxCardFrame.tsx')
+);
+const antiFlickerReviewerSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/reviewer/ReviewerView.tsx')
+);
+const antiFlickerZenSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/zen/ZenReviewView.tsx')
+);
+assert(
+  !antiFlickerSandboxSrc.includes('key={cardId}') &&
+    antiFlickerSandboxSrc.includes('anki-sandbox-card') &&
+    antiFlickerSandboxSrc.includes('oscillationLockH'),
+  'Anti-flicker guardrail: SandboxCardFrame must reuse warm iframe without key={cardId}, support anki-sandbox-card, and include oscillationLockH'
+);
+assert(
+  !antiFlickerReviewerSrc.includes('key={cardInstanceKey}') &&
+    !antiFlickerZenSrc.includes('key={cardInstanceKey}'),
+  'Anti-flicker guardrail: ReviewerView and ZenReviewView must not key-remount card shells on cardInstanceKey'
 );
 
 console.log('[Part 1 Guardrails + 9 UX Enhancements Audit Suite] ALL CHECKS PASSED!');

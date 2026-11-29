@@ -222,7 +222,8 @@ test('audio popover matches Display popover surface, bordered header, .anki-swit
     const pop = extractAudioPopoverHtml(html);
 
     ok(pop.includes('w-[300px]'), 'expected uniform 300px popover width matching Display popover');
-    ok(pop.includes('bg-[var(--bg-card)]/96'), 'expected warm card surface matching Display popover');
+    ok(pop.includes('bg-[var(--bg-card)]'), 'expected warm card surface matching Display popover');
+    ok(!/backdrop-blur|\/96/.test(pop), 'audio popover must remain opaque without backdrop-blur');
     ok(pop.includes('flex flex-col gap-3'), 'expected flex gap-3 container matching Display popover');
     ok(pop.includes('h-9 pb-3 border-b'), 'expected bordered header bar matching Display popover');
     ok(pop.includes('>音频自动播放<'), 'expected Audio Auto-Play header title');

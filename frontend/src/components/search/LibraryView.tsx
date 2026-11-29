@@ -377,8 +377,8 @@ export const LibraryView: React.FC = () => {
     : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[#1D1D1F]';
 
   const popoverSurface = isDark
-    ? 'bg-[#1E1F28]/95 border-[#323444] text-white'
-    : 'bg-white/95 border-[#E5E5EA] text-[#1D1D1F]';
+    ? 'bg-[#1E1F28] border-[#323444] text-white'
+    : 'bg-white border-[#E5E5EA] text-[#1D1D1F]';
 
   const subText = 'text-[#636366] dark:text-[#8E8E93]';
 
@@ -1202,7 +1202,7 @@ export const LibraryView: React.FC = () => {
 
               {statusDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[232px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2 space-y-0.5 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[232px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2 space-y-0.5 ${popoverSurface}`}
                 >
                   {hasNonStatusFilter && (
                     <div className="px-2.5 py-1.5 mb-1 rounded-xl bg-black/[0.04] dark:bg-white/[0.05] flex items-center justify-between gap-2 text-[10.5px]">
@@ -1305,7 +1305,7 @@ export const LibraryView: React.FC = () => {
 
               {diffDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[190px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2 space-y-0.5 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[190px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2 space-y-0.5 ${popoverSurface}`}
                 >
                   {(
                     [
@@ -1406,7 +1406,7 @@ export const LibraryView: React.FC = () => {
 
               {flagDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[225px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2 space-y-0.5 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[225px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2 space-y-0.5 ${popoverSurface}`}
                 >
                   <button
                     type="button"
@@ -1520,7 +1520,7 @@ export const LibraryView: React.FC = () => {
 
               {tagDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[260px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2.5 space-y-2 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[260px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2.5 space-y-2 ${popoverSurface}`}
                 >
                   {/* Search filter input inside dropdown */}
                   <div
@@ -1651,7 +1651,7 @@ export const LibraryView: React.FC = () => {
 
               {deckDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[260px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2.5 space-y-2 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[260px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2.5 space-y-2 ${popoverSurface}`}
                 >
                   <div
                     className={`h-8 px-2.5 rounded-xl border flex items-center gap-2 text-[12px] ${
@@ -1881,7 +1881,7 @@ export const LibraryView: React.FC = () => {
 
               {sortDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-end absolute end-0 top-10 z-40 w-[230px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2 space-y-0.5 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-end absolute end-0 top-10 z-40 w-[230px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2 space-y-0.5 ${popoverSurface}`}
                 >
                   {LIBRARY_SORT_OPTIONS.map((optKey) => {
                     const isSelected = librarySortBy === optKey;
@@ -3454,7 +3454,7 @@ export const LibraryView: React.FC = () => {
             ref={batchMorePopoverRef}
             id={batchMorePopoverId}
             popover="auto"
-            className={`library-batch-more-popover min-w-[176px] p-1.5 rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.2)] backdrop-blur-xl space-y-0.5 ${popoverSurface}`}
+            className={`library-batch-more-popover min-w-[176px] p-1.5 rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.2)] space-y-0.5 ${popoverSurface}`}
           >
             {!allSelectedBuried && !allSelectedSuspended && (
               <button

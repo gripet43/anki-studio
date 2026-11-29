@@ -153,13 +153,28 @@ function runTypedViewTransition(
     return false;
   }
 
+  const root = document.documentElement;
+  const activateScope = (scopedHost: boolean) => {
+    if (scopedHost && scopeEl) {
+      scopeEl.setAttribute('data-vt-scope', 'active');
+    } else {
+      root?.setAttribute('data-vt-active-type', vtType);
+    }
+  };
+  const cleanupScope = () => {
+    scopeEl?.removeAttribute('data-vt-scope');
+    root?.removeAttribute('data-vt-active-type');
+  };
+
   const runOnHost = (
     host: {
       startViewTransition?: (
         opts: ViewTransitionOptionsLike
       ) => ViewTransitionLike;
-    }
+    },
+    scopedHost: boolean
   ): boolean => {
+    activateScope(scopedHost);
     try {
       const transition = host.startViewTransition?.({
         update: () => {
@@ -170,12 +185,19 @@ function runTypedViewTransition(
         types: [vtType],
       });
       if (!transition) {
+        cleanupScope();
         return false;
       }
       transition.ready?.catch?.(() => {});
-      transition.finished?.catch?.(() => {});
+      const finished = transition.finished;
+      if (finished && typeof finished.finally === 'function') {
+        void finished.catch(() => {}).finally(cleanupScope);
+      } else {
+        cleanupScope();
+      }
       return true;
     } catch {
+      cleanupScope();
       return false;
     }
   };
@@ -192,7 +214,8 @@ function runTypedViewTransition(
       runOnHost(
         scopeEl as HTMLElement & {
           startViewTransition?: (opts: ViewTransitionOptionsLike) => ViewTransitionLike;
-        }
+        },
+        true
       )
     ) {
       return true;
@@ -203,7 +226,7 @@ function runTypedViewTransition(
     startViewTransition?: (opts: ViewTransitionOptionsLike) => ViewTransitionLike;
   };
   if (typeof docWithVT.startViewTransition === 'function') {
-    if (runOnHost(docWithVT)) {
+    if (runOnHost(docWithVT, false)) {
       return true;
     }
   }

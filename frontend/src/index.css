@@ -1027,13 +1027,6 @@ ruby rt {
   pointer-events: none;
   user-select: none;
   overflow: clip;
-  -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.38) 0%, #000 14%, #000 72%, transparent 100%);
-  mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.38) 0%, #000 14%, #000 72%, transparent 100%);
-}
-
-[dir='rtl'] .greeting-watermark-stage {
-  -webkit-mask-image: linear-gradient(270deg, rgba(0, 0, 0, 0.38) 0%, #000 14%, #000 72%, transparent 100%);
-  mask-image: linear-gradient(270deg, rgba(0, 0, 0, 0.38) 0%, #000 14%, #000 72%, transparent 100%);
 }
 
 @media (forced-colors: active) {
@@ -1606,6 +1599,11 @@ ruby rt {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes ui-view-enter-alt {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 @keyframes ui-tab-fade-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -1722,8 +1720,13 @@ ruby rt {
   animation: ui-view-enter var(--dur-reveal) var(--ease-spring-gentle) both;
 }
 
+.ui-card-enter-alt {
+  animation: ui-view-enter-alt var(--dur-reveal) var(--ease-spring-gentle) both;
+}
+
 .reviewer-gesture-stage {
   overscroll-behavior: none;
+  scrollbar-gutter: stable;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1762,8 +1765,23 @@ ruby rt {
     }
   }
 
+  @keyframes reviewer-card-stack-rise-alt {
+    0% {
+      opacity: 0;
+      transform: translate3d(0, 14px, 0) scale(0.965);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+
   .reviewer-card-shell.ui-card-enter {
     animation: reviewer-card-stack-rise 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+
+  .reviewer-card-shell.ui-card-enter-alt {
+    animation: reviewer-card-stack-rise-alt 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 
   .reviewer-card-dragging {
@@ -1813,10 +1831,6 @@ ruby rt {
     animation: none !important;
     transition: none !important;
   }
-  .reviewer-swipe-stamp,
-  .reviewer-pull-flip-pill {
-    will-change: opacity;
-  }
 }
 
 .reviewer-swipe-glow {
@@ -1826,6 +1840,10 @@ ruby rt {
   pointer-events: none;
   z-index: 15;
   opacity: 0;
+}
+
+.reviewer-card-dragging .reviewer-swipe-glow,
+.reviewer-card-spring-back .reviewer-swipe-glow {
   will-change: opacity;
 }
 
@@ -1872,6 +1890,12 @@ ruby rt {
   line-height: 1.2;
   opacity: 0;
   visibility: hidden;
+}
+
+.reviewer-card-dragging .reviewer-swipe-stamp,
+.reviewer-card-spring-back .reviewer-swipe-stamp,
+.reviewer-card-swipe-left .reviewer-swipe-stamp,
+.reviewer-card-swipe-right .reviewer-swipe-stamp {
   will-change: opacity, transform;
 }
 
@@ -1935,7 +1959,10 @@ ruby rt {
   font-weight: 600;
   opacity: 0;
   visibility: hidden;
-  transform: translate3d(-50%, 0, 0);
+  transform: translateX(-50%);
+}
+
+.reviewer-pull-flip-pill[data-visible="true"] {
   will-change: opacity, transform;
 }
 
@@ -2057,7 +2084,7 @@ ruby rt {
 
 .ui-toast[data-state="entered"] {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: none;
 }
 
 .ui-toast[data-state="leaving"] {
@@ -2755,6 +2782,9 @@ html.zen-vt-exiting::view-transition-new(root) {
   .animate-draw-check,
   .ui-view-enter,
   .ui-card-enter,
+  .ui-card-enter-alt,
+  .zen-paper-enter,
+  .zen-paper-enter-alt,
   .ui-tab-enter,
   .ui-answer-reveal,
   .ui-divider-reveal,
@@ -3729,11 +3759,10 @@ html.zen-vt-exiting::view-transition-new(root) {
 
 .reviewer-bottom-dock {
   background-color: var(--bg-card);
-  background-color: color-mix(in srgb, var(--bg-card) 86%, transparent);
 }
 
 .dark .reviewer-bottom-dock {
-  background-color: rgba(18, 19, 24, 0.9);
+  background-color: #121318;
 }
 
 .reviewer-dock-grid {
@@ -3800,11 +3829,10 @@ html.zen-vt-exiting::view-transition-new(root) {
 .reviewer-side-rail {
   inline-size: 14rem;
   background-color: var(--bg-card);
-  background-color: color-mix(in srgb, var(--bg-card) 86%, transparent);
 }
 
 .dark .reviewer-side-rail {
-  background-color: rgba(18, 19, 24, 0.9);
+  background-color: #121318;
 }
 
 @media (max-width: 1024px) {
@@ -3912,7 +3940,7 @@ html.zen-vt-exiting::view-transition-new(root) {
 
 .reviewer-inspector[data-state="entered"] {
   opacity: 1;
-  transform: translateX(0);
+  transform: none;
 }
 
 .reviewer-inspector[data-state="leaving"] {
@@ -4017,7 +4045,7 @@ html.zen-vt-exiting::view-transition-new(root) {
   }
   .reviewer-popover[popover]:popover-open {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: none;
   }
   @starting-style {
     .reviewer-popover[popover]:popover-open {
@@ -5573,16 +5601,17 @@ dialog.study-goals-dialog[open]:where(:not([data-closing]))::backdrop {
   display: block;
 }
 
-.study-goals-dialog-surface {
+.study-goals-dialog-surface[data-vt-scope="active"],
+.study-goal-step-viewport[data-vt-scope="active"] {
   view-transition-scope: all;
 }
 
 .study-goal-step-viewport {
   min-block-size: 20.5rem;
-  view-transition-scope: all;
 }
 
-.study-goal-step-content {
+[data-vt-scope="active"] .study-goal-step-content,
+html[data-vt-active-type^="study-goal"] .study-goal-step-content {
   view-transition-name: study-goal-step;
 }
 
@@ -5591,6 +5620,10 @@ dialog.study-goals-dialog[open]:where(:not([data-closing]))::backdrop {
   flex-direction: column;
   align-items: center;
   text-align: center;
+}
+
+[data-vt-scope="active"] .study-goal-created-stage,
+html[data-vt-active-type^="study-goal"] .study-goal-created-stage {
   view-transition-name: study-goal-created;
 }
 
@@ -5861,9 +5894,7 @@ dialog.support-dialog:modal {
 dialog.support-dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background-color: rgba(15, 23, 42, 0.36);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
+  background-color: rgba(15, 23, 42, 0.44);
   opacity: 0;
   transition-property: opacity, display, overlay;
   transition-duration: var(--dur-base);
@@ -6595,6 +6626,9 @@ dialog.whats-new-dialog[open]:where(:not([data-closing]))::backdrop {
 
 .whats-new-viewport {
   overflow: clip;
+}
+
+.whats-new-viewport[data-vt-scope="active"] {
   view-transition-scope: all;
 }
 
@@ -6654,6 +6688,10 @@ dialog.whats-new-dialog[open]:where(:not([data-closing]))::backdrop {
   justify-content: center;
   padding-block: 0.625rem 0.25rem;
   min-block-size: 10.125rem;
+}
+
+.whats-new-viewport[data-vt-scope="active"] .whats-new-stage-art,
+html[data-vt-active-type^="whats-new"] .whats-new-stage-art {
   view-transition-name: whats-new-art;
 }
 
@@ -6670,6 +6708,10 @@ dialog.whats-new-dialog[open]:where(:not([data-closing]))::backdrop {
   display: flex;
   flex-direction: column;
   gap: 0.625rem;
+}
+
+.whats-new-viewport[data-vt-scope="active"] .whats-new-copy-slide,
+html[data-vt-active-type^="whats-new"] .whats-new-copy-slide {
   view-transition-name: whats-new-copy;
 }
 
@@ -8988,6 +9030,21 @@ dialog.avatar-crop-dialog[open]::backdrop {
     }
   }
 
+  @keyframes zen-paper-settle-alt {
+    from {
+      opacity: 0;
+      filter: blur(3.5px);
+      translate: 0 8px;
+      scale: 0.992;
+    }
+    to {
+      opacity: 1;
+      filter: blur(0px);
+      translate: 0 0;
+      scale: 1;
+    }
+  }
+
   @keyframes zen-paper-ink-dissolve {
     0% {
       opacity: 1;
@@ -9195,6 +9252,10 @@ dialog.avatar-crop-dialog[open]::backdrop {
     animation: zen-paper-settle 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
+  .zen-paper-enter-alt {
+    animation: zen-paper-settle-alt 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
   .zen-paper-dissolve {
     pointer-events: none;
     will-change: opacity, filter, transform;
@@ -9255,6 +9316,10 @@ dialog.avatar-crop-dialog[open]::backdrop {
 }
 
 /* Zen Home typography, Ensō ceremonial start trigger, & bare deck scroll */
+.zen-review-stage {
+  scrollbar-gutter: stable;
+}
+
 .zen-period-label {
   font-size: 15.5px;
   font-weight: 500;

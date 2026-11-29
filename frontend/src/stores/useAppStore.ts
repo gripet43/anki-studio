@@ -1672,8 +1672,10 @@ export const appActions = {
 
       if (shouldRefreshActiveQueue) {
         try {
+          const refreshSessionSeq = resetReviewQueueHydration();
           const freshReviewRes = await callAnki<{
             cards: ReviewCardItem[];
+            remainingCardIds?: string[];
             totalDue: number;
             error?: string;
           }>(
@@ -1681,6 +1683,7 @@ export const appActions = {
             {
               deckId: reviewScope,
               includePreviewWhenEmpty: false,
+              initialBatchSize: REVIEW_INITIAL_BATCH_SIZE,
             },
             { timeoutMs: REVIEW_QUEUE_TIMEOUT_MS }
           );
@@ -1747,6 +1750,17 @@ export const appActions = {
                       }),
                 };
               });
+              if (
+                Array.isArray(freshReviewRes.remainingCardIds) &&
+                freshReviewRes.remainingCardIds.length > 0
+              ) {
+                startBackgroundQueueHydration(
+                  freshReviewRes.remainingCardIds,
+                  false,
+                  refreshSessionSeq,
+                  reqGen
+                );
+              }
             }
           }
         } catch (err: any) {

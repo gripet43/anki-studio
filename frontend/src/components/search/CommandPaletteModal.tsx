@@ -539,8 +539,8 @@ export const CommandPaletteModal: React.FC = () => {
                   }`}
                 />
                 <div
-                  className={`relative w-22 h-15 rounded-xl border shadow-md backdrop-blur-md flex flex-col justify-between p-2.5 z-10 border-[var(--brand-border)] ${
-                    isDark ? 'bg-[#1C1D26]/95' : 'bg-white/95'
+                  className={`relative w-22 h-15 rounded-xl border shadow-md flex flex-col justify-between p-2.5 z-10 border-[var(--brand-border)] ${
+                    isDark ? 'bg-[#1C1D26]' : 'bg-white'
                   }`}
                 >
                   <div className="flex items-center justify-between">

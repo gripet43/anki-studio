@@ -221,7 +221,7 @@ test('renders unified 2x3 six-button action grid inside ··· drawer and wires 
     ok(html.includes('>暂停卡片<'), 'Grid slot 4: Suspend');
     ok(html.includes('aria-label="复制调试信息"') && html.includes('>调试信息<'), 'Grid slot 5: Copy Debug Info');
     ok(html.includes('aria-label="删除卡片"') && html.includes('>删除卡片<'), 'Grid slot 6: Delete Card');
-    ok(html.includes('bg-[var(--bg-card)]/96'), 'Inspector drawer surface must follow active paper theme via --bg-card');
+    ok(html.includes('bg-[var(--bg-card)]'), 'Inspector drawer surface must follow active paper theme via --bg-card');
     const resetBtnMatch = html.match(/<button\b[^>]*aria-label="重置进度"[^>]*>/);
     ok(
       resetBtnMatch &&

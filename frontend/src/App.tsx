@@ -735,10 +735,10 @@ export const App: React.FC = () => {
       {toastPresence.mounted && (
         <div
           data-state={toastPresence.state}
-          className={`fixed top-6 left-1/2 -translate-x-1/2 z-[9999] px-4 py-2.5 rounded-full border shadow-2xl text-[12px] font-medium flex items-center gap-2.5 backdrop-blur-md ui-toast select-none ${
+          className={`fixed top-6 left-1/2 -translate-x-1/2 z-[9999] px-4 py-2.5 rounded-full border shadow-2xl text-[12px] font-medium flex items-center gap-2.5 ui-toast select-none ${
             resolvedTheme === 'light'
-              ? 'bg-[#1D1D1F]/92 text-white border-black/10 shadow-[0_12px_36px_rgba(0,0,0,0.22)]'
-              : 'bg-[#22232B]/94 text-white border-white/10 shadow-[0_12px_36px_rgba(0,0,0,0.5)]'
+              ? 'bg-[#1D1D1F] text-white border-black/10 shadow-[0_12px_36px_rgba(0,0,0,0.22)]'
+              : 'bg-[#22232B] text-white border-white/10 shadow-[0_12px_36px_rgba(0,0,0,0.5)]'
           }`}
         >
           <span

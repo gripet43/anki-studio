@@ -102,6 +102,94 @@ async function loadSandboxKatexFontCss(): Promise<string> {
   return katexFontCssPromise;
 }
 
+export function prefetchSandboxKatexFontCss(): void {
+  if (cachedSandboxKatexFontCss !== null || !isAnkiNativeEnv()) return;
+  void loadSandboxKatexFontCss();
+}
+
+export function prefetchSandboxFonts(fonts?: SandboxFontSpec[]): void {
+  if (!Array.isArray(fonts) || fonts.length === 0 || !isAnkiNativeEnv()) return;
+  const uniqueFiles = Array.from(
+    new Set(
+      fonts
+        .map((f) => String(f?.file || '').trim())
+        .filter((f) => Boolean(f) && !cachedSandboxFontBytes.has(f))
+    )
+  );
+  for (const file of uniqueFiles) {
+    void loadSandboxFontBinary(file);
+  }
+}
+
+export function computeSandboxBodyClass(
+  cardOrd: number | undefined,
+  isDark: boolean,
+  platform?: 'mac' | 'win' | 'linux'
+): string {
+  const safeCardOrd =
+    typeof cardOrd === 'number' && Number.isFinite(cardOrd) && cardOrd >= 1
+      ? Math.floor(cardOrd)
+      : 1;
+  const themeClass = isDark ? 'nightMode night_mode' : '';
+  const platformClass =
+    platform === 'mac'
+      ? 'isMac'
+      : platform === 'win'
+      ? 'isWin'
+      : platform === 'linux'
+      ? 'isLin'
+      : '';
+  return ['card', `card${safeCardOrd}`, themeClass, platformClass].filter(Boolean).join(' ');
+}
+
+export function computeSandboxClozeFallbackCss(cssText: string): string {
+  const strippedCss = (cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
+  const templateDefinesClozeStyle = /(?:^|[^a-zA-Z0-9_-])\.cloze(?![a-zA-Z0-9_-])/.test(strippedCss);
+  const needsDarkClozeRescue =
+    templateDefinesClozeStyle &&
+    !/\.night(?:Mode|_mode)[^{]*\.cloze(?![a-zA-Z0-9_-])/i.test(strippedCss) &&
+    /\.cloze\s*\{[^}]*(?:^|[;\s])color\s*:\s*(?:blue|black|#000(?:000)?|#0000ff|#00f)\b/i.test(
+      strippedCss
+    );
+  return templateDefinesClozeStyle
+    ? `:where(.cloze) {
+    font-weight: 600;
+  }${
+    needsDarkClozeRescue
+      ? `
+  .nightMode .cloze,
+  .night_mode .cloze {
+    color: #98CCFD;
+  }`
+      : ''
+  }`
+    : `:where(.cloze) {
+    font-weight: 600;
+    color: #235F9F;
+    background: #D9E8F6;
+    padding: 1px 6px;
+    border-radius: 5px;
+  }
+  :where(.cloze[data-cloze]) {
+    border: 1px solid #B0D0EF;
+  }
+  :where(.cloze:not([data-cloze])) {
+    color: #2F9461;
+    background: #EAF6F0;
+  }
+  :where(.nightMode .cloze, .night_mode .cloze) {
+    color: #98CCFD;
+    background: rgba(62, 138, 217, 0.24);
+  }
+  :where(.nightMode .cloze[data-cloze], .night_mode .cloze[data-cloze]) {
+    border-color: rgba(152, 204, 253, 0.38);
+  }
+  :where(.nightMode .cloze:not([data-cloze]), .night_mode .cloze:not([data-cloze])) {
+    color: #3FAE78;
+    background: rgba(63, 174, 120, 0.16);
+  }`;
+}
+
 interface SandboxCardFrameProps {
   cardId: string;
   cardOrd?: number;
@@ -248,26 +336,11 @@ export function buildSandboxSrcDoc({
   variant = 'review',
   needsMathJaxFallback = false,
 }: BuildSandboxSrcDocParams): string {
-  const safeCardOrd =
-    typeof cardOrd === 'number' && Number.isFinite(cardOrd) && cardOrd >= 1
-      ? Math.floor(cardOrd)
-      : 1;
   const safeVhPx =
     typeof initialVhPx === 'number' && Number.isFinite(initialVhPx) && initialVhPx > 0
       ? Math.round(initialVhPx * 100) / 100
       : 5.4;
-  const themeClass = isDark ? 'nightMode night_mode' : '';
-  const platformClass =
-    platform === 'mac'
-      ? 'isMac'
-      : platform === 'win'
-      ? 'isWin'
-      : platform === 'linux'
-      ? 'isLin'
-      : '';
-  const bodyClass = [`card`, `card${safeCardOrd}`, themeClass, platformClass]
-    .filter(Boolean)
-    .join(' ');
+  const bodyClass = computeSandboxBodyClass(cardOrd, isDark, platform);
   const textColor = isDark ? '#EFEFF5' : '#1D1D1F';
   const normalizedBase = normalizeSandboxHttpBaseUrl(mediaHttpBaseUrl);
   const safePreloadScripts = sanitizeSandboxPreloadScripts(preloadScripts);
@@ -284,50 +357,7 @@ export function buildSandboxSrcDoc({
   const htmlClassAttr = isDark ? ' class="night-mode nightMode night_mode"' : '';
   const htmlThemeAttr = ` data-bs-theme="${isDark ? 'dark' : 'light'}"`;
   const htmlDirAttr = dir === 'rtl' || dir === 'ltr' ? ` dir="${dir}"` : '';
-  const templateDefinesClozeStyle = /(?:^|[^a-zA-Z0-9_-])\.cloze(?![a-zA-Z0-9_-])/.test(strippedCss);
-  const needsDarkClozeRescue =
-    templateDefinesClozeStyle &&
-    !/\.night(?:Mode|_mode)[^{]*\.cloze(?![a-zA-Z0-9_-])/i.test(strippedCss) &&
-    /\.cloze\s*\{[^}]*(?:^|[;\s])color\s*:\s*(?:blue|black|#000(?:000)?|#0000ff|#00f)\b/i.test(
-      strippedCss
-    );
-  const clozeFallbackCss = templateDefinesClozeStyle
-    ? `:where(.cloze) {
-    font-weight: 600;
-  }${
-    needsDarkClozeRescue
-      ? `
-  .nightMode .cloze,
-  .night_mode .cloze {
-    color: #98CCFD;
-  }`
-      : ''
-  }`
-    : `:where(.cloze) {
-    font-weight: 600;
-    color: #235F9F;
-    background: #D9E8F6;
-    padding: 1px 6px;
-    border-radius: 5px;
-  }
-  :where(.cloze[data-cloze]) {
-    border: 1px solid #B0D0EF;
-  }
-  :where(.cloze:not([data-cloze])) {
-    color: #2F9461;
-    background: #EAF6F0;
-  }
-  :where(.nightMode .cloze, .night_mode .cloze) {
-    color: #98CCFD;
-    background: rgba(62, 138, 217, 0.24);
-  }
-  :where(.nightMode .cloze[data-cloze], .night_mode .cloze[data-cloze]) {
-    border-color: rgba(152, 204, 253, 0.38);
-  }
-  :where(.nightMode .cloze:not([data-cloze]), .night_mode .cloze:not([data-cloze])) {
-    color: #3FAE78;
-    background: rgba(63, 174, 120, 0.16);
-  }`;
+  const clozeFallbackCss = computeSandboxClozeFallbackCss(cssText || '');
 
   const storageShimTag = `<script>
 // 沙盒 iframe 处于隔离源，直接读写 window.localStorage / sessionStorage 会抛 SecurityError。
@@ -593,6 +623,8 @@ export function buildSandboxSrcDoc({
   body {
     margin: 0;
     padding: 0;
+    height: auto !important;
+    min-height: 0 !important;
     background: transparent;
     color: ${textColor};
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", sans-serif;
@@ -656,7 +688,6 @@ export function buildSandboxSrcDoc({
     height: 100%;
     pointer-events: none;
   }
-  ${clozeFallbackCss}
   .cloze-inactive {
     font-weight: inherit;
     color: inherit;
@@ -698,6 +729,7 @@ export function buildSandboxSrcDoc({
     color: #f27782 !important;
   }
 </style>
+<style id="anki-cloze-css">${clozeFallbackCss}</style>
 <style id="anki-katex-fonts">${katexFontCss || ''}</style>
 <style id="anki-katex-layout">${KATEX_SANDBOX_LAYOUT_CSS}</style>
 <style id="anki-model-css">
@@ -728,6 +760,7 @@ ${preloadScriptTags}
 </script>
 <script>
 (function() {
+  var activeCardId = ${JSON.stringify(cardId)};
   var FRAME_ID = ${JSON.stringify(frameId)};
   var IS_PREVIEW = ${variant === 'preview' ? 'true' : 'false'};
   var INITIAL_NEEDS_MJ = ${initialNeedsMathJax ? 'true' : 'false'};
@@ -738,7 +771,7 @@ ${preloadScriptTags}
     try {
       parent.postMessage({
         type: 'anki-sandbox-pycmd',
-        cardId: ${JSON.stringify(cardId)},
+        cardId: activeCardId,
         frameId: FRAME_ID,
         cmd: String(cmd || '')
       }, '*');
@@ -751,7 +784,7 @@ ${preloadScriptTags}
       var inp = document.getElementById('typeans');
       parent.postMessage({
         type: 'anki-sandbox-typeans-submit',
-        cardId: ${JSON.stringify(cardId)},
+        cardId: activeCardId,
         frameId: FRAME_ID,
         value: inp && typeof inp.value === 'string' ? inp.value : ''
       }, '*');
@@ -765,7 +798,7 @@ ${preloadScriptTags}
     try {
       parent.postMessage({
         type: 'anki-sandbox-read-media',
-        cardId: ${JSON.stringify(cardId)},
+        cardId: activeCardId,
         frameId: FRAME_ID,
         reqId: reqId,
         relPath: String(relPath || '')
@@ -1167,15 +1200,19 @@ ${preloadScriptTags}
   var lastReportTs = 0;
   var roGrowthStreak = 0;
   var roGrowthLocked = false;
+  var recentHeights = [];
+  var oscillationLockH = 0;
   function reportHeight(source) {
     var src = typeof source === 'string' ? source : 'other';
     var qa = document.getElementById('qa');
     var body = document.body;
     var docEl = document.documentElement;
     if (!body || !docEl) return;
-    if (src !== 'resize-observer') {
+    if (src === 'init' || src === 'card' || src === 'flip' || src === 'scale' || src === 'vh') {
       roGrowthStreak = 0;
       roGrowthLocked = false;
+      recentHeights = [];
+      oscillationLockH = 0;
     }
     var bodyMarginY = 0;
     var bodyPadBorderY = 0;
@@ -1210,10 +1247,20 @@ ${preloadScriptTags}
     var targetH = fitsViewportCleanly ? winH : Math.ceil(contentH + 4);
     var clamped = Math.max(120, Math.min(4200, targetH));
 
-    if (src === 'resize-observer') {
+    if (src === 'resize-observer' || src === 'mutation') {
       if (roGrowthLocked && clamped > lastReportedHeight) {
         return;
       }
+      if (oscillationLockH > 0 && Math.abs(clamped - oscillationLockH) <= 48) {
+        if (Math.abs(lastReportedHeight - oscillationLockH) >= 1) {
+          clamped = oscillationLockH;
+        } else {
+          return;
+        }
+      }
+    }
+
+    if (src === 'resize-observer') {
       var nowTs = Date.now();
       if (
         lastReportedHeight > 0 &&
@@ -1233,11 +1280,49 @@ ${preloadScriptTags}
     }
 
     if (Math.abs(clamped - lastReportedHeight) >= 2) {
+      var emitTs = Date.now();
+      if ((src === 'resize-observer' || src === 'mutation') && lastReportedHeight > 0) {
+        if (recentHeights.length === 0) {
+          recentHeights.push({ h: lastReportedHeight, ts: lastReportTs || emitTs });
+        }
+        var windowEntries = recentHeights.filter(function(entry) {
+          return emitTs - entry.ts <= 600;
+        });
+        if (windowEntries.length === 0) {
+          windowEntries.push({
+            h: lastReportedHeight,
+            ts: emitTs,
+          });
+        }
+        windowEntries.push({ h: clamped, ts: emitTs });
+        recentHeights = windowEntries.slice(-8);
+        if (recentHeights.length >= 4) {
+          var reversals = 0;
+          var prevDir = 0;
+          for (var ri = 1; ri < recentHeights.length; ri++) {
+            var delta = recentHeights[ri].h - recentHeights[ri - 1].h;
+            var dirSign = delta > 0 ? 1 : delta < 0 ? -1 : 0;
+            if (dirSign !== 0) {
+              if (prevDir !== 0 && dirSign !== prevDir) {
+                reversals += 1;
+              }
+              prevDir = dirSign;
+            }
+          }
+          if (reversals >= 3) {
+            oscillationLockH = Math.max(lastReportedHeight, clamped);
+            clamped = oscillationLockH;
+            if (Math.abs(clamped - lastReportedHeight) < 2) {
+              return;
+            }
+          }
+        }
+      }
       lastReportedHeight = clamped;
-      lastReportTs = Date.now();
+      lastReportTs = emitTs;
       parent.postMessage({
         type: 'anki-sandbox-height',
-        cardId: ${JSON.stringify(cardId)},
+        cardId: activeCardId,
         frameId: FRAME_ID,
         height: clamped
       }, '*');
@@ -1269,8 +1354,68 @@ ${preloadScriptTags}
 
   window.addEventListener('message', function(ev) {
     var data = ev.data;
-    if (!data || data.cardId !== ${JSON.stringify(cardId)}) return;
+    if (!data) return;
     if (FRAME_ID && data.frameId && data.frameId !== FRAME_ID) return;
+    if (data.type === 'anki-sandbox-card') {
+      if (!data.cardId) return;
+      if (data.prevCardId !== undefined && data.prevCardId !== activeCardId) return;
+      activeCardId = String(data.cardId);
+      sandboxIsFlipped = Boolean(data.isFlipped);
+      roGrowthStreak = 0;
+      roGrowthLocked = false;
+      recentHeights = [];
+      oscillationLockH = 0;
+      lastReportedHeight = 0;
+      var qaCard = document.getElementById('qa');
+      if (!qaCard) return;
+      stopEmbeddedMedia(qaCard);
+      if (typeof data.bodyClass === 'string' && document.body) {
+        document.body.className = data.bodyClass;
+      }
+      if (typeof data.cssText === 'string') {
+        var modelCssEl = document.getElementById('anki-model-css');
+        if (modelCssEl && modelCssEl.textContent !== data.cssText) {
+          modelCssEl.textContent = data.cssText;
+        }
+      }
+      if (typeof data.clozeFallbackCss === 'string') {
+        var clozeCssEl = document.getElementById('anki-cloze-css');
+        if (clozeCssEl && clozeCssEl.textContent !== data.clozeFallbackCss) {
+          clozeCssEl.textContent = data.clozeFallbackCss;
+        }
+      }
+      if (typeof data.scale === 'number') {
+        qaCard.style.zoom = String(data.scale || 1);
+      }
+      if (document.documentElement) document.documentElement.scrollTop = 0;
+      if (document.body) document.body.scrollTop = 0;
+      window.onUpdateHook = [];
+      window.onShownHook = [];
+      if (window.gData && typeof window.gData === 'object') {
+        window.gData.clickedValues = [];
+        window.gData.clickNum = 0;
+        window.gData.options = [];
+        window.gData.correctanswer = [];
+        window.gData.list = '';
+      }
+      qaCard.innerHTML = data.html || '';
+      runScriptsIn(qaCard);
+      bindMediaLoadEvents(qaCard);
+      if (data.needsMathJaxFallback && typeof window.__ankiEnsureMathJax === 'function') {
+        window.__ankiEnsureMathJax(qaCard);
+      }
+      runAnkiLifecycleHooks(qaCard);
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(function() {
+          reportHeight('card');
+          setTimeout(function() { reportHeight('card'); }, 60);
+        });
+      } else {
+        reportHeight('card');
+      }
+      return;
+    }
+    if (data.cardId !== activeCardId) return;
     if (data.type === 'anki-sandbox-read-media-result') {
       var cb = data.reqId ? pendingMediaResolvers[data.reqId] : null;
       if (data.reqId) delete pendingMediaResolvers[data.reqId];
@@ -1448,7 +1593,7 @@ ${preloadScriptTags}
     if (e.ctrlKey || e.metaKey) {
       parent.postMessage({
         type: 'anki-sandbox-pinch',
-        cardId: ${JSON.stringify(cardId)},
+        cardId: activeCardId,
         frameId: FRAME_ID
       }, '*');
       return;
@@ -1477,7 +1622,7 @@ ${preloadScriptTags}
     }
     parent.postMessage({
       type: 'anki-sandbox-wheel',
-      cardId: ${JSON.stringify(cardId)},
+      cardId: activeCardId,
       frameId: FRAME_ID,
       deltaX: Number(e.deltaX || 0),
       deltaY: Number(e.deltaY || 0),
@@ -1496,7 +1641,7 @@ ${preloadScriptTags}
       e.preventDefault();
       parent.postMessage({
         type: 'anki-sandbox-typeans-submit',
-        cardId: ${JSON.stringify(cardId)},
+        cardId: activeCardId,
         frameId: FRAME_ID,
         value: typeof t.value === 'string' ? t.value : ''
       }, '*');
@@ -1536,7 +1681,7 @@ ${preloadScriptTags}
       e.preventDefault();
       parent.postMessage({
         type: 'anki-sandbox-key',
-        cardId: ${JSON.stringify(cardId)},
+        cardId: activeCardId,
         frameId: FRAME_ID,
         key: k,
         code: c,
@@ -1563,7 +1708,7 @@ ${preloadScriptTags}
       if (target && target.id === 'typeans') {
         parent.postMessage({
           type: 'anki-sandbox-typeans-change',
-          cardId: ${JSON.stringify(cardId)},
+          cardId: activeCardId,
           frameId: FRAME_ID,
           value: typeof target.value === 'string' ? target.value : ''
         }, '*');
@@ -1577,8 +1722,18 @@ ${preloadScriptTags}
       ro.observe(document.body);
     }
     if (typeof MutationObserver !== 'undefined' && qa) {
+      var moRafPending = false;
       var mo = new MutationObserver(function() {
-        reportHeight('mutation');
+        if (typeof requestAnimationFrame === 'function') {
+          if (moRafPending) return;
+          moRafPending = true;
+          requestAnimationFrame(function() {
+            moRafPending = false;
+            reportHeight('mutation');
+          });
+        } else {
+          reportHeight('mutation');
+        }
       });
       mo.observe(qa, { childList: true, subtree: true, attributes: true });
     }
@@ -1628,7 +1783,7 @@ ${preloadScriptTags}
           e.preventDefault();
           parent.postMessage({
             type: 'anki-sandbox-open-url',
-            cardId: ${JSON.stringify(cardId)},
+            cardId: activeCardId,
             frameId: FRAME_ID,
             url: rawHref
           }, '*');
@@ -1645,7 +1800,7 @@ ${preloadScriptTags}
           e.preventDefault();
           parent.postMessage({
             type: 'anki-sandbox-img-zoom',
-            cardId: ${JSON.stringify(cardId)},
+            cardId: activeCardId,
             frameId: FRAME_ID,
             src: imgSrc,
             alt: clickedEl.alt || ''
@@ -1701,20 +1856,48 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   const [frameHeight, setFrameHeight] = useState<number>(minHeightPx);
   const [heightTransitionEnabled, setHeightTransitionEnabled] = useState<boolean>(true);
   const currentSideHtml = isFlipped ? backHtml : frontHtml;
+  const latestCardIdRef = useRef<string>(cardId);
+  const latestCardOrdRef = useRef<number | undefined>(cardOrd);
+  const latestCssTextRef = useRef<string>(cssText);
+  const latestMediaBaseRef = useRef<string | undefined>(mediaHttpBaseUrl);
   const latestSideHtmlRef = useRef<string>(currentSideHtml);
   const latestScaleRef = useRef<number>(contentScale);
   const latestFlippedRef = useRef<boolean>(isFlipped);
+  const latestActionPropsRef = useRef({
+    variant,
+    audioFiles,
+    frontAudioFiles,
+    backAudioFiles,
+    sandboxQuestionAudioFiles,
+    sandboxAnswerAudioFiles,
+    onImageZoom,
+  });
   const typedAnswerRef = useRef<string>('');
   const verifiedOriginRef = useRef<{ isSameOrigin?: (other: unknown) => boolean } | null>(null);
   const awaitingInitialHeightRef = useRef<boolean>(false);
   const initialHeightFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  latestCardIdRef.current = cardId;
+  latestCardOrdRef.current = cardOrd;
+  latestCssTextRef.current = cssText;
+  latestMediaBaseRef.current = mediaHttpBaseUrl;
   latestSideHtmlRef.current = currentSideHtml;
   latestScaleRef.current = contentScale;
   latestFlippedRef.current = isFlipped;
+  latestActionPropsRef.current = {
+    variant,
+    audioFiles,
+    frontAudioFiles,
+    backAudioFiles,
+    sandboxQuestionAudioFiles,
+    sandboxAnswerAudioFiles,
+    onImageZoom,
+  };
 
-  // Snapshot the side/scale baked into the most recently generated srcDoc so `onLoad`
-  // only replays a flip/scale message when state drifted while the iframe was still loading
-  // (preventing double script execution on normal initial loads while catching early flips).
+  // Snapshot the card/side/scale baked into the most recently generated srcDoc (or warm card swap)
+  // so `onLoad` / effects only replay messages when state drifted while loading or advancing cards.
+  const bakedCardIdRef = useRef<string>(cardId);
+  const bakedCardOrdRef = useRef<number | undefined>(cardOrd);
+  const bakedCssTextRef = useRef<string>(cssText);
   const bakedSideHtmlRef = useRef<string>(currentSideHtml);
   const bakedFlippedRef = useRef<boolean>(isFlipped);
   const bakedScaleRef = useRef<number>(contentScale);
@@ -1722,6 +1905,9 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   const iframeLoadedRef = useRef<boolean>(false);
   const sentCustomFontKeysRef = useRef<Set<string>>(new Set());
 
+  const canReuseWarmIframe =
+    !String(headHtml || '').trim() && (!preloadScripts || preloadScripts.length === 0);
+  const docIdentityKey = canReuseWarmIframe ? 'warm' : cardId;
   const preloadKey = (preloadScripts || []).join('\u0000');
   const sandboxFontsKey = (sandboxFonts || [])
     .map((f) => `${f.family}|${f.file}|${f.style || ''}|${f.weight || ''}`)
@@ -1741,16 +1927,19 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
     frontRenderMeta.needsMathJaxFallback || backRenderMeta.needsMathJaxFallback;
 
   const srcDocHtml = useMemo(() => {
+    bakedCardIdRef.current = latestCardIdRef.current;
+    bakedCardOrdRef.current = latestCardOrdRef.current;
+    bakedCssTextRef.current = latestCssTextRef.current;
     bakedSideHtmlRef.current = latestSideHtmlRef.current;
     bakedFlippedRef.current = latestFlippedRef.current;
     bakedScaleRef.current = latestScaleRef.current;
     bakedKatexFontsRef.current = cachedSandboxKatexFontCss || '';
     verifiedOriginRef.current = null;
     return buildSandboxSrcDoc({
-      cardId,
-      cardOrd,
+      cardId: latestCardIdRef.current,
+      cardOrd: latestCardOrdRef.current,
       initialBody: latestSideHtmlRef.current || '',
-      cssText,
+      cssText: latestCssTextRef.current,
       headHtml,
       isDark,
       initialZoom: latestScaleRef.current || 1,
@@ -1767,13 +1956,11 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    cardId,
-    cardOrd,
-    cssText,
-    headHtml,
+    docIdentityKey,
     isDark,
     mediaHttpBaseUrl,
     preloadKey,
+    headHtml,
     platform,
     dir,
     variant,
@@ -1781,11 +1968,17 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   ]);
 
   // Smooth height preservation & typed answer reset when advancing to a different card
+  const lastSrcDocRef = useRef<string>(srcDocHtml);
+
   useEffect(() => {
     typedAnswerRef.current = '';
-    setFrameHeight((prev) => Math.max(minHeightPx, Math.min(prev, 560)));
+    const isWarmHandoff =
+      canReuseWarmIframe && iframeLoadedRef.current && lastSrcDocRef.current === srcDocHtml;
+    if (!isWarmHandoff) {
+      setFrameHeight((prev) => Math.max(minHeightPx, Math.min(prev, 560)));
+    }
     awaitingInitialHeightRef.current = true;
-    setHeightTransitionEnabled(false);
+    setHeightTransitionEnabled(isWarmHandoff);
     if (initialHeightFallbackTimerRef.current) {
       clearTimeout(initialHeightFallbackTimerRef.current);
     }
@@ -1802,13 +1995,56 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
         initialHeightFallbackTimerRef.current = null;
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cardId, minHeightPx]);
 
   // Reset iframe load & custom-font sent trackers whenever srcDocHtml rebuilds a new iframe document
   useEffect(() => {
+    lastSrcDocRef.current = srcDocHtml;
     iframeLoadedRef.current = false;
     sentCustomFontKeysRef.current = new Set();
   }, [srcDocHtml]);
+
+  // Warm in-place card handoff when reusing the mounted iframe across card advances
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win || !iframeLoadedRef.current) return;
+    if (
+      bakedCardIdRef.current === cardId &&
+      bakedCardOrdRef.current === cardOrd &&
+      bakedCssTextRef.current === cssText
+    ) {
+      return;
+    }
+    const prevCardId = bakedCardIdRef.current;
+    bakedCardIdRef.current = cardId;
+    bakedCardOrdRef.current = cardOrd;
+    bakedCssTextRef.current = cssText;
+    bakedFlippedRef.current = isFlipped;
+    bakedSideHtmlRef.current = currentSideHtml;
+    bakedScaleRef.current = contentScale;
+    const nextRendered = renderLatexForSandboxWithMeta(
+      currentSideHtml,
+      Boolean(mediaHttpBaseUrl)
+    );
+    win.postMessage(
+      {
+        type: 'anki-sandbox-card',
+        prevCardId,
+        cardId,
+        frameId: frameInstanceId,
+        isFlipped,
+        scale: contentScale,
+        bodyClass: computeSandboxBodyClass(cardOrd, isDark, platform),
+        cssText: stabilizeSandboxViewportUnits(cssText || ''),
+        clozeFallbackCss: computeSandboxClozeFallbackCss(cssText || ''),
+        needsMathJaxFallback: nextRendered.needsMathJaxFallback,
+        html: stabilizeSandboxInlineStyles(nextRendered.html),
+      },
+      '*'
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cardId, cardOrd, cssText, srcDocHtml]);
 
   const postCachedCustomFonts = (win: Window) => {
     if (!Array.isArray(sandboxFonts) || sandboxFonts.length === 0) return;
@@ -1842,7 +2078,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
       win.postMessage(
         {
           type: 'anki-sandbox-custom-fonts',
-          cardId,
+          cardId: latestCardIdRef.current,
           frameId: frameInstanceId,
           fonts: readyPayload,
         },
@@ -1902,18 +2138,59 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
     iframeLoadedRef.current = true;
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
+    let sentCardSwap = false;
+    if (
+      latestCardIdRef.current !== bakedCardIdRef.current ||
+      latestCardOrdRef.current !== bakedCardOrdRef.current ||
+      latestCssTextRef.current !== bakedCssTextRef.current
+    ) {
+      sentCardSwap = true;
+      const prevCardId = bakedCardIdRef.current;
+      bakedCardIdRef.current = latestCardIdRef.current;
+      bakedCardOrdRef.current = latestCardOrdRef.current;
+      bakedCssTextRef.current = latestCssTextRef.current;
+      bakedFlippedRef.current = latestFlippedRef.current;
+      bakedSideHtmlRef.current = latestSideHtmlRef.current;
+      bakedScaleRef.current = latestScaleRef.current;
+      const cardRendered = renderLatexForSandboxWithMeta(
+        latestSideHtmlRef.current,
+        Boolean(latestMediaBaseRef.current)
+      );
+      win.postMessage(
+        {
+          type: 'anki-sandbox-card',
+          prevCardId,
+          cardId: latestCardIdRef.current,
+          frameId: frameInstanceId,
+          isFlipped: latestFlippedRef.current,
+          scale: latestScaleRef.current,
+          bodyClass: computeSandboxBodyClass(latestCardOrdRef.current, isDark, platform),
+          cssText: stabilizeSandboxViewportUnits(latestCssTextRef.current || ''),
+          clozeFallbackCss: computeSandboxClozeFallbackCss(latestCssTextRef.current || ''),
+          needsMathJaxFallback: cardRendered.needsMathJaxFallback,
+          html: stabilizeSandboxInlineStyles(cardRendered.html),
+        },
+        '*'
+      );
+      if (latestFlippedRef.current && typedAnswerRef.current) {
+        sendCompareTypedAnswer(typedAnswerRef.current);
+      }
+    }
     postCachedCustomFonts(win);
     if (cachedSandboxKatexFontCss && bakedKatexFontsRef.current !== cachedSandboxKatexFontCss) {
       bakedKatexFontsRef.current = cachedSandboxKatexFontCss;
       win.postMessage(
         {
           type: 'anki-sandbox-katex-fonts',
-          cardId,
+          cardId: latestCardIdRef.current,
           frameId: frameInstanceId,
           css: cachedSandboxKatexFontCss,
         },
         '*'
       );
+    }
+    if (sentCardSwap) {
+      return;
     }
     if (
       latestFlippedRef.current !== bakedFlippedRef.current ||
@@ -1923,12 +2200,12 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
       bakedSideHtmlRef.current = latestSideHtmlRef.current;
       const flippedRendered = renderLatexForSandboxWithMeta(
         latestSideHtmlRef.current,
-        Boolean(mediaHttpBaseUrl)
+        Boolean(latestMediaBaseRef.current)
       );
       win.postMessage(
         {
           type: 'anki-sandbox-flip',
-          cardId,
+          cardId: latestCardIdRef.current,
           frameId: frameInstanceId,
           isFlipped: latestFlippedRef.current,
           needsMathJaxFallback: flippedRendered.needsMathJaxFallback,
@@ -1945,7 +2222,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
       win.postMessage(
         {
           type: 'anki-sandbox-scale',
-          cardId,
+          cardId: latestCardIdRef.current,
           frameId: frameInstanceId,
           scale: latestScaleRef.current,
         },
@@ -1958,6 +2235,9 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
+    if (bakedCardIdRef.current !== cardId) {
+      return;
+    }
     if (isFlipped === bakedFlippedRef.current && currentSideHtml === bakedSideHtmlRef.current) {
       return;
     }
@@ -1988,6 +2268,9 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
+    if (bakedCardIdRef.current !== cardId) {
+      return;
+    }
     if (contentScale === bakedScaleRef.current) {
       return;
     }
@@ -2022,8 +2305,10 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
         }
       }
       const data = ev.data;
-      if (!data || data.cardId !== cardId) return;
+      const activeCardId = latestCardIdRef.current;
+      if (!data || data.cardId !== activeCardId) return;
       if (data.frameId && data.frameId !== frameInstanceId) return;
+      const actionProps = latestActionPropsRef.current;
 
       if (data.type === 'anki-sandbox-height' && typeof data.height === 'number') {
         setFrameHeight(Math.max(120, Math.min(4200, Math.round(data.height))));
@@ -2040,7 +2325,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
           }
         }
       } else if (data.type === 'anki-sandbox-img-zoom' && data.src) {
-        onImageZoom?.({ src: String(data.src), alt: data.alt ? String(data.alt) : undefined });
+        actionProps.onImageZoom?.({ src: String(data.src), alt: data.alt ? String(data.alt) : undefined });
       } else if (data.type === 'anki-sandbox-open-url' && data.url) {
         if (isAnkiNativeEnv()) {
           void callAnki('open_external_url', { url: String(data.url) });
@@ -2058,7 +2343,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
             win.postMessage(
               {
                 type: 'anki-sandbox-read-media-result',
-                cardId,
+                cardId: activeCardId,
                 frameId: frameInstanceId,
                 reqId: data.reqId,
                 ok: Boolean(res?.ok),
@@ -2074,11 +2359,11 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
         typedAnswerRef.current = typeof data.value === 'string' ? data.value : '';
       } else if (data.type === 'anki-sandbox-typeans-submit') {
         typedAnswerRef.current = typeof data.value === 'string' ? data.value : '';
-        if (variant !== 'preview') {
+        if (actionProps.variant !== 'preview') {
           appActions.flipCard();
         }
       } else if (data.type === 'anki-sandbox-pycmd') {
-        if (variant === 'preview') return;
+        if (actionProps.variant === 'preview') return;
         const cmd = String(data.cmd || '').trim();
         if (cmd === 'ans' || cmd === 'flip') {
           appActions.flipCard();
@@ -2091,18 +2376,18 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
           const idx = parseInt(parts[2] || '0', 10) || 0;
           const targetAudio = getSandboxPlayAudioFile(
             {
-              audioFiles,
-              frontAudioFiles,
-              backAudioFiles,
-              sandboxQuestionAudioFiles,
-              sandboxAnswerAudioFiles,
+              audioFiles: actionProps.audioFiles,
+              frontAudioFiles: actionProps.frontAudioFiles,
+              backAudioFiles: actionProps.backAudioFiles,
+              sandboxQuestionAudioFiles: actionProps.sandboxQuestionAudioFiles,
+              sandboxAnswerAudioFiles: actionProps.sandboxAnswerAudioFiles,
             },
             sidePart,
             idx
           );
           appActions.playAudio(targetAudio);
         }
-      } else if (data.type === 'anki-sandbox-key' && variant !== 'preview') {
+      } else if (data.type === 'anki-sandbox-key' && actionProps.variant !== 'preview') {
         const synthetic = new KeyboardEvent('keydown', {
           key: data.key,
           code: data.code || '',
@@ -2114,13 +2399,13 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
           cancelable: true,
         });
         window.dispatchEvent(synthetic);
-      } else if (data.type === 'anki-sandbox-pinch' && variant !== 'preview') {
+      } else if (data.type === 'anki-sandbox-pinch' && actionProps.variant !== 'preview') {
         window.dispatchEvent(
           new CustomEvent('anki:sandbox-pinch', {
             detail: { cardId: data.cardId },
           })
         );
-      } else if (data.type === 'anki-sandbox-wheel' && variant !== 'preview') {
+      } else if (data.type === 'anki-sandbox-wheel' && actionProps.variant !== 'preview') {
         window.dispatchEvent(
           new CustomEvent('anki:sandbox-wheel', {
             detail: {
@@ -2138,17 +2423,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
 
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [
-    cardId,
-    frameInstanceId,
-    variant,
-    audioFiles,
-    frontAudioFiles,
-    backAudioFiles,
-    sandboxQuestionAudioFiles,
-    sandboxAnswerAudioFiles,
-    onImageZoom,
-  ]);
+  }, [frameInstanceId]);
 
   useEffect(() => {
     if (!hasRenderedMath || !isAnkiNativeEnv()) return;
@@ -2206,7 +2481,6 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   return (
     <iframe
       ref={iframeRef}
-      key={cardId}
       title={`card-sandbox-${cardId}`}
       sandbox="allow-scripts"
       srcDoc={srcDocHtml}
