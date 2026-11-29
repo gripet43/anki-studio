@@ -9,7 +9,6 @@ import { appActions, type ThemeMode, useAppStore } from '../../stores/useAppStor
 import { getClosestFromTarget, isTypingTarget } from '../../utils/domTarget';
 import {
   ONBOARDING_SLIDES,
-  resolveOnboardingFinishMode,
   type OnboardingSlide,
 } from '../../utils/onboarding';
 import { ACCENT_COLOR_LIST, resolveThemeMode } from '../../utils/themeTokens';
@@ -116,7 +115,6 @@ export const OnboardingModal: React.FC = () => {
   const totalCollectionCards = decks.reduce((sum, d) => sum + Math.max(0, d.totalCards || 0), 0);
   const todayPendingCount = Math.max(0, dashboard.todayStats?.totalPending || 0);
   const streakDays = Math.max(0, dashboard.streak?.current || 0);
-  const finishMode = resolveOnboardingFinishMode(totalCollectionCards, todayPendingCount);
 
   const previewDecks = useMemo(() => {
     const topDecks = decks.filter((d) => !d.isChild).slice(0, 3);
@@ -241,21 +239,6 @@ export const OnboardingModal: React.FC = () => {
   const activePaperName = t(`accentAtmoPaper_${accentColor}` as TranslationKey);
   const isMac = envInfo.platform === 'mac';
 
-  const handleStartStudy = () => {
-    dismissOnboarding();
-    void appActions.startReview();
-  };
-
-  const handleImportApkg = () => {
-    dismissOnboarding();
-    void appActions.triggerNativeImport();
-  };
-
-  const handleCreateFirstCard = () => {
-    dismissOnboarding();
-    appActions.openQuickAdd();
-  };
-
   return (
     <section
       aria-labelledby={titleId}
@@ -312,13 +295,8 @@ export const OnboardingModal: React.FC = () => {
             {isWelcome ? (
               /* Step 1: Serene Minimalist Welcome Arrival */
               <div className="onboarding-hero-welcome">
-                <div className="onboarding-hero-rings" aria-hidden="true">
-                  <span className="onboarding-hero-ring onboarding-hero-ring--inner" />
-                  <span className="onboarding-hero-ring onboarding-hero-ring--outer" />
-                </div>
-
                 <div className="onboarding-hero-emblem" aria-hidden="true">
-                  <AnkiStudioLogo size={30} />
+                  <AnkiStudioLogo size={32} />
                 </div>
 
                 <div className="onboarding-welcome-copy onboarding-welcome-copy--hero">
@@ -347,8 +325,8 @@ export const OnboardingModal: React.FC = () => {
                   </button>
                 </div>
               </div>
-            ) : (
-              /* Steps 2 & 3: Streamlined Live Preview + Focused Controls */
+            ) : slide.id === 'zen' ? (
+              /* Step 4: Minimalist Zen Mode & Natural Soundscapes */
               <>
                 <div className="onboarding-welcome-copy">
                   <h1
@@ -361,6 +339,239 @@ export const OnboardingModal: React.FC = () => {
                   </h1>
                   <p className="onboarding-welcome-desc">{t(slide.descKey)}</p>
                 </div>
+
+                <div className="onboarding-preview-frame onboarding-preview-frame--zen" aria-hidden="true">
+                  <div className="onboarding-preview-zen">
+                    <div className="onboarding-pv-zen-enso">
+                      <svg viewBox="0 0 80 80" fill="none" aria-hidden="true">
+                        <path
+                          d="M55.5 14.5C43.2 7.2 26.8 9.8 17.6 21.1C8.1 32.8 9.7 50.1 21.1 59.8C32.7 69.7 50.3 68.5 60.4 57.1C69.1 47.2 70.1 32.6 63.3 22.1"
+                          stroke="currentColor"
+                          strokeWidth="4.2"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </div>
+                    <p className="onboarding-pv-zen-cue">{t('onboardingZenPreviewCue')}</p>
+                    <div className="onboarding-pv-zen-pills">
+                      <span>{t('zenAmbienceSilent')}</span>
+                      <span className="is-active">{t('zenAmbienceRain')}</span>
+                      <span>{t('zenAmbienceWind')}</span>
+                      <span>{t('zenAmbienceWarmth')}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="onboarding-feature-grid">
+                  <div className="onboarding-feature-card">
+                    <div className="onboarding-feature-title">{t('onboardingZenFeat1Title')}</div>
+                    <p className="onboarding-feature-desc">{t('onboardingZenFeat1Desc')}</p>
+                  </div>
+                  <div className="onboarding-feature-card">
+                    <div className="onboarding-feature-title">{t('onboardingZenFeat2Title')}</div>
+                    <p className="onboarding-feature-desc">{t('onboardingZenFeat2Desc')}</p>
+                  </div>
+                  <div className="onboarding-feature-card">
+                    <div className="onboarding-feature-title">{t('onboardingZenFeat3Title')}</div>
+                    <p className="onboarding-feature-desc">{t('onboardingZenFeat3Desc')}</p>
+                  </div>
+                </div>
+              </>
+            ) : slide.id === 'toolbox' ? (
+              /* Step 5: Core Studio Capabilities Showcase */
+              <>
+                <div className="onboarding-welcome-copy">
+                  <h1
+                    ref={headingRef}
+                    id={titleId}
+                    tabIndex={-1}
+                    className="onboarding-welcome-title"
+                  >
+                    {t(slide.titleKey)}
+                  </h1>
+                  <p className="onboarding-welcome-desc">{t(slide.descKey)}</p>
+                </div>
+
+                <div className="onboarding-toolbox-grid">
+                  <article className="onboarding-toolbox-card">
+                    <div className="onboarding-toolbox-art" aria-hidden="true">
+                      <div className="countdown-illustration-glyph" data-accent={accentColor} />
+                    </div>
+                    <h2 className="onboarding-toolbox-title">{t('onboardingTool1Title')}</h2>
+                    <p className="onboarding-toolbox-desc">{t('onboardingTool1Desc')}</p>
+                  </article>
+
+                  <article className="onboarding-toolbox-card">
+                    <div className="onboarding-toolbox-art" aria-hidden="true">
+                      <div className="whats-new-custom-study-glyph" data-accent={accentColor} />
+                    </div>
+                    <h2 className="onboarding-toolbox-title">{t('onboardingTool2Title')}</h2>
+                    <p className="onboarding-toolbox-desc">{t('onboardingTool2Desc')}</p>
+                  </article>
+
+                  <article className="onboarding-toolbox-card">
+                    <div className="onboarding-toolbox-art" aria-hidden="true">
+                      <div className="vacation-illustration-glyph" data-accent={accentColor} />
+                    </div>
+                    <h2 className="onboarding-toolbox-title">{t('onboardingTool3Title')}</h2>
+                    <p className="onboarding-toolbox-desc">{t('onboardingTool3Desc')}</p>
+                  </article>
+                </div>
+              </>
+            ) : (
+              /* Steps 2 & 3: Streamlined Live Preview + Focused Controls */
+              <>
+                <div className="onboarding-welcome-copy">
+                  <h1
+                    ref={headingRef}
+                    id={titleId}
+                    tabIndex={-1}
+                    className="onboarding-welcome-title"
+                  >
+                    {t(slide.titleKey)}
+                  </h1>
+                  {slide.id !== 'atmosphere' && (
+                    <p className="onboarding-welcome-desc">{t(slide.descKey)}</p>
+                  )}
+                </div>
+
+                {/* Step Controls Strip — Above Preview for Natural Top-Down Flow */}
+                {slide.id === 'atmosphere' ? (
+                  <div className="onboarding-controls-bar">
+                    <fieldset className="onboarding-theme-fieldset">
+                      <legend className="sr-only">{t('settingsThemeModeTitle')}</legend>
+                      <div className="onboarding-theme-row">
+                        {themeModes.map((opt) => {
+                          const active = theme === opt.id;
+                          return (
+                            <label
+                              key={opt.id}
+                              data-selected={active ? 'true' : 'false'}
+                              className="onboarding-choice-pill"
+                            >
+                              <input
+                                type="radio"
+                                name="onboarding-theme-mode"
+                                value={opt.id}
+                                checked={active}
+                                onChange={() => {
+                                  runThemeViewTransition(() => {
+                                    appActions.setTheme(opt.id);
+                                  });
+                                }}
+                                className="sr-only"
+                              />
+                              <ThemeModeMiniGlyph mode={opt.id} />
+                              <span className="truncate">{opt.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </fieldset>
+
+                    <span className="onboarding-controls-sep" aria-hidden="true" />
+
+                    <div
+                      role="radiogroup"
+                      aria-labelledby={accentLabelId}
+                      className="onboarding-accent-row"
+                    >
+                      <span id={accentLabelId} className="sr-only">
+                        {t('settingsThemeColorTitle')}
+                      </span>
+                      {ACCENT_COLOR_LIST.map((a) => {
+                        const active = accentColor === a.id;
+                        const modeScale = isDark ? a.dark : a.light;
+                        const fullLabel = t(`accentName_${a.id}` as TranslationKey);
+                        const paperLabel = t(`accentAtmoPaper_${a.id}` as TranslationKey);
+                        const tooltipText = `${fullLabel} · ${paperLabel}`;
+                        return (
+                          <Tooltip key={a.id} variant="compact" content={tooltipText}>
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              aria-label={tooltipText}
+                              data-selected={active ? 'true' : 'false'}
+                              onClick={() => {
+                                runThemeViewTransition(() => {
+                                  appActions.setAccentColor(a.id);
+                                });
+                              }}
+                              style={{ '--swatch-color': modeScale.brand } as React.CSSProperties}
+                              className="onboarding-accent-swatch"
+                            >
+                              {active && (
+                                <CheckIcon
+                                  className="w-3.5 h-3.5 text-white"
+                                  strokeWidth={2.7}
+                                />
+                              )}
+                            </button>
+                          </Tooltip>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <fieldset className="onboarding-answer-fieldset">
+                    <legend className="sr-only">{t('settingsAnswerButtonsTitle')}</legend>
+                    <div className="onboarding-answer-cards">
+                      <label
+                        data-selected={answerButtonMode === 'binary' ? 'true' : 'false'}
+                        className="onboarding-answer-card"
+                      >
+                        <input
+                          type="radio"
+                          name="onboarding-answer-mode"
+                          value="binary"
+                          checked={answerButtonMode === 'binary'}
+                          onChange={() => {
+                            void appActions.updatePreferences({ answerButtonMode: 'binary' });
+                          }}
+                          className="sr-only"
+                        />
+                        <div className="onboarding-answer-card-head">
+                          <span className="onboarding-answer-card-title">
+                            {t('answerButtonsBinary')}
+                          </span>
+                          <span className="onboarding-rec-badge">
+                            {t('onboardingRecommendedTag')}
+                          </span>
+                        </div>
+                        {isMac && (
+                          <span className="onboarding-answer-card-hint">
+                            {t('onboardingMacSwipeHint')}
+                          </span>
+                        )}
+                      </label>
+
+                      <label
+                        data-selected={answerButtonMode === 'four' ? 'true' : 'false'}
+                        className="onboarding-answer-card"
+                      >
+                        <input
+                          type="radio"
+                          name="onboarding-answer-mode"
+                          value="four"
+                          checked={answerButtonMode === 'four'}
+                          onChange={() => {
+                            void appActions.updatePreferences({ answerButtonMode: 'four' });
+                          }}
+                          className="sr-only"
+                        />
+                        <div className="onboarding-answer-card-head">
+                          <span className="onboarding-answer-card-title">
+                            {t('answerButtonsFour')}
+                          </span>
+                        </div>
+                        <span className="onboarding-answer-card-hint">
+                          {`${t('rateAgain')} · ${t('rateHard')} · ${t('rateGood')} · ${t('rateEasy')}`}
+                        </span>
+                      </label>
+                    </div>
+                  </fieldset>
+                )}
 
                 {/* Live Studio Preview Window (Minimal, Calm, Zero Noise) */}
                 <div className="onboarding-preview-frame" aria-hidden="true">
@@ -533,144 +744,6 @@ export const OnboardingModal: React.FC = () => {
                     </div>
                   )}
                 </div>
-
-                {/* Step Controls Strip */}
-                {slide.id === 'atmosphere' ? (
-                  <div className="onboarding-controls-bar">
-                    <fieldset className="onboarding-theme-fieldset">
-                      <legend className="sr-only">{t('settingsThemeModeTitle')}</legend>
-                      <div className="onboarding-theme-row">
-                        {themeModes.map((opt) => {
-                          const active = theme === opt.id;
-                          return (
-                            <label
-                              key={opt.id}
-                              data-selected={active ? 'true' : 'false'}
-                              className="onboarding-choice-pill"
-                            >
-                              <input
-                                type="radio"
-                                name="onboarding-theme-mode"
-                                value={opt.id}
-                                checked={active}
-                                onChange={() => {
-                                  runThemeViewTransition(() => {
-                                    appActions.setTheme(opt.id);
-                                  });
-                                }}
-                                className="sr-only"
-                              />
-                              <ThemeModeMiniGlyph mode={opt.id} />
-                              <span className="truncate">{opt.label}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </fieldset>
-
-                    <span className="onboarding-controls-sep" aria-hidden="true" />
-
-                    <div
-                      role="radiogroup"
-                      aria-labelledby={accentLabelId}
-                      className="onboarding-accent-row"
-                    >
-                      <span id={accentLabelId} className="sr-only">
-                        {t('settingsThemeColorTitle')}
-                      </span>
-                      {ACCENT_COLOR_LIST.map((a) => {
-                        const active = accentColor === a.id;
-                        const modeScale = isDark ? a.dark : a.light;
-                        const fullLabel = t(`accentName_${a.id}` as TranslationKey);
-                        const paperLabel = t(`accentAtmoPaper_${a.id}` as TranslationKey);
-                        const tooltipText = `${fullLabel} · ${paperLabel}`;
-                        return (
-                          <Tooltip key={a.id} variant="compact" content={tooltipText}>
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={active}
-                              aria-label={tooltipText}
-                              data-selected={active ? 'true' : 'false'}
-                              onClick={() => {
-                                runThemeViewTransition(() => {
-                                  appActions.setAccentColor(a.id);
-                                });
-                              }}
-                              style={{ '--swatch-color': modeScale.brand } as React.CSSProperties}
-                              className="onboarding-accent-swatch"
-                            >
-                              {active && (
-                                <CheckIcon
-                                  className="w-3.5 h-3.5 text-white"
-                                  strokeWidth={2.7}
-                                />
-                              )}
-                            </button>
-                          </Tooltip>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : (
-                  <fieldset className="onboarding-answer-fieldset">
-                    <legend className="sr-only">{t('settingsAnswerButtonsTitle')}</legend>
-                    <div className="onboarding-answer-cards">
-                      <label
-                        data-selected={answerButtonMode === 'binary' ? 'true' : 'false'}
-                        className="onboarding-answer-card"
-                      >
-                        <input
-                          type="radio"
-                          name="onboarding-answer-mode"
-                          value="binary"
-                          checked={answerButtonMode === 'binary'}
-                          onChange={() => {
-                            void appActions.updatePreferences({ answerButtonMode: 'binary' });
-                          }}
-                          className="sr-only"
-                        />
-                        <div className="onboarding-answer-card-head">
-                          <span className="onboarding-answer-card-title">
-                            {t('answerButtonsBinary')}
-                          </span>
-                          <span className="onboarding-rec-badge">
-                            {t('onboardingRecommendedTag')}
-                          </span>
-                        </div>
-                        {isMac && (
-                          <span className="onboarding-answer-card-hint">
-                            {t('onboardingMacSwipeHint')}
-                          </span>
-                        )}
-                      </label>
-
-                      <label
-                        data-selected={answerButtonMode === 'four' ? 'true' : 'false'}
-                        className="onboarding-answer-card"
-                      >
-                        <input
-                          type="radio"
-                          name="onboarding-answer-mode"
-                          value="four"
-                          checked={answerButtonMode === 'four'}
-                          onChange={() => {
-                            void appActions.updatePreferences({ answerButtonMode: 'four' });
-                          }}
-                          className="sr-only"
-                        />
-                        <div className="onboarding-answer-card-head">
-                          <span className="onboarding-answer-card-title">
-                            {t('answerButtonsFour')}
-                          </span>
-                        </div>
-                        <span className="onboarding-answer-card-hint">
-                          {`${t('rateAgain')} · ${t('rateHard')} · ${t('rateGood')} · ${t('rateEasy')}`}
-                        </span>
-                      </label>
-                    </div>
-                  </fieldset>
-                )}
               </>
             )}
           </div>
@@ -698,7 +771,7 @@ export const OnboardingModal: React.FC = () => {
                   onClick={() => navigateToStep(activeIndexRef.current + 1)}
                   className="onboarding-welcome-btn onboarding-welcome-btn--primary"
                 >
-                  <span>{t('onboardingNextStepBtn')}</span>
+                  <span>{t('whatsNewNextBtn')}</span>
                   <ChevronRightIcon
                     className="w-3.5 h-3.5 shrink-0 rtl:scale-x-[-1]"
                     strokeWidth={2.2}
@@ -706,28 +779,7 @@ export const OnboardingModal: React.FC = () => {
                 </button>
               )}
 
-              {isLast && finishMode === 'study' && (
-                <>
-                  <button
-                    type="button"
-                    data-onboarding-action="explore"
-                    onClick={dismissOnboarding}
-                    className="onboarding-welcome-btn onboarding-welcome-btn--secondary"
-                  >
-                    {t('onboardingEnterWorkspaceBtn')}
-                  </button>
-                  <button
-                    type="button"
-                    data-onboarding-action="start-study"
-                    onClick={handleStartStudy}
-                    className="onboarding-welcome-btn onboarding-welcome-btn--primary"
-                  >
-                    {t('onboardingStartStudyBtn')}
-                  </button>
-                </>
-              )}
-
-              {isLast && finishMode === 'explore' && (
+              {isLast && (
                 <button
                   type="button"
                   data-onboarding-action="enter-workspace"
@@ -736,27 +788,6 @@ export const OnboardingModal: React.FC = () => {
                 >
                   {t('onboardingEnterWorkspaceBtn')}
                 </button>
-              )}
-
-              {isLast && finishMode === 'empty' && (
-                <>
-                  <button
-                    type="button"
-                    data-onboarding-action="create-card"
-                    onClick={handleCreateFirstCard}
-                    className="onboarding-welcome-btn onboarding-welcome-btn--secondary"
-                  >
-                    {t('onboardingCreateFirstCardBtn')}
-                  </button>
-                  <button
-                    type="button"
-                    data-onboarding-action="import-apkg"
-                    onClick={handleImportApkg}
-                    className="onboarding-welcome-btn onboarding-welcome-btn--primary"
-                  >
-                    {t('onboardingImportApkgBtn')}
-                  </button>
-                </>
               )}
             </div>
           </footer>

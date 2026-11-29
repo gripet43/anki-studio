@@ -609,6 +609,7 @@ export const DashboardView: React.FC = () => {
           <GreetingVignette
             accentColor={accentColor}
             isDark={isDark}
+            syncing={isSyncPending}
             allDone={!isInitialSyncing && totalPending === 0 && dashboard.todayStats.completed > 0}
           />
         </div>

@@ -49,20 +49,20 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
 
 | ID | 名称 | Light `--brand` | Dark `--brand` | 浅色纸感氛围 (`data-accent`) | 插画包 (`IllustrationPackId`) |
 |---|---|---|---|---|---|
-| `indigo`（默认） | 经典蓝 · Studio Blue | `#3076C3` | `#3E8AD9` | 净白默认画布（`#F4F4F6` / `#FFFFFF`） | `unified`（伴读小猫 Anko，默认开启、可关闭） |
-| `emerald` | 松石绿 · Sage | `#247A4F` | `#359A67` | 温润鼠尾暖纸（`#F3F2EC` / `#FCFBF8`） | `unified`（伴读小猫 Anko，随主题色染色） |
-| `cyan` | 雾海蓝 · Ocean | `#2B7ABF` | `#3783C6` | 晴空微雾纸（`#EEF3F7` / `#FAFDFE`） | `unified`（伴读小猫 Anko，随主题色染色） |
-| `rose` | 赤陶粉 · Rose | `#C44D6C` | `#CB5775` | 晨雾柔粉纸（`#F5F1F2` / `#FFFCFD`） | `unified`（伴读小猫 Anko，随主题色染色） |
-| `amber` | 琥珀金 · Ochre | `#9F5915` | `#CA7F33` | 暖棉手账纸（`#F5F1E9` / `#FFFDF8`） | `unified`（伴读小猫 Anko，随主题色染色） |
-| `teal` | 峡湾青 · Fjord | `#1D757A` | `#2A9298` | 清岚淡青和纸（`#EDF2F1` / `#FAFDFC`） | `unified`（伴读小猫 Anko，随主题色染色） |
-| `violet` | 暮光紫 · Iris | `#7A50B6` | `#865EC2` | 星尘暮光纸（`#F2F1F7` / `#FDFCFF`） | `unified`（伴读小猫 Anko，随主题色染色） |
-| `slate` | 石墨灰 · Graphite | `#475569` | `#64748B` | 晨雾墨韵纸（`#F0F1F4` / `#FAFAFC`） | `unified`（伴读小猫 Anko，随主题色染色） |
+| `indigo`（默认） | 经典蓝 · Studio Blue | `#3076C3` | `#3E8AD9` | 净白默认画布（`#F4F4F6` / `#FFFFFF`） | `unified`（伴读小猫 Coco，默认开启、可关闭） |
+| `emerald` | 松石绿 · Sage | `#247A4F` | `#359A67` | 温润鼠尾暖纸（`#F3F2EC` / `#FCFBF8`） | `unified`（伴读小猫 Coco，随主题色染色） |
+| `cyan` | 雾海蓝 · Ocean | `#2B7ABF` | `#3783C6` | 晴空微雾纸（`#EEF3F7` / `#FAFDFE`） | `unified`（伴读小猫 Coco，随主题色染色） |
+| `rose` | 赤陶粉 · Rose | `#C44D6C` | `#CB5775` | 晨雾柔粉纸（`#F5F1F2` / `#FFFCFD`） | `unified`（伴读小猫 Coco，随主题色染色） |
+| `amber` | 琥珀金 · Ochre | `#9F5915` | `#CA7F33` | 暖棉手账纸（`#F5F1E9` / `#FFFDF8`） | `unified`（伴读小猫 Coco，随主题色染色） |
+| `teal` | 峡湾青 · Fjord | `#1D757A` | `#2A9298` | 清岚淡青和纸（`#EDF2F1` / `#FAFDFC`） | `unified`（伴读小猫 Coco，随主题色染色） |
+| `violet` | 暮光紫 · Iris | `#7A50B6` | `#865EC2` | 星尘暮光纸（`#F2F1F7` / `#FDFCFF`） | `unified`（伴读小猫 Coco，随主题色染色） |
+| `slate` | 石墨灰 · Graphite | `#475569` | `#64748B` | 晨雾墨韵纸（`#F0F1F4` / `#FAFAFC`） | `unified`（伴读小猫 Coco，随主题色染色） |
 
 > **注意**：`index.css` 根节点上的 `#5B5BD6` 仅作为静态 CSS 兜底，实际运行时均由 `themeTokens.ts` 的 `indigo`（`#3076C3`）或其他所选强调色覆盖。
 
-### 2.6 伴读小猫「安扣（Anko）」视觉圣经与防跑偏铁律
+### 2.6 伴读小猫「Coco」视觉圣经与防跑偏铁律
 
-全站所有主题色共用同一套伴读小猫 **Anko（安扣）** 单色线稿插画（通过 CSS `mask-image` 随 `var(--brand-text)` 动态染色）。为杜绝不同场景画风割裂或出现违和的“萌系笑脸猫”，**任何新增或修改安扣插画的任务必须严格遵守以下规范**：
+全站所有主题色共用同一套伴读小猫 **Coco** 单色线稿插画（通过 CSS `mask-image` 随 `var(--brand-text)` 动态染色）。为杜绝不同场景画风割裂或出现违和的“萌系笑脸猫”，**任何新增或修改 Coco 插画的任务必须严格遵守以下规范**：
 
 1. **视觉基准锚点（必看）**：动笔或生成前，必须先用视觉工具查看已有基准定稿图：
    - [`frontend/src/assets/illustrations/greeting/greeting-unified-2x.png`](../frontend/src/assets/illustrations/greeting/greeting-unified-2x.png)
@@ -71,12 +71,12 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
    - **画风**：稚拙手绘黑色记号笔/针管笔简笔线稿（David Shrigley 风格），线条略带手作质朴感、留白克制、轮廓简练（绝非圆润光滑的二次元矢量插画）。**毛发清爽原则**：猫身体内部保持干净纯白留白（**禁止**在额头、胸口、肚皮、四肢内部画杂乱的短毛碎线/排线造成“脏感”），仅在外轮廓的头顶、脸颊与尾巴保留少量轻巧的小毛簇以体现呆萌特色。
    - **眼镜**：**超大细线圆框眼镜，镜框宽度明显大于猫脸两颊**；镜腿简短平直或微倾（**禁止**画成艺术花体/卷曲打结镜腿）。
    - **眼睛与鼻子**：极小实心黑豆豆眼（打盹/闭眼态用极简微弯或平直线）+ 极小黑点/短横鼻头。
-   - **嘴巴（最高红线）**：**始终保持呆萌、不笑的倒 V 形小嘴（`^`）**。哪怕在庆祝、禅修、喝茶场景下，安扣也靠动作和道具表达情绪，面部维持标志性的冷幽默呆萌表情。
+   - **嘴巴（最高红线）**：**始终保持呆萌、不笑的倒 V 形小嘴（`^`）**。哪怕在庆祝、禅修、喝茶场景下，Coco 也靠动作和道具表达情绪，面部维持标志性的冷幽默呆萌表情。
 3. **严格禁止的反例（一票否决）**：
    - **严禁笑脸嘴**：禁止出现 `ω` / `w` / 上扬弧线微笑嘴、张嘴大笑或吐舌。
    - **严禁画风漂移**：禁止画成日系萌宠、毛茸茸大蓬松尾巴、大实心三角鼻、腮红或粗细变化剧烈的卡通矢量画。
 4. **标准提示词锚点（生成新场景时必须沿用）**：
-   > Naive minimalist black felt-tip ink doodle on pure white background, David Shrigley-inspired scruffy hand-drawn cat named Anko with slightly messy short fur and spiky ears, wearing oversized thin round wire-frame glasses wider than its cheeks with simple straight arms, tiny solid black dot eyes, tiny dot nose, and a deadpan unsmiling inverted-V (`^`) mouth. Strictly NO smiling `w` or `ω` mouth, NO anime/kawaii style, NO curled glasses arms, NO shading, NO gray tones, pure black ink lines only.
+   > Naive minimalist black felt-tip ink doodle on pure white background, David Shrigley-inspired scruffy hand-drawn cat named Coco with slightly messy short fur and spiky ears, wearing oversized thin round wire-frame glasses wider than its cheeks with simple straight arms, tiny solid black dot eyes, tiny dot nose, and a deadpan unsmiling inverted-V (`^`) mouth. Strictly NO smiling `w` or `ω` mouth, NO anime/kawaii style, NO curled glasses arms, NO shading, NO gray tones, pure black ink lines only.
 5. **验收与资源管线规范**：
    - 生成后**必须视觉逐张复核**嘴巴、眼镜比例与画风，确认零笑脸、零跑偏后再入库。
    - 统一提取为纯黑透明 Alpha 蒙版，按 `1x`/`2x` 尺寸输出为 **4-bit 索引透明 PNG（ColorType 3，16 级 Alpha 调色板）**，禁止直接入库未经压缩的 32-bit RGBA 大图。

@@ -36,20 +36,34 @@ export function hasIllustrationPack(
 export interface GreetingVignetteProps extends IllustrationProps {
   /** 今日待办已全部清空且今日完成过复习时切换为「下班喝茶猫」彩蛋形态 */
   allDone?: boolean;
+  /** 正在同步合集或加载本地数据时切换为「小猫翻书」帧动画形态 */
+  syncing?: boolean;
 }
 
 /**
  * 位点 A · 首页问候右侧水印插画（Placement A · 贴合问候语向中部留白渐变淡出，避开长昵称重叠）。
  * 所有 8 套配色（含经典蓝）均共用统一伴读小猫插画，仅受「显示插画」开关控制；
- * 今日任务全部完成后自动切换为合书捧茶的「下班猫」彩蛋。
+ * 同步中播放 4 帧手绘翻书动画；今日任务全部完成后自动切换为合书捧茶的「下班猫」彩蛋。
  */
 export const GreetingVignette: React.FC<GreetingVignetteProps> = ({
   accentColor,
   enabled,
   allDone = false,
+  syncing = false,
 }) => {
   const { showIllustrations } = useAppStore();
   if (!(enabled ?? showIllustrations)) return null;
+
+  const glyphClasses = [
+    'greeting-watermark-glyph',
+    syncing
+      ? 'greeting-watermark-glyph--syncing'
+      : allDone
+      ? 'greeting-watermark-glyph--done'
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <div
@@ -57,9 +71,10 @@ export const GreetingVignette: React.FC<GreetingVignetteProps> = ({
       aria-hidden="true"
     >
       <div
-        className={`greeting-watermark-glyph${allDone ? ' greeting-watermark-glyph--done' : ''}`}
+        className={glyphClasses}
         data-accent={accentColor}
-        data-done={allDone ? 'true' : 'false'}
+        data-done={!syncing && allDone ? 'true' : 'false'}
+        data-syncing={syncing ? 'true' : 'false'}
       />
     </div>
   );

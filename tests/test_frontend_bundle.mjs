@@ -2346,10 +2346,10 @@ assert(
   'OnboardingModal must render as a 3-step full-screen welcome canvas (Welcome arrival -> streamlined Dashboard preview -> Reviewer preview) without heatmap/footer clutter, with Skip/Esc, dynamic finish CTA, and Settings About replay in source and compiled web/'
 );
 
-// Anko (安扣) unified illustration asset guardrail:
+// Coco unified illustration asset guardrail:
 // Every non-zen unified PNG under frontend/src/assets/illustrations/ must be a 4-bit indexed-alpha
 // monochrome mask (bitDepth=4, colorType=3), preventing raw unverified 32-bit RGBA AI outputs from
-// slipping into the repo; AGENTS.md and DESIGN_SYSTEM.md must also keep the Anko visual red lines.
+// slipping into the repo; AGENTS.md and DESIGN_SYSTEM.md must also keep the Coco visual red lines.
 const illustrationsRoot = path.resolve(ADDON_ROOT, 'frontend/src/assets/illustrations');
 const walkPngs = (dir, acc = []) => {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -2363,30 +2363,30 @@ const walkPngs = (dir, acc = []) => {
   }
   return acc;
 };
-const ankoPngs = walkPngs(illustrationsRoot);
-assert(ankoPngs.length >= 30, `Expected >= 30 unified Anko illustration PNGs, got ${ankoPngs.length}`);
-for (const pngPath of ankoPngs) {
+const cocoPngs = walkPngs(illustrationsRoot);
+assert(cocoPngs.length >= 30, `Expected >= 30 unified Coco illustration PNGs, got ${cocoPngs.length}`);
+for (const pngPath of cocoPngs) {
   const buf = fs.readFileSync(pngPath);
   const rel = path.relative(illustrationsRoot, pngPath);
   assert(
     buf.length > 26 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47,
-    `Anko guardrail: invalid PNG signature in ${rel}`
+    `Coco guardrail: invalid PNG signature in ${rel}`
   );
   const bitDepth = buf[24];
   const colorType = buf[25];
   assert(
     bitDepth === 4 && colorType === 3,
-    `Anko guardrail: ${rel} must be a 4-bit indexed-alpha monochrome mask (bitDepth=4, colorType=3), got bitDepth=${bitDepth}, colorType=${colorType}. Follow docs/DESIGN_SYSTEM.md §2.6!`
+    `Coco guardrail: ${rel} must be a 4-bit indexed-alpha monochrome mask (bitDepth=4, colorType=3), got bitDepth=${bitDepth}, colorType=${colorType}. Follow docs/DESIGN_SYSTEM.md §2.6!`
   );
 }
 const agentsMdSrc = readText(path.resolve(ADDON_ROOT, 'AGENTS.md'));
 const designSystemMdSrc = readText(path.resolve(ADDON_ROOT, 'docs/DESIGN_SYSTEM.md'));
 assert(
-  agentsMdSrc.includes('安扣（Anko）') &&
+  agentsMdSrc.includes('伴读小猫「Coco」') &&
     agentsMdSrc.includes('严禁画成笑脸') &&
-    designSystemMdSrc.includes('### 2.6 伴读小猫「安扣（Anko）」视觉圣经与防跑偏铁律') &&
+    designSystemMdSrc.includes('### 2.6 伴读小猫「Coco」视觉圣经与防跑偏铁律') &&
     designSystemMdSrc.includes('倒 V 形小嘴'),
-  'Anko guardrail: AGENTS.md and docs/DESIGN_SYSTEM.md must retain the Anko character visual red lines'
+  'Coco guardrail: AGENTS.md and docs/DESIGN_SYSTEM.md must retain the Coco character visual red lines'
 );
 
 // v1.8.5 Windows Qt6 WebEngine anti-flicker static guardrails:

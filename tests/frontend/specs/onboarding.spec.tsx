@@ -106,10 +106,10 @@ test('shouldAutoOpenOnboarding only opens for pending fresh installs and locks o
   );
 });
 
-test('ONBOARDING_SLIDES defines 3 focused steps (welcome -> atmosphere -> rhythm) and completeOnboardingModal marks both Onboarding and WhatsNew complete', () => {
+test('ONBOARDING_SLIDES defines 5 focused steps (welcome -> atmosphere -> rhythm -> zen -> toolbox) and completeOnboardingModal marks both Onboarding and WhatsNew complete', () => {
   eq(
     ONBOARDING_SLIDES.map((s) => s.id),
-    ['welcome', 'atmosphere', 'rhythm']
+    ['welcome', 'atmosphere', 'rhythm', 'zen', 'toolbox']
   );
 
   const prev = getAppState();
@@ -182,11 +182,11 @@ test('OnboardingModal renders 3-step full-screen welcome arrival with Begin CTA,
         openHtml.includes(translate('zh-CN', 'onboardingBadge')) &&
         openHtml.includes(translate('zh-CN', 'onboardingWelcomeDesc')) &&
         openHtml.includes(translate('zh-CN', 'onboardingBeginBtn')) &&
-        openHtml.includes('onboarding-hero-rings') &&
+        !openHtml.includes('onboarding-hero-rings') &&
         openHtml.includes('onboarding-welcome-btn--ink'),
-      'Step 1 renders brand greeting, welcome description, monochrome ink Begin button, concentric rings, and Skip button'
+      'Step 1 renders brand greeting, welcome description, monochrome ink Begin button without concentric rings, and Skip button'
     );
-    equal((openHtml.match(/onboarding-dot-btn/g) || []).length, 3, 'renders 3 pagination dots');
+    equal((openHtml.match(/onboarding-dot-btn/g) || []).length, 5, 'renders 5 pagination dots');
     doesNotMatch(openHtml, /\btitle="/, 'OnboardingModal must not render raw HTML title= attributes');
 
     setAppState({ resolvedLang: 'ar' });
