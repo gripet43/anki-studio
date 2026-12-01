@@ -90,10 +90,10 @@ export function buildPrimaryStatsInsight(
     };
   }
 
-  // 2. Selected-period retention noticeably below target (or < 82%)
+  // 2. Selected-period retention noticeably below target
   if (trActive && trActive.total >= 20) {
     const target = summary?.desiredRetention ?? 90;
-    if (trActive.rate < Math.min(82, target - 6)) {
+    if (trActive.rate < target - 6) {
       return {
         kind: 'retention_low',
         tone: 'warning',
@@ -130,17 +130,15 @@ export function buildPrimaryStatsInsight(
   }
 
   // 4. Positive reinforcement with golden hour + newly matured cards
-  if (summary?.bestHour || periodMatured > 0) {
-    const bestHourStr = summary?.bestHour
-      ? `${String(summary.bestHour.hourNum).padStart(2, '0')}:00`
-      : '';
+  if (summary?.bestHour && summary.bestHour.count > 0) {
+    const bestHourStr = `${String(summary.bestHour.hourNum).padStart(2, '0')}:00`;
     return {
       kind: 'steady_golden',
       tone: 'success',
       actionKind: null,
       params: {
         hour: bestHourStr,
-        accuracy: summary?.bestHour?.accuracy ?? Math.round(trActive?.rate ?? 0),
+        accuracy: summary.bestHour.accuracy ?? Math.round(trActive?.rate ?? 0),
         matured: periodMatured,
       },
     };

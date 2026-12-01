@@ -178,6 +178,8 @@ test('buildPrimaryStatsInsight reads selectedPeriod and newlyMaturedInPeriod whe
 });
 
 import { stepRovingIndex } from '../../../frontend/src/hooks/useChartRovingFocus';
+import { compareDeckHealthRows, getRetentionTone } from '../../../frontend/src/components/stats/StatsView';
+import type { DeckHealthRow } from '../../../frontend/src/bridge/pycmd';
 
 section('useChartRovingFocus · roving keyboard step calculation');
 
@@ -192,4 +194,78 @@ test('stepRovingIndex handles LTR, RTL, Home, End, clamping, and empty counts', 
   equal(stepRovingIndex(2, 'ArrowLeft', 5, true), 3);
   equal(stepRovingIndex(0, 'ArrowRight', 0, false), null);
   equal(stepRovingIndex(2, 'Enter', 5, false), null);
+});
+
+test('getRetentionTone distinguishes 0.0% danger from null neutral and compareDeckHealthRows keeps small samples last', () => {
+  equal(getRetentionTone(null, 90), 'neutral');
+  equal(getRetentionTone(Number.NaN, 90), 'neutral');
+  equal(getRetentionTone(0, 90), 'danger');
+  equal(getRetentionTone(85, 90), 'warning');
+  equal(getRetentionTone(91, 90), 'success');
+
+  const mkRow = (id: string, total: number, rate: number): DeckHealthRow => ({
+    deckId: id,
+    deckName: `Deck ${id}`,
+    totalCards: 50,
+    matureCards: 20,
+    maturePct: 40,
+    periodReviews: total,
+    againRate: 10,
+    dueNext7d: 5,
+    desiredRetention: 90,
+    trueRetention: { pass: Math.round((total * rate) / 100), total, rate },
+  });
+
+  const rows = [mkRow('lowSample', 5, 100), mkRow('mid', 20, 82), mkRow('high', 30, 95)];
+  const asc = [...rows].sort((a, b) => compareDeckHealthRows(a, b, { key: 'trueRetention', dir: 'asc' }));
+  const desc = [...rows].sort((a, b) => compareDeckHealthRows(a, b, { key: 'trueRetention', dir: 'desc' }));
+  equal(asc[0].deckId, 'mid');
+  equal(asc[1].deckId, 'high');
+  equal(asc[2].deckId, 'lowSample', 'insufficient sample (--) must stay last on ascending sort');
+  equal(desc[0].deckId, 'high');
+  equal(desc[1].deckId, 'mid');
+  equal(desc[2].deckId, 'lowSample', 'insufficient sample (--) must stay last on descending sort');
+});
+
+test('buildPrimaryStatsInsight respects high desiredRetention and suppresses steady_golden without bestHour', () => {
+  const highTargetLowRet = makeStats({
+    trueRetention: {
+      last30d: {
+        young: { pass: 44, total: 50, rate: 88.0 },
+        mature: { pass: 88, total: 100, rate: 88.0 },
+        overall: { pass: 132, total: 150, rate: 88.0 },
+      },
+      allTime: {
+        young: { pass: 44, total: 50, rate: 88.0 },
+        mature: { pass: 88, total: 100, rate: 88.0 },
+        overall: { pass: 132, total: 150, rate: 88.0 },
+      },
+    },
+    summary: {
+      deckId: '10',
+      newlyMatured7d: 5,
+      newlyMatured30d: 20,
+      reviewsThisWeek: 120,
+      reviewsLastWeek: 100,
+      focusMinutesThisWeek: 30,
+      desiredRetention: 95,
+      bestHour: { hour: '21:00', hourNum: 21, count: 48, accuracy: 94 },
+    },
+  });
+  const insight = buildPrimaryStatsInsight(highTargetLowRet, { selectedDeckId: '10' });
+  equal(insight?.kind, 'retention_low');
+
+  const noBestHour = makeStats({
+    summary: {
+      deckId: 'all',
+      newlyMatured7d: 10,
+      newlyMatured30d: 25,
+      reviewsThisWeek: 80,
+      reviewsLastWeek: 60,
+      focusMinutesThisWeek: 25,
+      desiredRetention: 90,
+      bestHour: null,
+    },
+  });
+  equal(buildPrimaryStatsInsight(noBestHour, { selectedDeckId: 'all' }), null);
 });

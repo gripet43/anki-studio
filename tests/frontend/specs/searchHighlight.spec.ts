@@ -20,6 +20,10 @@ test('extractSearchHighlightTerms parses multi-word, quoted phrases, and skips A
     ['photosynthesis']
   );
   assert.deepEqual(extractSearchHighlightTerms('*记忆* (遗忘曲线)'), ['遗忘曲线', '记忆']);
+  assert.deepEqual(
+    extractSearchHighlightTerms('(deck:English) (-dog) (OR) alpha'),
+    ['alpha']
+  );
 });
 
 test('highlightHtmlSearchTerms highlights case-insensitively across English and CJK text', () => {
@@ -49,6 +53,12 @@ test('highlightHtmlSearchTerms skips KaTeX math blocks, ruby <rt>, and existing 
   assert.ok(res.includes('<span class="anki-math-inline"><span class="katex"><span>x</span></span></span>'));
   assert.ok(res.includes('<rt>かんじ</rt>'));
   assert.ok(res.includes('和 <mark class="library-search-mark">x</mark> 轴'));
+
+  // Unclosed <rt> inside </ruby> must not suppress highlighting for text that follows </ruby>
+  const unclosedRuby = '<p><ruby>漢字<rt>かんじ</ruby> x 轴</p>';
+  const resRuby = highlightHtmlSearchTerms(unclosedRuby, 'x かん');
+  assert.ok(resRuby.includes('<rt>かんじ</ruby>'));
+  assert.ok(resRuby.includes('<mark class="library-search-mark">x</mark> 轴'));
 
   const alreadyMarked = '<p><mark>hello</mark> hello</p>';
   assert.equal(

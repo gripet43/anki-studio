@@ -256,6 +256,10 @@ def create_ankiaddon_package() -> Path:
             raise RuntimeError("Packaged bundle is missing web/index.html; refusing to emit a broken add-on")
 
         os.replace(staging_archive, output_archive)
+        if output_archive.parent == ADDON_ROOT:
+            for old_pkg in ADDON_ROOT.glob("anki_modern_os*.ankiaddon"):
+                if old_pkg.name != output_archive.name:
+                    old_pkg.unlink(missing_ok=True)
     except Exception:
         if staging_archive.exists():
             staging_archive.unlink()

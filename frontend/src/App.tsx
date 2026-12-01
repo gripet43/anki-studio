@@ -70,6 +70,7 @@ export const App: React.FC = () => {
     onboardingCompletedId,
     studyGoalsModalOpen,
     inlineEditing,
+    scratchpadOpen,
     supportPrompt,
     supportPromptTaskCompleted,
     dashboard,
@@ -640,7 +641,7 @@ export const App: React.FC = () => {
 
       const typing = isTypingTarget(e.target);
 
-      // Cmd/Ctrl + Shift + Z: Toggle Zen Mode (blocked while typing or inside modals/inline edit)
+      // Cmd/Ctrl + Shift + Z: Toggle Zen Mode (blocked while typing, scratchpad active, or inside modals/inline edit)
       if (
         (e.metaKey || e.ctrlKey) &&
         !e.altKey &&
@@ -650,6 +651,7 @@ export const App: React.FC = () => {
         if (
           !typing &&
           !inlineEditing &&
+          !scratchpadOpen &&
           !cmdKOpen &&
           !quickAddOpen &&
           !editingCardData &&
@@ -793,6 +795,7 @@ export const App: React.FC = () => {
     zenMode,
     inReviewMode,
     inlineEditing,
+    scratchpadOpen,
     cmdKOpen,
     quickAddOpen,
     editingCardData,

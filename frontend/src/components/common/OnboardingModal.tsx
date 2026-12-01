@@ -94,7 +94,10 @@ export const OnboardingModal: React.FC = () => {
   const [stepDir, setStepDir] = useState<'none' | 'forward' | 'backward'>('none');
   const titleId = useId();
   const accentLabelId = useId();
+  const containerRef = useRef<HTMLElement | null>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const accentBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const wasOpenRef = useRef(false);
   const prevIndexRef = useRef(0);
   const activeIndexRef = useRef(0);
@@ -167,7 +170,7 @@ export const OnboardingModal: React.FC = () => {
     [isRtl, totalSteps]
   );
 
-  // Reset to Welcome step whenever the welcome screen opens freshly
+  // Reset to Welcome step and manage focus save/restore when opening/closing
   useEffect(() => {
     if (onboardingModalOpen) {
       if (!wasOpenRef.current) {
@@ -175,9 +178,26 @@ export const OnboardingModal: React.FC = () => {
         prevIndexRef.current = 0;
         setStepDir('none');
         setActiveIndex(0);
+        if (typeof document !== 'undefined') {
+          previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
+          const canMoveFocus =
+            typeof document.hasFocus !== 'function' || document.hasFocus();
+          if (canMoveFocus) {
+            requestAnimationFrame(() => {
+              headingRef.current?.focus({ preventScroll: true });
+            });
+          }
+        }
       }
       wasOpenRef.current = true;
     } else {
+      if (wasOpenRef.current) {
+        const prevEl = previouslyFocusedRef.current;
+        previouslyFocusedRef.current = null;
+        if (prevEl && prevEl.isConnected && typeof prevEl.focus === 'function') {
+          prevEl.focus({ preventScroll: true });
+        }
+      }
       wasOpenRef.current = false;
     }
   }, [onboardingModalOpen]);
@@ -200,10 +220,37 @@ export const OnboardingModal: React.FC = () => {
     }
   }, [onboardingModalOpen, clampedIndex]);
 
-  // Keyboard support: Escape skips immediately; ArrowLeft / ArrowRight switch steps
+  // Keyboard support: Escape skips immediately; Tab trapped inside onboarding; ArrowLeft / ArrowRight switch steps
   useEffect(() => {
     if (!onboardingModalOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') {
+        const container = containerRef.current;
+        if (!container) return;
+        const focusables = Array.from(
+          container.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          headingRef.current?.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || !container.contains(active)) {
+            e.preventDefault();
+            last.focus({ preventScroll: true });
+          }
+        } else if (!active || active === last || !container.contains(active)) {
+          e.preventDefault();
+          first.focus({ preventScroll: true });
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         if (isTypingTarget(e.target)) return;
         e.preventDefault();
@@ -241,6 +288,9 @@ export const OnboardingModal: React.FC = () => {
 
   return (
     <section
+      ref={containerRef}
+      role="dialog"
+      aria-modal="true"
       aria-labelledby={titleId}
       data-state={effectivePresenceState}
       data-step={slide.id}
@@ -479,7 +529,7 @@ export const OnboardingModal: React.FC = () => {
                       <span id={accentLabelId} className="sr-only">
                         {t('settingsThemeColorTitle')}
                       </span>
-                      {ACCENT_COLOR_LIST.map((a) => {
+                      {ACCENT_COLOR_LIST.map((a, swatchIdx) => {
                         const active = accentColor === a.id;
                         const modeScale = isDark ? a.dark : a.light;
                         const fullLabel = t(`accentName_${a.id}` as TranslationKey);
@@ -488,15 +538,36 @@ export const OnboardingModal: React.FC = () => {
                         return (
                           <Tooltip key={a.id} variant="compact" content={tooltipText}>
                             <button
+                              ref={(el) => {
+                                accentBtnRefs.current[swatchIdx] = el;
+                              }}
                               type="button"
                               role="radio"
                               aria-checked={active}
                               aria-label={tooltipText}
+                              tabIndex={active ? 0 : -1}
                               data-selected={active ? 'true' : 'false'}
                               onClick={() => {
                                 runThemeViewTransition(() => {
                                   appActions.setAccentColor(a.id);
                                 });
+                              }}
+                              onKeyDown={(e) => {
+                                let delta = 0;
+                                if (e.key === 'ArrowRight') delta = isRtl ? -1 : 1;
+                                else if (e.key === 'ArrowLeft') delta = isRtl ? 1 : -1;
+                                else if (e.key === 'ArrowDown') delta = 1;
+                                else if (e.key === 'ArrowUp') delta = -1;
+                                else return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                const total = ACCENT_COLOR_LIST.length;
+                                const nextIdx = (swatchIdx + delta + total) % total;
+                                const next = ACCENT_COLOR_LIST[nextIdx];
+                                runThemeViewTransition(() => {
+                                  appActions.setAccentColor(next.id);
+                                });
+                                accentBtnRefs.current[nextIdx]?.focus();
                               }}
                               style={{ '--swatch-color': modeScale.brand } as React.CSSProperties}
                               className="onboarding-accent-swatch"

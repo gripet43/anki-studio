@@ -292,8 +292,10 @@ export const DashboardView: React.FC = () => {
   );
 
   const isVacationActive = Boolean(dashboard.vacation?.isActive);
-  const vacDays = Math.max(1, dashboard.vacation?.days || 1);
-  const vacRemaining = Math.max(1, dashboard.vacation?.remainingDays || 1);
+  const rawVacDays = Number(dashboard.vacation?.days);
+  const rawVacRemaining = Number(dashboard.vacation?.remainingDays);
+  const vacDays = Math.max(1, Number.isFinite(rawVacDays) ? rawVacDays : 1);
+  const vacRemaining = Math.max(1, Number.isFinite(rawVacRemaining) ? rawVacRemaining : 1);
   const vacPct = Math.min(1, Math.max(0.12, vacRemaining / vacDays));
   const vacDashoffset = circumference * (1 - vacPct);
 

@@ -77,6 +77,7 @@ function makeLibraryCard(
     difficultyLevel: 'medium',
     stability: 4,
     intervalDays: 4,
+    mastery: 50,
     reps: 2,
     lapses: 0,
     suspended: false,

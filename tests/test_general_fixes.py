@@ -1050,4 +1050,44 @@ class TestTrackASmartDarkModeCss(unittest.TestCase):
         bg_image = ".card { color: black; background: url('_paper.png'); }"
         self.assertEqual(classify_card_css_dark_mode(bg_image), "light-only")
 
+    def test_track_a_css_classifier_and_rewriter_edge_cases(self):
+        from anki_modern_os.bridge.media_utils import (
+            build_card_css,
+            classify_card_css_dark_mode,
+            scope_card_css,
+        )
+
+        # 1. .nightMode-btn must NOT match .nightMode identifier boundary
+        btn_css = ".card { color: #222; } .nightMode-btn { color: red; background: #eee; }"
+        self.assertEqual(classify_card_css_dark_mode(btn_css), "light-only")
+        scoped_btn = scope_card_css(btn_css, ".anki-native-card", enable_dark_mode=True)
+        self.assertIn(".anki-native-card .nightMode-btn", scoped_btn)
+        self.assertNotIn(" -btn", scoped_btn)
+
+        # 2. :not(.nightMode, .foo) preserves .foo without night inversion
+        not_list_css = ".card:not(.nightMode, .foo) { box-shadow: none; } .nightMode .card { background: #111; color: #eee; }"
+        self.assertEqual(classify_card_css_dark_mode(not_list_css), "dark-aware")
+        scoped_not = build_card_css(not_list_css, "")
+        self.assertIn("html:not(.dark) .anki-native-card .card:not(.foo)", scoped_not)
+
+        # 3. :is(.nightMode, .custom-dark) .text splits into valid night & custom branches
+        is_mixed_css = ":is(.nightMode, .custom-dark) .text { color: #e2e8f0; }"
+        self.assertEqual(classify_card_css_dark_mode(is_mixed_css), "dark-aware")
+        scoped_is = scope_card_css(is_mixed_css, ".anki-native-card", enable_dark_mode=True)
+        self.assertIn(".dark .anki-native-card .text", scoped_is)
+        self.assertIn(".anki-native-card :is(.custom-dark) .text", scoped_is)
+        self.assertNotIn(":is(,", scoped_is)
+
+        # 4. .nightMode :is(h1, h2) preserves descendant space before :is(...)
+        desc_pseudo_css = ".nightMode :is(h1, h2) { color: #f8fafc; }"
+        scoped_desc = scope_card_css(desc_pseudo_css, ".anki-native-card", enable_dark_mode=True)
+        self.assertIn(".dark .anki-native-card :is(h1, h2){", scoped_desc)
+
+        # 5. Quoted braces/semicolons/commas inside content strings never corrupt rule scanning
+        quoted_css = '.card::before { content: "{hello, }"; color: #111; } .nightMode .card { background: #111; color: #eee; }'
+        self.assertEqual(classify_card_css_dark_mode(quoted_css), "dark-aware")
+        scoped_quoted = scope_card_css(quoted_css, ".anki-native-card", enable_dark_mode=True)
+        self.assertIn('content: "{hello, }"', scoped_quoted)
+        self.assertIn(".dark .anki-native-card .card{", scoped_quoted)
+
 

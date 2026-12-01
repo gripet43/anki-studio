@@ -92,13 +92,18 @@ export function extractSearchHighlightTerms(rawQuery: string | undefined | null)
     let candidate = tok.value;
 
     if (!tok.quoted) {
-      if (BOOLEAN_OPERATORS.has(candidate.toLowerCase())) continue;
-      if (ANKI_META_SEARCH_PREFIX_RE.test(candidate)) continue;
-      const fieldMatch = FIELD_SCOPED_PREFIX_RE.exec(candidate);
+      let unwrapped = candidate.trim();
+      while (unwrapped.startsWith('(')) unwrapped = unwrapped.slice(1);
+      while (unwrapped.endsWith(')')) unwrapped = unwrapped.slice(0, -1);
+      unwrapped = unwrapped.trim();
+      if (!unwrapped || unwrapped.startsWith('-')) continue;
+      if (BOOLEAN_OPERATORS.has(unwrapped.toLowerCase())) continue;
+      if (ANKI_META_SEARCH_PREFIX_RE.test(unwrapped)) continue;
+      const fieldMatch = FIELD_SCOPED_PREFIX_RE.exec(unwrapped);
       if (fieldMatch) {
         candidate = fieldMatch[1].replace(/^"|"$/g, '').trim();
       } else {
-        candidate = stripWrappingParensAndWildcards(candidate);
+        candidate = stripWrappingParensAndWildcards(unwrapped);
       }
     } else {
       candidate = candidate.trim();
@@ -239,7 +244,14 @@ export function highlightHtmlSearchTerms(
     const tagLower = tagMatch[1].toLowerCase();
 
     if (isEnd) {
-      if (skipStack.length > 0 && skipStack[skipStack.length - 1] === tagLower) {
+      if (tagLower === 'ruby') {
+        while (
+          skipStack.length > 0 &&
+          (skipStack[skipStack.length - 1] === 'rt' || skipStack[skipStack.length - 1] === 'rp')
+        ) {
+          skipStack.pop();
+        }
+      } else if (skipStack.length > 0 && skipStack[skipStack.length - 1] === tagLower) {
         skipStack.pop();
       }
       continue;
@@ -249,10 +261,16 @@ export function highlightHtmlSearchTerms(
     if (isSelfClosing) continue;
 
     if (skipStack.length > 0) {
-      if (skipStack[skipStack.length - 1] === tagLower) {
-        skipStack.push(tagLower);
+      const top = skipStack[skipStack.length - 1];
+      // HTML5 auto-closes `<rt>`/`<rp>` when a sibling ruby annotation tag starts
+      if ((top === 'rt' || top === 'rp') && (tagLower === 'rt' || tagLower === 'rp' || tagLower === 'rb' || tagLower === 'rtc')) {
+        skipStack.pop();
+      } else {
+        if (top === tagLower) {
+          skipStack.push(tagLower);
+        }
+        continue;
       }
-      continue;
     }
 
     if (SKIP_SUBTREE_TAGS.has(tagLower)) {

@@ -1667,6 +1667,7 @@ ${preloadScriptTags}
       k.toLowerCase() === 'e' ||
       (!e.metaKey && !e.ctrlKey && !e.altKey && k.toLowerCase() === 's') ||
       ((e.metaKey || e.ctrlKey) && (
+        (!e.shiftKey && !e.altKey && k.toLowerCase() === 'd') ||
         k.toLowerCase() === 'z' ||
         k.toLowerCase() === 'i' ||
         /^[0-7]$/.test(k) ||

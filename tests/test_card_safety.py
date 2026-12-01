@@ -334,9 +334,9 @@ class CardSafetyRoundTripTest(unittest.TestCase):
             self.assertEqual(res["data"]["vacation"]["shiftedCardCount"], 10000)
             self.assertLess(shift_elapsed, 3.0, f"10k shift took too long: {shift_elapsed:.2f}s")
 
-            # Backup must be non-blocking (wait_for_completion=False).
+            # Pre-write backup must finish synchronously before bulk card mutations start.
             self.assertTrue(env.col.backup_calls)
-            self.assertFalse(env.col.backup_calls[-1]["wait_for_completion"])
+            self.assertTrue(env.col.backup_calls[-1]["wait_for_completion"])
 
             # Sidecar snapshot must be used so config/meta.json stays tiny.
             vac_state = env.cfg["vacation_state"]
@@ -435,6 +435,289 @@ class CardSafetyRoundTripTest(unittest.TestCase):
         conn.execute("UPDATE cards SET data = '' WHERE id = 6002")
         conn.commit()
         self.assertEqual(verify_restoration(env.col, snap), ["6002"])
+
+    def test_12_vacation_shift_mid_batch_failure_rolls_back_committed_chunks_and_limits(self):
+        """P0-1: A mid-batch failure in _shift_due_cards must roll back committed chunks and deck limits."""
+        import anki_modern_os.bridge.vacation_service as vs
+
+        env = SafetyEnv(92, 0)
+        conn = env.col.conn
+        for idx in range(12):
+            nid, cid = 7000 + idx, 8000 + idx
+            conn.execute(
+                "INSERT INTO notes VALUES (?, ?, 1, 0, 0, '', 'Q\x1fA', 'Q', 0, 0, '')",
+                (nid, f"p01-guid-{idx}"),
+            )
+            conn.execute(
+                "INSERT INTO cards VALUES (?, ?, 1, 0, 0, 0, 2, 2, ?, 10, 2500, 3, 0, 0, 0, 0, 0, '')",
+                (cid, nid, 398 + idx),
+            )
+        conn.commit()
+        before = env.snap()
+
+        orig_chunk = vs.BATCH_UPDATE_CHUNK
+        orig_update_cards = env.col.update_cards
+        shift_calls = 0
+
+        def flaky_update_cards(cards):
+            nonlocal shift_calls
+            shift_calls += 1
+            if shift_calls == 2:
+                raise RuntimeError("injected chunk 2 I/O failure")
+            return orig_update_cards(cards)
+
+        env.col.update_cards = flaky_update_cards
+        vs.BATCH_UPDATE_CHUNK = 5
+        try:
+            res = env.call("set_vacation", {
+                "days": 4,
+                "freezeNewCards": True,
+                "shiftReviewCards": True,
+                "freezeStreak": True,
+            })
+        finally:
+            vs.BATCH_UPDATE_CHUNK = orig_chunk
+
+        data = res["data"]
+        self.assertFalse(data["success"])
+        self.assertTrue(data["rolledBack"])
+        self.assertEqual(data["rolledBackCardCount"], 5)
+        self.assertFalse(env.cfg.get("vacation_state", {}).get("active", False))
+        self.assertEqual(env.cfg.get("vacation_history", []), [])
+        self.assertEqual(env.cfg.get("vacation_frozen_dates", []), [])
+
+        d = compare(before, env.snap())
+        self.assertEqual(d["cards_changed"], [])
+        self.assertFalse(d["deck_limits_changed"])
+
+    def test_13_vacation_shift_unrecoverable_rollback_preserves_snapshot(self):
+        """P0-1: If rollback itself also fails after chunk 1 committed, preserve snapshot for later cancel."""
+        import anki_modern_os.bridge.vacation_service as vs
+
+        env = SafetyEnv(93, 0)
+        conn = env.col.conn
+        for idx in range(12):
+            nid, cid = 7100 + idx, 8100 + idx
+            conn.execute(
+                "INSERT INTO notes VALUES (?, ?, 1, 0, 0, '', 'Q\x1fA', 'Q', 0, 0, '')",
+                (nid, f"p01b-guid-{idx}"),
+            )
+            conn.execute(
+                "INSERT INTO cards VALUES (?, ?, 1, 0, 0, 0, 2, 2, ?, 10, 2500, 3, 0, 0, 0, 0, 0, '')",
+                (cid, nid, 398 + idx),
+            )
+        conn.commit()
+        before = env.snap()
+
+        orig_chunk = vs.BATCH_UPDATE_CHUNK
+        orig_update_cards = env.col.update_cards
+        orig_update_card = env.col.update_card
+        call_num = 0
+
+        def fail_chunk2_and_rollback(cards):
+            nonlocal call_num
+            call_num += 1
+            if call_num == 1:
+                return orig_update_cards(cards)
+            raise RuntimeError("persistent DB write lock")
+
+        def fail_single_update(card):
+            raise RuntimeError("persistent DB write lock")
+
+        env.col.update_cards = fail_chunk2_and_rollback
+        env.col.update_card = fail_single_update
+        vs.BATCH_UPDATE_CHUNK = 5
+        try:
+            res = env.call("set_vacation", {
+                "days": 3,
+                "freezeNewCards": False,
+                "shiftReviewCards": True,
+                "freezeStreak": False,
+            })
+        finally:
+            vs.BATCH_UPDATE_CHUNK = orig_chunk
+
+        data = res["data"]
+        self.assertFalse(data["success"])
+        self.assertFalse(data["rolledBack"])
+        self.assertTrue(data["partialSaved"])
+        self.assertEqual(data["unrecoveredCount"], 5)
+        self.assertEqual(len(env.cfg["vacation_state"]["shifted_card_snapshot"]), 5)
+
+        # Once DB write lock clears, cancel_vacation restores the 5 committed cards cleanly.
+        env.col.update_cards = orig_update_cards
+        env.col.update_card = orig_update_card
+        recovered = env.call("cancel_vacation", {})["data"]
+        self.assertTrue(recovered["success"])
+        self.assertEqual(recovered["restoredCardCount"], 5)
+        self.assertEqual(compare(before, env.snap())["cards_changed"], [])
+
+    def test_14_cancel_vacation_failure_preserves_sidecar_snapshot_and_never_flattens_future_cards(self):
+        """P0-2: cancel_vacation failure must keep sidecar snapshot and never call set_due_date('0')."""
+        import tempfile
+        import anki_modern_os.bridge.vacation_service as vs
+
+        with tempfile.TemporaryDirectory(prefix="anki_p02_snap_") as snap_dir:
+            env = SafetyEnv(94, 0)
+            env.router.vacation_service._snapshots_dir_override = snap_dir
+            conn = env.col.conn
+            due_values = [395, 400, 405, 430, 460, 490, 520, 550, 580, 610]
+            for idx, due_val in enumerate(due_values):
+                nid, cid = 7200 + idx, 8200 + idx
+                conn.execute(
+                    "INSERT INTO notes VALUES (?, ?, 1, 0, 0, '', 'Q\x1fA', 'Q', 0, 0, '')",
+                    (nid, f"p02-guid-{idx}"),
+                )
+                conn.execute(
+                    "INSERT INTO cards VALUES (?, ?, 1, 0, 0, 0, 2, 2, ?, 15, 2500, 4, 0, 0, 0, 0, 0, '')",
+                    (cid, nid, due_val),
+                )
+            conn.commit()
+            before = env.snap()
+
+            orig_inline = vs.INLINE_SNAPSHOT_LIMIT
+            vs.INLINE_SNAPSHOT_LIMIT = 5
+            try:
+                started = env.call("set_vacation", {
+                    "days": 5,
+                    "freezeNewCards": False,
+                    "shiftReviewCards": True,
+                    "freezeStreak": False,
+                })["data"]
+            finally:
+                vs.INLINE_SNAPSHOT_LIMIT = orig_inline
+
+            self.assertTrue(started["success"])
+            snap_name = env.cfg["vacation_state"]["shifted_snapshot_file"]
+            self.assertTrue(snap_name)
+            snap_file = Path(snap_dir) / snap_name
+            self.assertTrue(snap_file.is_file())
+
+            # (a) Collection unavailable -> abort cancel, keep active=True & keep sidecar file.
+            svc = env.router.vacation_service
+            orig_col_getter = svc._get_col
+            svc._get_col = lambda: None
+            try:
+                res_no_col = svc.cancel_vacation({})
+            finally:
+                svc._get_col = orig_col_getter
+            self.assertFalse(res_no_col["success"])
+            self.assertTrue(env.cfg["vacation_state"]["active"])
+            self.assertEqual(env.cfg["vacation_state"]["shifted_snapshot_file"], snap_name)
+            self.assertTrue(snap_file.is_file())
+
+            # (b) Schedule write error during cancel -> keep sidecar file & never flatten via set_due_date("0").
+            orig_update_cards = env.col.update_cards
+            orig_update_card = env.col.update_card
+            orig_set_due_date = env.col.sched.set_due_date
+            set_due_date_calls = []
+
+            def tracked_set_due_date(cids, expr):
+                set_due_date_calls.append((list(cids), expr))
+                return orig_set_due_date(cids, expr)
+
+            env.col.sched.set_due_date = tracked_set_due_date
+            env.col.update_cards = lambda _cards: (_ for _ in ()).throw(RuntimeError("write error"))
+            env.col.update_card = lambda _card: (_ for _ in ()).throw(RuntimeError("write error"))
+            res_fail = env.call("cancel_vacation", {})["data"]
+            self.assertFalse(res_fail["success"])
+            self.assertFalse(res_fail["cardRestoreOk"])
+            self.assertTrue(env.cfg["vacation_state"]["active"])
+            self.assertEqual(env.cfg["vacation_state"]["shifted_snapshot_file"], snap_name)
+            self.assertTrue(snap_file.is_file())
+            self.assertEqual(
+                set_due_date_calls,
+                [],
+                "cancel_vacation must never flatten future cards via set_due_date",
+            )
+            # Future card 8209 (orig 610 -> shifted 615) must remain untouched at 615.
+            self.assertEqual(conn.execute("SELECT due FROM cards WHERE id = 8209").fetchone()[0], 615)
+
+            # (c) Retry once writes succeed -> restores byte-for-byte & cleans up sidecar file.
+            env.col.update_cards = orig_update_cards
+            env.col.update_card = orig_update_card
+            res_ok = env.call("cancel_vacation", {})["data"]
+            self.assertTrue(res_ok["success"])
+            self.assertTrue(res_ok["cardRestoreOk"])
+            self.assertEqual(res_ok["restoredCardCount"], 10)
+            self.assertFalse(env.cfg["vacation_state"]["active"])
+            self.assertEqual(env.cfg["vacation_state"]["shifted_snapshot_file"], "")
+            self.assertFalse(snap_file.exists())
+            self.assertEqual(compare(before, env.snap())["cards_changed"], [])
+
+    def test_15_sidecar_snapshot_security_atomicity_and_filtered_skip(self):
+        """Sidecar snapshots use atomic unique writes, reject symlinks/traversal, and skip odid!=0 cards."""
+        import os
+        import tempfile
+        from pathlib import Path
+        import anki_modern_os.bridge.vacation_service as vs
+
+        with tempfile.TemporaryDirectory(prefix="anki_sidecar_sec_") as snap_dir:
+            outside_file = Path(snap_dir).parent / "outside_secret.json"
+            outside_file.write_text('{"1":[10,5,2]}', encoding="utf-8")
+            try:
+                svc = vs.VacationService(col_getter=lambda: None, snapshots_dir=snap_dir)
+                fname1 = svc._save_vacation_snapshot("vac1", {"1": {"due": 10, "ivl": 5, "queue": 2}})
+                fname2 = svc._save_vacation_snapshot("vac1", {"1": {"due": 10, "ivl": 5, "queue": 2}})
+                self.assertIsNotNone(fname1)
+                self.assertIsNotNone(fname2)
+                self.assertNotEqual(fname1, fname2)
+                loaded = svc._load_vacation_snapshot({"shifted_snapshot_file": fname1})
+                self.assertEqual(loaded, {"1": {"due": 10, "ivl": 5, "queue": 2}})
+                self.assertEqual(list(Path(snap_dir).glob(".*.tmp")), [])
+
+                # Traversal must return empty and leave outside file untouched
+                self.assertEqual(svc._load_vacation_snapshot({"shifted_snapshot_file": "../outside_secret.json"}), {})
+                svc._cleanup_vacation_snapshot({"shifted_snapshot_file": "../outside_secret.json"})
+                self.assertTrue(outside_file.is_file())
+
+                # Symlink inside snapshots_dir pointing outside must be rejected
+                sym_path = Path(snap_dir) / "evil.json"
+                try:
+                    os.symlink(outside_file, sym_path)
+                    has_symlink = True
+                except OSError:
+                    has_symlink = False
+                if has_symlink:
+                    self.assertEqual(svc._load_vacation_snapshot({"shifted_snapshot_file": "evil.json"}), {})
+                    svc._cleanup_vacation_snapshot({"shifted_snapshot_file": "evil.json"})
+                    self.assertTrue(outside_file.is_file())
+
+                # Filtered-deck card (`odid != 0`) must be skipped cleanly without failing restore
+                class _FakeCard:
+                    def __init__(self, cid, due, ivl, queue, odid=0):
+                        self.id = cid
+                        self.due = due
+                        self.ivl = ivl
+                        self.queue = queue
+                        self.odid = odid
+
+                class _FakeCol:
+                    def __init__(self):
+                        self.cards = {1: _FakeCard(1, 20, 5, 2, odid=0), 2: _FakeCard(2, 1, 5, 2, odid=99)}
+                        self.updated = []
+
+                    def get_card(self, cid):
+                        return self.cards[cid]
+
+                    def update_cards(self, batch):
+                        self.updated.extend([c.id for c in batch])
+
+                col = _FakeCol()
+                restored, failed, missing = svc._restore_card_schedule_detailed(
+                    col,
+                    {
+                        "1": {"due": 10, "ivl": 5, "queue": 2},
+                        "2": {"due": 12, "ivl": 5, "queue": 2},
+                    },
+                )
+                self.assertEqual(restored, 1)
+                self.assertEqual(failed, [])
+                self.assertEqual(missing, ["2"])
+                self.assertEqual(col.updated, [1])
+                self.assertEqual(col.cards[2].due, 1)
+            finally:
+                outside_file.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

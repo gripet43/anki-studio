@@ -214,6 +214,8 @@ export const LibraryView: React.FC = () => {
     icuModalOpen,
     customStudyModalOpen,
     supportPromptModalOpen,
+    whatsNewModalOpen,
+    onboardingModalOpen,
     studyGoalsModalOpen,
     decks,
     theme,
@@ -672,6 +674,8 @@ export const LibraryView: React.FC = () => {
         icuModalOpen ||
         customStudyModalOpen ||
         supportPromptModalOpen ||
+        whatsNewModalOpen ||
+        onboardingModalOpen ||
         studyGoalsModalOpen ||
         Boolean(document.querySelector('dialog[open]'));
       if (hasGlobalOverlay) return;
@@ -761,6 +765,8 @@ export const LibraryView: React.FC = () => {
     icuModalOpen,
     customStudyModalOpen,
     supportPromptModalOpen,
+    whatsNewModalOpen,
+    onboardingModalOpen,
     studyGoalsModalOpen,
     librarySelectionMode,
     activeBatchModal,
@@ -2384,11 +2390,18 @@ export const LibraryView: React.FC = () => {
                                       stroke={masteryColor}
                                       strokeDasharray="37.7"
                                       strokeDashoffset={
-                                        37.7 * (1 - Math.min(100, Math.max(0, card.mastery)) / 100)
+                                        37.7 *
+                                        (1 -
+                                          (Number.isFinite(card.mastery)
+                                            ? Math.min(100, Math.max(0, card.mastery))
+                                            : 0) /
+                                            100)
                                       }
                                     />
                                   </svg>
-                                  <span className="num">{card.mastery}%</span>
+                                  <span className="num">
+                                    {Number.isFinite(card.mastery) ? Math.round(card.mastery) : 0}%
+                                  </span>
                                 </span>
                               </Tooltip>
                             </div>

@@ -180,6 +180,31 @@ class TestStatisticsPhase1(unittest.TestCase):
         self.assertEqual(math["dueNext7d"], 1)
         self.assertEqual(math["desiredRetention"], 85.0)
 
+    def test_true_retention_separates_yesterday_and_today_floor_buckets(self):
+        """P1-2: Reviews within 24h before today_start and within today must occupy distinct day buckets."""
+        today_start_sec = self.cutoff - 86400
+        yesterday_ms = (today_start_sec - 600) * 1000
+        today_ms = (today_start_sec + 600) * 1000
+
+        # Card 3 (deck 11, child of deck 10, no prior revlog) had an Again yesterday and a Good today.
+        self.conn.executemany(
+            "INSERT INTO revlog VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (yesterday_ms, 3, 1, 10, 5, 8000, 1),
+                (today_ms, 3, 3, 15, 10, 9000, 1),
+            ],
+        )
+        res = self.svc.get_statistics({"language": "en", "deckId": "10", "period": "7d"})
+        # 2d_ago (card 1 + card 2, both Good), yesterday (card 3 Again), today (card 3 Good) = 4 first-daily events (3 pass).
+        sel = res["trueRetention"]["selectedPeriod"]["overall"]
+        self.assertEqual(sel["total"], 4)
+        self.assertEqual(sel["pass"], 3)
+
+        global_res = self.svc.get_statistics({"language": "en", "deckId": "all", "period": "7d"})
+        eng_row = next(r for r in global_res["deckComparison"] if r["deckId"] == "10")
+        self.assertEqual(eng_row["trueRetention"]["total"], 4)
+        self.assertEqual(eng_row["trueRetention"]["rate"], 75.0)
+
 
 if __name__ == "__main__":
     unittest.main()

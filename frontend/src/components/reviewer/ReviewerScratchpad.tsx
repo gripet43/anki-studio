@@ -553,14 +553,41 @@ export const ReviewerScratchpadOverlay: React.FC<ReviewerScratchpadOverlayProps>
   const activeStrokeRef = useRef<ScratchpadStroke | null>(null);
   const isPointerDownRef = useRef(false);
   const erasedIdsRef = useRef<Set<number>>(new Set());
+  const lastEraserPtRef = useRef<ScratchpadPoint | null>(null);
+  const lastDprRef = useRef<number>(1);
   const nextStrokeIdRef = useRef(1);
+
+  const syncCanvasDimensions = useCallback((): boolean => {
+    const host = hostRef.current;
+    const canvas = canvasRef.current;
+    if (!host || !canvas) return false;
+    const rect = host.getBoundingClientRect();
+    const w = Math.max(1, Math.floor(rect.width));
+    const h = Math.max(1, Math.floor(rect.height));
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const targetW = Math.round(w * dpr);
+    const targetH = Math.round(h * dpr);
+    const changed =
+      canvas.width !== targetW || canvas.height !== targetH || lastDprRef.current !== dpr;
+    lastDprRef.current = dpr;
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+    }
+    return changed;
+  }, []);
 
   const redrawAll = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    if (lastDprRef.current !== dpr) {
+      syncCanvasDimensions();
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
     for (const s of strokes) {
@@ -570,37 +597,47 @@ export const ReviewerScratchpadOverlay: React.FC<ReviewerScratchpadOverlayProps>
     if (activeStrokeRef.current) {
       drawSingleStroke(ctx, activeStrokeRef.current, isDark, brandHex);
     }
-  }, [strokes, isDark, brandHex]);
+  }, [strokes, isDark, brandHex, syncCanvasDimensions]);
 
   const syncCanvasSize = useCallback(() => {
-    const host = hostRef.current;
-    const canvas = canvasRef.current;
-    if (!host || !canvas) return;
-    const rect = host.getBoundingClientRect();
-    const w = Math.max(1, Math.floor(rect.width));
-    const h = Math.max(1, Math.floor(rect.height));
-    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    const targetW = Math.round(w * dpr);
-    const targetH = Math.round(h * dpr);
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
-    }
+    syncCanvasDimensions();
     redrawAll();
-  }, [redrawAll]);
+  }, [syncCanvasDimensions, redrawAll]);
+
+  useEffect(() => {
+    if (!open) {
+      isPointerDownRef.current = false;
+      activeStrokeRef.current = null;
+      lastEraserPtRef.current = null;
+      erasedIdsRef.current.clear();
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!presence.mounted) return;
     syncCanvasSize();
     const host = hostRef.current;
-    if (!host || typeof ResizeObserver === 'undefined') return;
+    const onWinResize = () => syncCanvasSize();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', onWinResize);
+    }
+    if (!host || typeof ResizeObserver === 'undefined') {
+      return () => {
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('resize', onWinResize);
+        }
+      };
+    }
     const ro = new ResizeObserver(() => {
       syncCanvasSize();
     });
     ro.observe(host);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', onWinResize);
+      }
+    };
   }, [presence.mounted, syncCanvasSize]);
 
   useEffect(() => {
@@ -627,6 +664,7 @@ export const ReviewerScratchpadOverlay: React.FC<ReviewerScratchpadOverlayProps>
 
     if (tool === 'eraser') {
       erasedIdsRef.current.clear();
+      lastEraserPtRef.current = pt;
       let hitAny = false;
       for (const s of strokes) {
         if (hitTestScratchpadStroke(s, pt.x, pt.y)) {
@@ -654,13 +692,22 @@ export const ReviewerScratchpadOverlay: React.FC<ReviewerScratchpadOverlayProps>
     const pt = getLocalPoint(e);
 
     if (tool === 'eraser') {
+      const prevPt = lastEraserPtRef.current ?? pt;
+      const dist = Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y);
+      const steps = Math.max(1, Math.ceil(dist / 8));
       let hitNew = false;
-      for (const s of strokes) {
-        if (!erasedIdsRef.current.has(s.id) && hitTestScratchpadStroke(s, pt.x, pt.y)) {
-          erasedIdsRef.current.add(s.id);
-          hitNew = true;
+      for (let step = 1; step <= steps; step++) {
+        const ratio = step / steps;
+        const sx = prevPt.x + (pt.x - prevPt.x) * ratio;
+        const sy = prevPt.y + (pt.y - prevPt.y) * ratio;
+        for (const s of strokes) {
+          if (!erasedIdsRef.current.has(s.id) && hitTestScratchpadStroke(s, sx, sy)) {
+            erasedIdsRef.current.add(s.id);
+            hitNew = true;
+          }
         }
       }
+      lastEraserPtRef.current = pt;
       if (hitNew) redrawAll();
       return;
     }
@@ -685,6 +732,7 @@ export const ReviewerScratchpadOverlay: React.FC<ReviewerScratchpadOverlayProps>
     } catch {}
 
     if (tool === 'eraser') {
+      lastEraserPtRef.current = null;
       const removed = Array.from(erasedIdsRef.current);
       erasedIdsRef.current.clear();
       if (removed.length > 0) {
@@ -704,7 +752,13 @@ export const ReviewerScratchpadOverlay: React.FC<ReviewerScratchpadOverlayProps>
     const scroller = scrollContainerRef?.current;
     if (!scroller) return;
     if (e.deltaY !== 0) {
-      scroller.scrollTop += e.deltaY;
+      const normalizedDeltaY =
+        e.deltaMode === 1
+          ? e.deltaY * 16
+          : e.deltaMode === 2
+          ? e.deltaY * (scroller.clientHeight || 400)
+          : e.deltaY;
+      scroller.scrollTop += normalizedDeltaY;
     }
   };
 
@@ -759,6 +813,7 @@ export const ReviewerScratchpadOverlay: React.FC<ReviewerScratchpadOverlayProps>
         onPointerMove={handlePointerMove}
         onPointerUp={finishPointer}
         onPointerCancel={finishPointer}
+        onLostPointerCapture={finishPointer}
         className={`block w-full h-full touch-none ${
           tool === 'eraser' ? 'cursor-cell' : 'cursor-crosshair'
         }`}

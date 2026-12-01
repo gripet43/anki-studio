@@ -1357,7 +1357,7 @@ ruby rt {
 
 @media (prefers-reduced-motion: no-preference) {
   .celebration-illustration-stage[data-animated="true"] .celebration-illustration-glyph--hero {
-    animation: celebration-coco-cheer 860ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: celebration-coco-cheer 860ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
   .celebration-illustration-stage[data-animated="true"] .celebration-illustration-glyph--stars-a {
     animation:
@@ -1368,6 +1368,12 @@ ruby rt {
     animation:
       celebration-stars-burst 580ms var(--ease-out) 320ms backwards,
       celebration-stars-twinkle 3.4s ease-in-out 1380ms infinite alternate;
+  }
+  html[data-os="win"] .celebration-illustration-stage[data-animated="true"] .celebration-illustration-glyph--stars-a {
+    animation: celebration-stars-burst 580ms var(--ease-out) 200ms backwards;
+  }
+  html[data-os="win"] .celebration-illustration-stage[data-animated="true"] .celebration-illustration-glyph--stars-b {
+    animation: celebration-stars-burst 580ms var(--ease-out) 320ms backwards;
   }
 }
 
@@ -3555,9 +3561,16 @@ html.zen-vt-exiting::view-transition-new(root) {
   }
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .library-card:not(.library-card--no-flip):not(:focus-within):hover .library-card-face-front::before {
     animation: library-card-hover-progress var(--library-flip-delay) linear forwards;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .library-card-face-front::before {
+    animation: none;
+    opacity: 0;
   }
 }
 
@@ -4368,16 +4381,6 @@ html.zen-vt-exiting::view-transition-new(root) {
   gap: 0.75rem;
 }
 
-.stats-overview-shell:has(.stats-insight-bar) {
-  gap: 0.875rem;
-}
-
-@supports not selector(:has(*)) {
-  .stats-overview-shell.stats-overview-shell--has-insight {
-    gap: 0.875rem;
-  }
-}
-
 .stats-kpi-grid {
   display: grid;
   grid-template-columns: 1fr;
@@ -4595,164 +4598,15 @@ html.zen-vt-exiting::view-transition-new(root) {
   pointer-events: none;
 }
 
-.stats-insight-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.625rem 1rem;
-  padding-block: 0.6875rem;
-  padding-inline: 1rem;
-  border-radius: 0.875rem;
-  border-width: 1px;
-  border-style: solid;
-  border-inline-start-width: 3px;
-}
-
-.stats-insight-bar[data-tone="warning"] {
-  border-inline-start-color: var(--status-warning);
-}
-
-.stats-insight-bar[data-tone="success"] {
-  border-inline-start-color: var(--status-success);
-}
-
-.stats-insight-bar[data-tone="brand"] {
-  border-inline-start-color: var(--brand);
-}
-
-.stats-insight-lead {
-  display: flex;
-  align-items: center;
-  gap: 0.6875rem;
-  min-inline-size: 0;
-  flex: 1 1 16rem;
-}
-
-.stats-insight-icon {
-  inline-size: 1.75rem;
-  block-size: 1.75rem;
-  border-radius: 0.5rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.stats-insight-icon[data-tone="warning"] {
-  background-color: var(--status-warning-soft);
-  color: var(--status-warning-text);
-}
-
-.stats-insight-icon[data-tone="success"] {
-  background-color: var(--status-success-soft);
-  color: var(--status-success-text);
-}
-
-.stats-insight-icon[data-tone="brand"] {
-  background-color: var(--brand-soft);
-  color: var(--brand-text);
-}
-
-.stats-insight-copy {
-  margin: 0;
-  font-size: 0.78125rem;
-  line-height: 1.5;
-  color: var(--text-secondary);
-  max-inline-size: 72ch;
-  text-wrap: pretty;
-}
-
-.stats-insight-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  flex-shrink: 0;
-  margin-inline-start: auto;
-}
-
-.stats-insight-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  min-block-size: 1.75rem;
-  padding-block: 0.25rem;
-  padding-inline: 0.625rem;
-  border-radius: 0.5rem;
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.25;
-  background-color: var(--brand-soft);
-  color: var(--brand-text);
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std);
-}
-
-@media (hover: hover) {
-  .stats-insight-action:hover {
-    background-color: var(--brand-soft-strong);
-  }
-}
-
-.stats-insight-dismiss {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-inline-size: 1.75rem;
-  min-block-size: 1.75rem;
-  border-radius: 0.5rem;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std);
-}
-
-@media (hover: hover) {
-  .stats-insight-dismiss:hover {
-    color: var(--text-primary);
-    background-color: var(--bg-subtle);
-  }
-}
-
-.stats-insight-action:focus-visible,
-.stats-insight-dismiss:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 2px;
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .stats-kpi-meter-fill {
     transition: inline-size var(--dur-draw) var(--ease-out);
   }
-
-  .stats-insight-action svg {
-    transition: transform var(--dur-fast) var(--ease-out);
-  }
-
-  .stats-insight-action:hover svg {
-    transform: translateX(2px);
-  }
-
-  [dir="rtl"] .stats-insight-action:hover svg {
-    transform: translateX(-2px);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .stats-kpi-meter-fill,
-  .stats-insight-action svg {
+  .stats-kpi-meter-fill {
     transition: none;
-  }
-}
-
-@media (pointer: coarse) {
-  .stats-insight-action,
-  .stats-insight-dismiss {
-    min-block-size: 2.75rem;
-    min-inline-size: 2.75rem;
   }
 }
 
@@ -4787,6 +4641,16 @@ html.zen-vt-exiting::view-transition-new(root) {
   white-space: nowrap;
 }
 
+@media (pointer: coarse) {
+  .settings-segmented-bar.stats-period-bar {
+    block-size: auto;
+    min-block-size: 2.75rem;
+  }
+  .stats-period-bar .settings-segmented-option {
+    min-block-size: 2.75rem;
+  }
+}
+
 .stats-chart-card {
   container: stats-chart / inline-size;
 }
@@ -4812,16 +4676,8 @@ html.zen-vt-exiting::view-transition-new(root) {
 @media (forced-colors: active) {
   .stats-kpi-card,
   .stats-kpi-pill,
-  .stats-insight-bar,
-  .stats-insight-icon,
-  .stats-insight-action,
   .stats-kpi-meter {
     border: 1px solid CanvasText;
-  }
-
-  .stats-insight-bar {
-    border-inline-start-width: 3px;
-    border-inline-start-color: Highlight;
   }
 
   .stats-kpi-meter-fill,
@@ -11141,6 +10997,31 @@ dialog.stats-share-dialog[open]::backdrop {
 .stats-share-seg-btn:focus-visible {
   outline: 2px solid var(--brand-text);
   outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.stats-share-dialog,
+  dialog.stats-share-dialog::backdrop,
+  .stats-share-seg-btn {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  dialog.stats-share-dialog,
+  .stats-share-segmented {
+    border: 1px solid ButtonBorder;
+  }
+  .stats-share-seg-btn[data-active="true"] {
+    border: 1px solid Highlight;
+    forced-color-adjust: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .stats-share-seg-btn {
+    min-block-size: 2.75rem;
+  }
 }
 
 dialog.avatar-crop-dialog:modal {

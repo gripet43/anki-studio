@@ -424,7 +424,10 @@ export function stepSwipeWheel(
           state.hapticFiredForSide = side;
           hapticPattern = 'strong';
         }
-      } else if (absRaw < SWIPE_COMMIT_THRESHOLD_PX * SWIPE_HAPTIC_HYSTERESIS_RATIO) {
+      } else if (
+        absRaw < SWIPE_COMMIT_THRESHOLD_PX * SWIPE_HAPTIC_HYSTERESIS_RATIO &&
+        !sameDirVelocity
+      ) {
         state.hapticFiredForSide = null;
       }
     }
@@ -446,7 +449,10 @@ export function stepSwipeWheel(
         state.hapticFiredForSide = 'pull';
         hapticPattern = 'firm';
       }
-    } else if (state.rawY < PULL_FLIP_THRESHOLD_PX * SWIPE_HAPTIC_HYSTERESIS_RATIO) {
+    } else if (
+      state.rawY < PULL_FLIP_THRESHOLD_PX * SWIPE_HAPTIC_HYSTERESIS_RATIO &&
+      state.velocityY <= 0
+    ) {
       state.hapticFiredForSide = null;
     }
   }

@@ -6,7 +6,6 @@
   "theme": "auto",
   "accent_color": "indigo",
   "language": "auto",
-  "collapsed_deck_ids": [],
   "sidebar_collapsed": false,
   "compat_mode": true,
   "card_render_mode": "native",

@@ -257,6 +257,7 @@ export const ReviewerView: React.FC = () => {
     inlineEditing,
     editingField,
     inspectorOpen,
+    scratchpadOpen,
     slashMenuOpen,
     playingAudioFile,
     decks,
@@ -413,7 +414,14 @@ export const ReviewerView: React.FC = () => {
   if (initialScratchpadPrefsRef.current === null) {
     initialScratchpadPrefsRef.current = loadScratchpadPrefs();
   }
-  const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const setScratchpadOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setAppState((prev) => ({
+        scratchpadOpen: typeof next === 'function' ? next(prev.scratchpadOpen) : next,
+      }));
+    },
+    []
+  );
   const [scratchpadTool, setScratchpadTool] = useState<ScratchpadTool>(
     initialScratchpadPrefsRef.current.tool
   );
@@ -499,20 +507,26 @@ export const ReviewerView: React.FC = () => {
   }, []);
 
   const toggleScratchpad = useCallback(() => {
-    setScratchpadOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setAppState({ inspectorOpen: false });
-      }
-      return next;
+    setAppState((prev) => {
+      const next = !prev.scratchpadOpen;
+      return {
+        scratchpadOpen: next,
+        ...(next ? { inspectorOpen: false } : {}),
+      };
     });
   }, []);
 
-  // Auto-exit scratchpad and clear strokes whenever advancing to a different card
+  // Auto-exit scratchpad and clear strokes whenever advancing to a new card instance
   useEffect(() => {
     setScratchpadOpen(false);
     setScratchpadHistory({ past: [], present: [], future: [] });
-  }, [currentCard?.id]);
+  }, [cardInstanceKey, setScratchpadOpen]);
+
+  useEffect(() => {
+    return () => {
+      setAppState({ scratchpadOpen: false });
+    };
+  }, []);
 
   const audioPopoverId = useId();
   const autoFrontSwitchId = useId();
@@ -1681,6 +1695,8 @@ export const ReviewerView: React.FC = () => {
         vacationModalOpen,
         icuModalOpen,
         supportPromptModalOpen,
+        whatsNewModalOpen,
+        onboardingModalOpen,
         studyGoalsModalOpen,
       } = getAppState();
       if (
@@ -1692,6 +1708,8 @@ export const ReviewerView: React.FC = () => {
         vacationModalOpen ||
         icuModalOpen ||
         supportPromptModalOpen ||
+        whatsNewModalOpen ||
+        onboardingModalOpen ||
         studyGoalsModalOpen
       ) {
         return;
@@ -1789,6 +1807,7 @@ export const ReviewerView: React.FC = () => {
       }
 
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd') {
+        if (lightboxTarget) return;
         e.preventDefault();
         closePopoverEl(audioPopoverRef.current);
         closePopoverEl(displayPopoverRef.current);
@@ -1873,6 +1892,7 @@ export const ReviewerView: React.FC = () => {
 
       if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
+        if (scratchpadOpen) return;
         appActions.undoLastReview();
         return;
       }

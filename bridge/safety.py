@@ -308,7 +308,7 @@ def try_native_backup(mw: Any, col: Any) -> bool:
         if not folder:
             return False
         return bool(col.create_backup(
-            backup_folder=folder, force=False, wait_for_completion=False
+            backup_folder=folder, force=False, wait_for_completion=True
         ))
     except Exception:
         return False

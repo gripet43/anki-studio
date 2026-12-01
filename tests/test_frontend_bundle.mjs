@@ -1184,7 +1184,7 @@ assert(
     editorSrc.includes('isImageOcclusionNote(editingCardData)') &&
     editorSrc.includes("setEditorMode(readOnlyImageOcclusion ? 'preview' : 'edit')") &&
     editorSrc.includes('!readOnlyImageOcclusion && (') &&
-    editorSrc.includes('if (readOnlyImageOcclusion || isIoModelSelected || !canSubmit || submitting) return;') &&
+    editorSrc.includes('if (readOnlyImageOcclusion || isIoModelSelected || !canSubmit || submitting) return false;') &&
     editorSrc.includes("t('ioEditUnsupportedTitle')") &&
     editorSrc.includes("t('ioEditUnsupportedSub')") &&
     editorSrc.includes('if (readOnlyImageOcclusion) handleAttemptClose();') &&
@@ -2608,22 +2608,65 @@ assert(
   `Delivery Hygiene Gate: remove debugger statements and console.log() calls from frontend/src/: ${debugArtifactOffenders.join(', ')}`
 );
 
-// 2. Delivery Gate — Default config.json template must not leak private user/profile keys
-const defaultConfigJson = JSON.parse(readText(path.resolve(ADDON_ROOT, 'config.json')));
-const FORBIDDEN_DEFAULT_CONFIG_KEYS = [
+// 2. Delivery Gate — config.default.json & packaged config.json must not leak private user/profile keys
+const buildAddonPy = readText(path.resolve(ADDON_ROOT, 'scripts/build_ankiaddon.py'));
+const privateKeysBlockMatch = buildAddonPy.match(/PRIVATE_CONFIG_KEYS\s*=\s*\{([\s\S]*?)\}/);
+assert(
+  Boolean(privateKeysBlockMatch),
+  'Delivery Hygiene Gate: unable to locate PRIVATE_CONFIG_KEYS in scripts/build_ankiaddon.py'
+);
+const FORBIDDEN_DEFAULT_CONFIG_KEYS = Array.from(
+  privateKeysBlockMatch[1].matchAll(/['"]([^'"]+)['"]/g),
+  (m) => m[1]
+);
+for (const requiredPrivKey of [
   'profile_states',
+  '_legacy_unscoped_profile_state',
   'vacation_state',
-  'rescue_history',
-  'custom_avatar',
-  'custom_nickname',
-  'last_sync_checked_map',
-];
-const leakedConfigKeys = FORBIDDEN_DEFAULT_CONFIG_KEYS.filter((k) =>
+  'study_goals',
+  'safety_ticket',
+  'collapsed_deck_ids',
+  'deck_order_ids',
+]) {
+  assert(
+    FORBIDDEN_DEFAULT_CONFIG_KEYS.includes(requiredPrivKey),
+    `Delivery Hygiene Gate: PRIVATE_CONFIG_KEYS missing expected key ${requiredPrivKey}`
+  );
+}
+assert(
+  FORBIDDEN_DEFAULT_CONFIG_KEYS.length >= 15,
+  `Delivery Hygiene Gate: expected >= 15 PRIVATE_CONFIG_KEYS, got ${FORBIDDEN_DEFAULT_CONFIG_KEYS.length}`
+);
+
+const defaultConfigJson = JSON.parse(readText(path.resolve(ADDON_ROOT, 'config.default.json')));
+const leakedDefaultKeys = FORBIDDEN_DEFAULT_CONFIG_KEYS.filter((k) =>
   Object.prototype.hasOwnProperty.call(defaultConfigJson, k)
 );
 assert(
-  leakedConfigKeys.length === 0,
-  `Delivery Hygiene Gate: config.json must not contain private/runtime keys: ${leakedConfigKeys.join(', ')}`
+  leakedDefaultKeys.length === 0,
+  `Delivery Hygiene Gate: config.default.json must not contain private/runtime keys: ${leakedDefaultKeys.join(', ')}`
+);
+
+const packagedConfigBuf = readZipEntryBuffer(ANKIADDON_FILE, 'config.json');
+assert(
+  packagedConfigBuf !== null,
+  `Delivery Hygiene Gate: ${ANKIADDON_FILENAME} is missing sanitized config.json`
+);
+const packagedConfigJson = JSON.parse(packagedConfigBuf.toString('utf8'));
+const leakedPackagedKeys = FORBIDDEN_DEFAULT_CONFIG_KEYS.filter((k) =>
+  Object.prototype.hasOwnProperty.call(packagedConfigJson, k)
+);
+assert(
+  leakedPackagedKeys.length === 0,
+  `Delivery Hygiene Gate: packaged config.json in ${ANKIADDON_FILENAME} leaked private/runtime keys: ${leakedPackagedKeys.join(', ')}`
+);
+
+// Guardrail: P0-4 scratchpadOpen must live in global store and block Cmd/Ctrl+Shift+Z Zen toggle
+assert(
+  storeSrc.includes('scratchpadOpen: boolean') &&
+    storeSrc.includes('scratchpadOpen: false') &&
+    appSrc.includes('!scratchpadOpen'),
+  'P0-4 Guardrail: scratchpadOpen must be tracked in useAppStore and guard Zen Mode shortcut in App.tsx'
 );
 
 // 3. Delivery Gate — Stale Bundle Guard (web/assets/ must be rebuilt after any frontend/src/ edit)
@@ -2701,13 +2744,32 @@ if (IS_RELEASE_GATE) {
     `Release Gate: stale .ankiaddon archive(s) found in addon root (${staleAddons.join(', ')}) — remove old versions so only ${ANKIADDON_FILENAME} remains`
   );
 
+  const bridgeDir = path.resolve(ADDON_ROOT, 'bridge');
+  const bridgeRuntimeFiles = fs.existsSync(bridgeDir)
+    ? fs
+        .readdirSync(bridgeDir)
+        .filter((name) => name.endsWith('.py') && !name.startsWith('.'))
+        .sort()
+        .map((name) => `bridge/${name}`)
+    : [];
+  const webRuntimeFiles = [];
+  const collectWebFiles = (dirPath) => {
+    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || entry.name === '__pycache__') continue;
+      const fullPath = path.join(dirPath, entry.name);
+      if (entry.isDirectory()) {
+        collectWebFiles(fullPath);
+      } else if (!entry.name.endsWith('.pyc')) {
+        webRuntimeFiles.push(path.relative(ADDON_ROOT, fullPath).split(path.sep).join('/'));
+      }
+    }
+  };
+  collectWebFiles(path.resolve(ADDON_ROOT, 'web'));
   const RELEASE_PARITY_FILES = [
     '__init__.py',
-    'bridge/safety.py',
-    'bridge/vacation_service.py',
-    'web/index.html',
-    'web/assets/index.js',
-    'web/assets/index.css',
+    'config.md',
+    ...bridgeRuntimeFiles,
+    ...webRuntimeFiles.sort(),
   ];
   for (const relPath of RELEASE_PARITY_FILES) {
     const diskBuf = fs.readFileSync(path.resolve(ADDON_ROOT, relPath));
@@ -2730,7 +2792,13 @@ if (IS_RELEASE_GATE) {
     `Release Gate: ${ANKIADDON_FILENAME} manifest.json core fields differ from disk or lack valid mod timestamp`
   );
 
-  const downloadsDir = path.join(os.homedir(), 'Downloads');
+  let homeDir = os.homedir();
+  try {
+    homeDir = os.userInfo().homedir || homeDir;
+  } catch {
+    // Fallback to os.homedir()
+  }
+  const downloadsDir = path.join(homeDir, 'Downloads');
   if (fs.existsSync(downloadsDir)) {
     const downloadsCopy = path.join(downloadsDir, ANKIADDON_FILENAME);
     assert(

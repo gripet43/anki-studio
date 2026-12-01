@@ -636,6 +636,7 @@ export interface StudyGoalsSnapshot {
 
 export interface DashboardData {
   userName: string;
+  profileName?: string;
   greeting: string;
   dateDisplay: string;
   dayBoundary?: DayBoundaryInfo;
@@ -969,6 +970,9 @@ const NO_TIMEOUT_ACTIONS = new Set([
   'trigger_native_import',
   'trigger_native_export',
   'run_maintenance',
+  'set_vacation',
+  'rescue_backlog',
+  'save_share_card_png',
 ]);
 
 export function isAnkiNativeEnv(): boolean {

@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from .day_rollover import logical_today, read_day_timing, refresh_scheduler_if_needed
 from .media_utils import get_media_base_url, get_media_dir, get_media_http_base_url
-from .profile_config import resolve_custom_avatar
+from .profile_config import resolve_custom_avatar, resolve_profile_key
 from .vacation_service import effective_frozen_dates, inspect_pending_limit_restore
 
 
@@ -788,6 +788,7 @@ class DeckService:
 
             return {
                 "userName": profile_name,
+                "profileName": resolve_profile_key(self.mw) or "",
                 "greeting": self._get_greeting(now.hour, lang),
                 "dateDisplay": self._format_date_display(now, lang),
                 "synced": last_sync_ts > 0,
@@ -950,14 +951,24 @@ class DeckService:
             did_to_root[did_int] = r_id
             root_names[r_id] = r_name
 
+        card_cols: set[str] = set()
+        try:
+            card_cols = {str(r[1]) for r in (col.db.all("PRAGMA table_info(cards)") or []) if len(r) > 1}
+        except Exception:
+            card_cols = set()
+        has_odid = "odid" in card_cols
+        has_odue = "odue" in card_cols
+        eff_did_expr = "CASE WHEN odid != 0 THEN odid ELSE did END" if has_odid else "did"
+        eff_c_did_expr = "CASE WHEN c.odid != 0 THEN c.odid ELSE c.did END" if has_odid else "c.did"
+        due_expr = "CASE WHEN odid != 0 THEN odue ELSE due END" if (has_odid and has_odue) else "due"
+
         card_agg: Dict[int, List[int]] = {}
         try:
             c_rows = col.db.all(
-                "SELECT did, count(*), "
+                f"SELECT {eff_did_expr}, count(*), "
                 "coalesce(sum(case when queue >= 0 and type = 2 and ivl >= 21 then 1 else 0 end), 0), "
-                "coalesce(sum(case when queue in (2, 3) and due >= ? and due < ? then 1 else 0 end), 0) "
-                "FROM cards GROUP BY did",
-                today_sched,
+                f"coalesce(sum(case when queue in (2, 3) and {due_expr} < ? then 1 else 0 end), 0) "
+                f"FROM cards GROUP BY {eff_did_expr}",
                 today_sched + 7,
             )
             for r in c_rows or []:
@@ -978,18 +989,18 @@ class DeckService:
         try:
             if period_start_ms is not None:
                 r_rows = col.db.all(
-                    "SELECT c.did, count(*), "
+                    f"SELECT {eff_c_did_expr}, count(*), "
                     "coalesce(sum(case when r.ease = 1 then 1 else 0 end), 0) "
                     "FROM revlog r JOIN cards c ON r.cid = c.id "
-                    "WHERE r.type < 4 AND r.ease > 0 AND r.id >= ? GROUP BY c.did",
+                    f"WHERE r.type < 4 AND r.ease > 0 AND r.id >= ? GROUP BY {eff_c_did_expr}",
                     period_start_ms,
                 )
             else:
                 r_rows = col.db.all(
-                    "SELECT c.did, count(*), "
+                    f"SELECT {eff_c_did_expr}, count(*), "
                     "coalesce(sum(case when r.ease = 1 then 1 else 0 end), 0) "
                     "FROM revlog r JOIN cards c ON r.cid = c.id "
-                    "WHERE r.type < 4 AND r.ease > 0 GROUP BY c.did"
+                    f"WHERE r.type < 4 AND r.ease > 0 GROUP BY {eff_c_did_expr}"
                 )
             for r in r_rows or []:
                 if r[0] is None:
@@ -1004,29 +1015,34 @@ class DeckService:
             pass
 
         try:
+            floor_day_sql = (
+                "CAST(((r.id / 1000 - ?) - CASE WHEN (r.id / 1000 - ?) < 0 THEN 86399 ELSE 0 END) / 86400 AS INT)"
+            )
             if period_start_ms is not None:
                 tr_rows = col.db.all(
                     "WITH first_daily AS ("
-                    " SELECT r.cid, c.did, r.ease, MIN(r.id) AS id"
+                    f" SELECT r.cid, {eff_c_did_expr} AS eff_did, r.ease, MIN(r.id) AS id"
                     " FROM revlog r JOIN cards c ON r.cid = c.id"
                     " WHERE r.type < 4 AND r.ease > 0 AND r.id >= ?"
-                    " GROUP BY r.cid, CAST((r.id / 1000 - ?) / 86400 AS INT)"
-                    ") SELECT did, count(*), "
+                    f" GROUP BY r.cid, {floor_day_sql}"
+                    ") SELECT eff_did, count(*), "
                     "coalesce(sum(case when ease > 1 then 1 else 0 end), 0) "
-                    "FROM first_daily GROUP BY did",
+                    "FROM first_daily GROUP BY eff_did",
                     period_start_ms,
+                    today_start_sec,
                     today_start_sec,
                 )
             else:
                 tr_rows = col.db.all(
                     "WITH first_daily AS ("
-                    " SELECT r.cid, c.did, r.ease, MIN(r.id) AS id"
+                    f" SELECT r.cid, {eff_c_did_expr} AS eff_did, r.ease, MIN(r.id) AS id"
                     " FROM revlog r JOIN cards c ON r.cid = c.id"
                     " WHERE r.type < 4 AND r.ease > 0"
-                    " GROUP BY r.cid, CAST((r.id / 1000 - ?) / 86400 AS INT)"
-                    ") SELECT did, count(*), "
+                    f" GROUP BY r.cid, {floor_day_sql}"
+                    ") SELECT eff_did, count(*), "
                     "coalesce(sum(case when ease > 1 then 1 else 0 end), 0) "
-                    "FROM first_daily GROUP BY did",
+                    "FROM first_daily GROUP BY eff_did",
+                    today_start_sec,
                     today_start_sec,
                 )
             for r in tr_rows or []:
@@ -1318,7 +1334,7 @@ class DeckService:
                     "WITH first_daily AS ("
                     " SELECT cid, ease, lastIvl, MIN(id) AS id"
                     f" FROM revlog WHERE type < 4 AND ease > 0{revlog_and}"
-                    " GROUP BY cid, CAST((id / 1000 - ?) / 86400 AS INT)"
+                    " GROUP BY cid, CAST(((id / 1000 - ?) - CASE WHEN (id / 1000 - ?) < 0 THEN 86399 ELSE 0 END) / 86400 AS INT)"
                     ") SELECT "
                     " coalesce(sum(case when lastIvl >= 21 then 1 else 0 end), 0), "
                     " coalesce(sum(case when lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
@@ -1333,6 +1349,7 @@ class DeckService:
                     " coalesce(sum(case when id >= ? and lastIvl < 21 then 1 else 0 end), 0), "
                     " coalesce(sum(case when id >= ? and lastIvl < 21 and ease > 1 then 1 else 0 end), 0) "
                     "FROM first_daily",
+                    today_start_sec,
                     today_start_sec,
                     last30_ms, last30_ms, last30_ms, last30_ms,
                     sel_tr_ms, sel_tr_ms, sel_tr_ms, sel_tr_ms,
@@ -3561,6 +3578,7 @@ class DeckService:
         )
         return {
             "userName": profile_name,
+            "profileName": "",
             "greeting": cls._get_greeting(now.hour, lang),
             "dateDisplay": cls._format_date_display(now, lang),
             "dayBoundary": day_boundary,

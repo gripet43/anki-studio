@@ -276,6 +276,7 @@ export interface AppState {
   studyGoalsInitialGoalId: string | null;
   pendingDeckOptionsId: string | null;
   inspectorOpen: boolean;
+  scratchpadOpen: boolean;
   debugModeUnlocked: boolean;
   /** 会话级极简禅模式（不持久化跨重启）：仅保留极简首页与纯净学习页。 */
   zenMode: boolean;
@@ -529,6 +530,7 @@ const initialState: AppState = {
   studyGoalsInitialGoalId: null,
   pendingDeckOptionsId: null,
   inspectorOpen: false,
+  scratchpadOpen: false,
   debugModeUnlocked: false,
   zenMode: false,
   zenReturnTab: 'dashboard',
@@ -1113,6 +1115,7 @@ function trackAnalytics(
 }
 
 let lastCardReviewTrackedDay = '';
+let reviewSessionAnalyticsReported = false;
 
 function trackCardReviewOncePerDay() {
   const todayKey = new Date().toDateString();
@@ -1123,6 +1126,7 @@ function trackCardReviewOncePerDay() {
 
 function flushPartialReviewSessionAnalytics() {
   if (
+    reviewSessionAnalyticsReported ||
     !state.inReviewMode ||
     state.isSessionComplete ||
     state.isPreviewSession ||
@@ -1130,6 +1134,7 @@ function flushPartialReviewSessionAnalytics() {
   ) {
     return;
   }
+  reviewSessionAnalyticsReported = true;
   trackAnalytics('review_session', { cards: state.sessionStudiedCount });
 }
 
@@ -1211,10 +1216,10 @@ function applyInlineUpdateResponse(cardId: string, res: any) {
         for (const c of prev.reviewQueue) {
           const isEditedRow = c.id === cardId || (reviewCard && c.id === String(reviewCard.id));
           const sibCard = siblingReviewCards ? siblingReviewCards[c.id] : undefined;
-          if (!isEditedRow && !sibCard && prunedSet.has(c.id)) {
+          const replacement = isEditedRow && reviewCard ? reviewCard : sibCard;
+          if (!replacement && prunedSet.has(c.id)) {
             continue;
           }
-          const replacement = isEditedRow && reviewCard ? reviewCard : sibCard;
           const updatedRow = replacement
             ? { ...replacement, isPreviewOnly: c.isPreviewOnly }
             : c;
@@ -1261,10 +1266,10 @@ function applyInlineUpdateResponse(cardId: string, res: any) {
               (libraryCard &&
                 (c.id === String(libraryCard.id) ||
                   (Boolean(libraryCard.noteId) && c.noteId === String(libraryCard.noteId))));
-            if (!isTarget && prunedSet.has(c.id)) {
+            const nextItem = isTarget && libraryCard ? libraryCard : c;
+            if (!(isTarget && libraryCard) && prunedSet.has(c.id)) {
               continue;
             }
-            const nextItem = isTarget && libraryCard ? libraryCard : c;
             const dedupeKey = nextItem.noteId || nextItem.id;
             if (!seenKeys.has(dedupeKey)) {
               seenKeys.add(dedupeKey);
@@ -1534,6 +1539,11 @@ export const appActions = {
           state.reviewScopeDeckId !== nativeDeckId
       );
 
+      const preserveScopedStats =
+        (state.statsDeckId !== 'all' || state.statsPeriod !== '30d') &&
+        state.advancedStats.summary?.deckId === state.statsDeckId &&
+        (state.advancedStats.summary?.period || '30d') === state.statsPeriod;
+
       setAppState({
         isLoading: false,
         isInitialSyncing: false,
@@ -1555,7 +1565,9 @@ export const appActions = {
               slashMenuOpen: false,
             }
           : {}),
-        advancedStats: hasPopulatedStats
+        advancedStats: preserveScopedStats
+          ? state.advancedStats
+          : hasPopulatedStats
           ? incomingStats!
           : dashValid
           ? incomingStats || EMPTY_ADVANCED_STATS
@@ -1862,7 +1874,8 @@ export const appActions = {
   async refreshStatistics(
     langOverride?: string,
     deckIdOverride?: string,
-    periodOverride?: StatsPeriod
+    periodOverride?: StatsPeriod,
+    rollback?: { statsDeckId: string; statsPeriod: StatsPeriod }
   ) {
     const targetDeckId = deckIdOverride !== undefined ? deckIdOverride : state.statsDeckId || 'all';
     const targetPeriod: StatsPeriod =
@@ -1896,11 +1909,23 @@ export const appActions = {
               : prev.dashboard,
         }));
       } else {
-        setAppState({ statsLoading: false });
+        setAppState({
+          statsLoading: false,
+          ...(rollback ? rollback : {}),
+        });
+        if (rollback) {
+          showToast(tState('operationFailedToast'));
+        }
       }
     } catch {
       if (reqGen === state.profileGeneration && reqSeq === statsRequestSeq) {
-        setAppState({ statsLoading: false });
+        setAppState({
+          statsLoading: false,
+          ...(rollback ? rollback : {}),
+        });
+        if (rollback) {
+          showToast(tState('operationFailedToast'));
+        }
       }
     }
   },
@@ -1914,8 +1939,9 @@ export const appActions = {
     ) {
       return;
     }
+    const prevRollback = { statsDeckId: state.statsDeckId, statsPeriod: state.statsPeriod };
     setAppState({ statsDeckId: normalized });
-    void appActions.refreshStatistics(undefined, normalized, state.statsPeriod);
+    void appActions.refreshStatistics(undefined, normalized, state.statsPeriod, prevRollback);
   },
 
   setStatsPeriod(period: StatsPeriod) {
@@ -1928,8 +1954,9 @@ export const appActions = {
     ) {
       return;
     }
+    const prevRollback = { statsDeckId: state.statsDeckId, statsPeriod: state.statsPeriod };
     setAppState({ statsPeriod: normalized });
-    void appActions.refreshStatistics(undefined, state.statsDeckId, normalized);
+    void appActions.refreshStatistics(undefined, state.statsDeckId, normalized, prevRollback);
   },
 
   async refreshDashboard(silent = true) {
@@ -3319,6 +3346,10 @@ export const appActions = {
         const effectiveScopeDeckId =
           params.deckId && params.deckId !== 'all' ? params.deckId : 'all';
         const effectivePreview = Boolean(res.isPreviewOnly ?? isPreview);
+        if (state.inReviewMode) {
+          flushPartialReviewSessionAnalytics();
+        }
+        reviewSessionAnalyticsReported = false;
 
         setAppState({
           isLoading: false,
@@ -3603,6 +3634,16 @@ export const appActions = {
         limitRestoreWarning?: string;
         limitRestoreFailedPresets?: Array<{ id: string; name: string }>;
       }>('cancel_vacation', {});
+      if (res?.success === false) {
+        await appActions.refreshDashboard(false);
+        setAppState({
+          isLoading: false,
+          vacationModalOpen: true,
+          vacationModalTab: 'status',
+        });
+        showToast(res?.message || tState('vacationRevertBtn'));
+        return res;
+      }
       await appActions.refreshDashboard(false);
       const restoreFailed = res?.limitRestoreOk === false;
       setAppState({
@@ -3818,6 +3859,10 @@ export const appActions = {
   },
 
   unlockAndOpenDesignSystem() {
+    if (state.inReviewMode) {
+      flushPartialReviewSessionAnalytics();
+      appActions.stopAudio();
+    }
     setAppState({
       debugModeUnlocked: true,
       activeTab: 'design-system',
@@ -4178,6 +4223,10 @@ export const appActions = {
         state.snoozedCards,
         (entry, cid) => entry.dueAtMs <= nowMs && returnedIds.has(cid)
       );
+      if (state.inReviewMode) {
+        flushPartialReviewSessionAnalytics();
+      }
+      reviewSessionAnalyticsReported = false;
       setAppState({
         activeDeckId: targetDeckId,
         reviewScopeDeckId: targetDeckId || 'all',
@@ -4211,6 +4260,10 @@ export const appActions = {
     }
 
     const isNative = isAnkiNativeEnv();
+    if (state.inReviewMode) {
+      flushPartialReviewSessionAnalytics();
+    }
+    reviewSessionAnalyticsReported = false;
     setAppState({
       activeDeckId: targetDeckId,
       reviewScopeDeckId: targetDeckId || 'all',
@@ -4233,6 +4286,7 @@ export const appActions = {
       revealedHintsCount: 2,
       inlineEditing: false,
       inspectorOpen: false,
+      scratchpadOpen: false,
       slashMenuOpen: false,
     });
 
@@ -4531,6 +4585,7 @@ export const appActions = {
       undoStack: [],
       inlineEditing: false,
       inspectorOpen: false,
+      scratchpadOpen: false,
       slashMenuOpen: false,
       ...(wasComplete ? { supportPromptTaskCompleted: false } : {}),
     });
@@ -4578,6 +4633,7 @@ export const appActions = {
         receiptModalOpen: false,
         customStudyModalOpen: false,
         inspectorOpen: false,
+        scratchpadOpen: false,
         inlineEditing: false,
         slashMenuOpen: false,
         optionKeyHeld: false,
@@ -5282,10 +5338,12 @@ export const appActions = {
       }
     }
     if (
-      rolloverMergedCards !== null
+      !reviewSessionAnalyticsReported &&
+      (rolloverMergedCards !== null
         ? rolloverMergedCards.length === 0
-        : isLastCard && !isPreview && !continuation
+        : isLastCard && !isPreview && !continuation)
     ) {
+      reviewSessionAnalyticsReported = true;
       trackAnalytics('review_session', { cards: state.sessionStudiedCount + 1 });
     }
 
@@ -6069,11 +6127,15 @@ export const appActions = {
       return false;
     }
     try {
-      const res = await callAnki<{ opened?: boolean; error?: string }>('open_native_editor', {
-        cardId: card.id,
-        noteId: card.noteId,
-        queuedSiblingCardIds: collectQueuedSiblingCardIds(card.id, card.noteId),
-      });
+      const res = await callAnki<{ opened?: boolean; error?: string }>(
+        'open_native_editor',
+        {
+          cardId: card.id,
+          noteId: card.noteId,
+          queuedSiblingCardIds: collectQueuedSiblingCardIds(card.id, card.noteId),
+        },
+        { timeoutMs: 15000 }
+      );
       if (res?.opened) {
         setAppState({
           quickAddOpen: false,
@@ -6098,16 +6160,17 @@ export const appActions = {
     if (cardId) {
       applyInlineUpdateResponse(cardId, detail);
     }
-    if (state.inReviewMode && state.undoStack.length > 0) {
-      setAppState({ undoStack: [] });
-    }
+    setAppState((prev) => ({
+      libraryStale: true,
+      ...(prev.inReviewMode && prev.undoStack.length > 0 ? { undoStack: [] } : {}),
+    }));
     if (isAnkiNativeEnv()) {
       const deferredGen = state.profileGeneration;
       const deferTimer = setTimeout(() => {
         if (deferredGen !== state.profileGeneration) return;
         void appActions.initFromAnki(true, {
           skipReviewQueueRefresh: state.inReviewMode,
-          skipLibraryRefresh: true,
+          skipLibraryRefresh: state.activeTab !== 'library',
         });
       }, 220);
       if (typeof (deferTimer as { unref?: () => void })?.unref === 'function') {
@@ -6802,6 +6865,8 @@ export const appActions = {
     if (isAnkiNativeEnv()) {
       callAnki('set_zen_window_chrome', { hidden: false }).catch(() => {});
     }
+    flushPartialReviewSessionAnalytics();
+    reviewSessionAnalyticsReported = false;
     setAppState((prev) => ({
       profileGeneration: prev.profileGeneration + 1,
       activeTab: 'dashboard',
@@ -6838,6 +6903,7 @@ export const appActions = {
       studyGoalsInitialGoalId: null,
       pendingDeckOptionsId: null,
       inspectorOpen: false,
+      scratchpadOpen: false,
       zenMode: false,
       zenReturnTab: 'dashboard',
       zenEnteredFromReview: false,

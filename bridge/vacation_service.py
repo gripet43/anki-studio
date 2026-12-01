@@ -21,8 +21,10 @@ from __future__ import annotations
 import datetime
 import json
 import math
+import os
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -46,6 +48,21 @@ FROZEN_DATES_KEY = "vacation_frozen_dates"
 # Store large vacation snapshots in a sidecar file so Anki's meta.json stays tiny.
 INLINE_SNAPSHOT_LIMIT = 200
 BATCH_UPDATE_CHUNK = 2000
+
+
+class _VacationShiftError(RuntimeError):
+    """Raised when shifting review cards fails during Vacation Mode activation."""
+
+    def __init__(
+        self,
+        cause: Exception,
+        committed_cids: List[int],
+        committed_snapshot: Dict[str, Dict[str, int]],
+    ) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+        self.committed_cids = list(committed_cids)
+        self.committed_snapshot = dict(committed_snapshot)
 
 
 def _save_col_if_legacy(col: Any) -> None:
@@ -347,26 +364,51 @@ class VacationService:
             return Path(self._snapshots_dir_override)
         return Path(__file__).resolve().parent.parent / "user_files" / "vacation_snapshots"
 
+    def _resolve_snapshot_path(self, fname: str) -> Optional[Path]:
+        """Resolves a sidecar snapshot filename safely inside `user_files/vacation_snapshots`."""
+        clean = str(fname or "").strip()
+        if not clean or "/" in clean or "\\" in clean or ".." in clean:
+            return None
+        try:
+            snap_dir = self._snapshots_dir().resolve()
+            candidate = snap_dir / clean
+            if candidate.is_symlink():
+                return None
+            resolved = candidate.resolve()
+            resolved.relative_to(snap_dir)
+            return resolved
+        except Exception:
+            return None
+
     def _save_vacation_snapshot(
         self, vacation_id: str, snapshot: Dict[str, Dict[str, int]]
     ) -> Optional[str]:
-        """Persists a large schedule snapshot to a compact sidecar JSON file."""
+        """Persists a large schedule snapshot atomically to a unique sidecar JSON file."""
         if not snapshot:
             return None
+        tmp_path: Optional[Path] = None
         try:
             safe_id = re.sub(r"[^A-Za-z0-9_-]", "", str(vacation_id)) or f"vac-{int(time.time())}"
+            unique_id = f"{safe_id}-{uuid.uuid4().hex[:8]}"
             snap_dir = self._snapshots_dir()
             snap_dir.mkdir(parents=True, exist_ok=True)
-            fname = f"{safe_id}.json"
+            fname = f"{unique_id}.json"
             compact = {
                 str(cid): [int(v["due"]), int(v["ivl"]), int(v["queue"])]
                 for cid, v in snapshot.items()
             }
-            (snap_dir / fname).write_text(
-                json.dumps(compact, separators=(",", ":")), encoding="utf-8"
-            )
+            payload = json.dumps(compact, separators=(",", ":"))
+            tmp_path = snap_dir / f".{fname}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
+            tmp_path.write_text(payload, encoding="utf-8")
+            os.replace(tmp_path, snap_dir / fname)
+            tmp_path = None
             return fname
         except Exception as e:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
             print(f"[VacationService] save sidecar snapshot error: {e}")
             return None
 
@@ -375,11 +417,10 @@ class VacationService:
         inline = vacation_cfg.get("shifted_card_snapshot")
         if isinstance(inline, dict) and inline:
             return inline
-        fname = str(vacation_cfg.get("shifted_snapshot_file") or "").strip()
-        if not fname or "/" in fname or "\\" in fname or ".." in fname:
+        fpath = self._resolve_snapshot_path(str(vacation_cfg.get("shifted_snapshot_file") or ""))
+        if fpath is None:
             return {}
         try:
-            fpath = self._snapshots_dir() / fname
             if not fpath.is_file():
                 return {}
             raw = json.loads(fpath.read_text(encoding="utf-8"))
@@ -405,11 +446,10 @@ class VacationService:
             return {}
 
     def _cleanup_vacation_snapshot(self, vacation_cfg: Dict[str, Any]) -> None:
-        fname = str(vacation_cfg.get("shifted_snapshot_file") or "").strip()
-        if not fname or "/" in fname or "\\" in fname or ".." in fname:
+        fpath = self._resolve_snapshot_path(str(vacation_cfg.get("shifted_snapshot_file") or ""))
+        if fpath is None:
             return
         try:
-            fpath = self._snapshots_dir() / fname
             if fpath.is_file():
                 fpath.unlink()
         except Exception:
@@ -679,7 +719,102 @@ class VacationService:
                 )
 
             if shift_reviews:
-                shifted_card_count, shifted_cids, shifted_snapshot = self._shift_due_cards(col, days)
+                try:
+                    shifted_card_count, shifted_cids, shifted_snapshot = self._shift_due_cards(col, days)
+                except _VacationShiftError as shift_err:
+                    restored_rollback = 0
+                    failed_rollback_ids: List[str] = []
+                    if shift_err.committed_snapshot:
+                        restored_rollback, failed_rollback_ids, _ = self._restore_card_schedule_detailed(
+                            col, shift_err.committed_snapshot
+                        )
+                    unrecovered_snapshot = {
+                        cid_s: shift_err.committed_snapshot[cid_s]
+                        for cid_s in failed_rollback_ids
+                        if cid_s in shift_err.committed_snapshot
+                    }
+                    limit_restore_ok = True
+                    limit_issue = None
+                    if freeze_new and (frozen_deck_limits or frozen_deck_new_overrides):
+                        _, limit_restore_ok, limit_issue, _, _ = self._run_limit_restore_for_state(
+                            col,
+                            {
+                                "freeze_new_cards": freeze_new,
+                                "frozen_deck_limits": frozen_deck_limits,
+                                "frozen_deck_new_overrides": frozen_deck_new_overrides,
+                            },
+                        )
+                    _save_col_if_legacy(col)
+                    end_undo_group(col, undo_target)
+                    self._reset_native_mw_if_needed()
+
+                    if unrecovered_snapshot:
+                        now_err = datetime.datetime.now()
+                        err_vac_id = f"vac-{int(now_err.timestamp())}"
+                        snap_file = ""
+                        inline_snap = unrecovered_snapshot
+                        inline_cids = [str(cid_s) for cid_s in unrecovered_snapshot.keys()]
+                        if len(unrecovered_snapshot) > INLINE_SNAPSHOT_LIMIT:
+                            saved_f = self._save_vacation_snapshot(err_vac_id, unrecovered_snapshot)
+                            if saved_f:
+                                snap_file = saved_f
+                                inline_snap = {}
+                                inline_cids = []
+                        self._write_config({
+                            "vacation_state": {
+                                "id": err_vac_id,
+                                "active": True,
+                                "start_date": start_date,
+                                "end_date": end_date,
+                                "days": days,
+                                "reason": reason,
+                                "freeze_new_cards": freeze_new,
+                                "frozen_deck_limits": frozen_deck_limits,
+                                "frozen_deck_new_overrides": frozen_deck_new_overrides,
+                                "limits_verified_restored": limit_restore_ok,
+                                "limit_restore_issue": limit_issue,
+                                "frozen_dates": [],
+                                "shifted_cids": inline_cids,
+                                "shifted_card_count": len(unrecovered_snapshot),
+                                "shifted_card_snapshot": inline_snap,
+                                "shifted_snapshot_file": snap_file,
+                                "partial_shift_error": str(shift_err.cause),
+                                "created_at": now_err.strftime("%Y-%m-%d %H:%M"),
+                            }
+                        })
+                        return {
+                            "success": False,
+                            "rolledBack": False,
+                            "partialSaved": True,
+                            "unrecoveredCount": len(unrecovered_snapshot),
+                            "error": str(shift_err.cause),
+                            "message": f"开启休假顺延失败且部分卡片未能回滚，已保留 {len(unrecovered_snapshot)} 张卡片的恢复快照，请重试撤销休假：{shift_err.cause}",
+                        }
+
+                    if not limit_restore_ok:
+                        self._write_config({
+                            "vacation_state": {
+                                "active": False,
+                                "freeze_new_cards": freeze_new,
+                                "frozen_deck_limits": frozen_deck_limits,
+                                "frozen_deck_new_overrides": frozen_deck_new_overrides,
+                                "limits_verified_restored": False,
+                                "limit_restore_issue": limit_issue,
+                                "frozen_dates": [],
+                                "shifted_cids": [],
+                                "shifted_card_count": 0,
+                                "shifted_card_snapshot": {},
+                                "shifted_snapshot_file": "",
+                            }
+                        })
+
+                    return {
+                        "success": False,
+                        "rolledBack": True,
+                        "rolledBackCardCount": restored_rollback,
+                        "error": str(shift_err.cause),
+                        "message": f"开启休假时顺延卡片失败，已自动回滚全部变更：{shift_err.cause}",
+                    }
 
             _save_col_if_legacy(col)
             end_undo_group(col, undo_target)
@@ -934,36 +1069,79 @@ class VacationService:
     # ---- Cancel / Revert Vacation Mode (完全撤销休假·无损回退) ----
 
     def cancel_vacation(self, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Cancels/reverts the active vacation mode, restores shifted cards back to today, and restores deck limits."""
+        """Cancels/reverts the active vacation mode, restores shifted cards from snapshot, and restores deck limits."""
         cfg = self._get_config()
         vacation_cfg = cfg.get("vacation_state", {})
         if not vacation_cfg.get("active"):
             return {"success": False, "message": "当前没有正在生效的休假记录。"}
 
         col = self.col
-        undo_target = begin_undo_group(col, "Anki Studio · 撤销休假") if col is not None else None
-        shifted_cids = vacation_cfg.get("shifted_cids", [])
+        shifted_cids = vacation_cfg.get("shifted_cids") or []
+        snapshot_file = str(vacation_cfg.get("shifted_snapshot_file") or "").strip()
+        shifted_card_count_expected = int(vacation_cfg.get("shifted_card_count") or 0)
         snapshot = self._load_vacation_snapshot(vacation_cfg)
+
+        needs_card_restore = bool(
+            snapshot or snapshot_file or shifted_cids or shifted_card_count_expected > 0
+        )
+        needs_limit_restore = bool(
+            vacation_cfg.get("freeze_new_cards")
+            or vacation_cfg.get("frozen_deck_limits")
+            or vacation_cfg.get("frozen_deck_new_overrides")
+        )
+
+        if col is None and (needs_card_restore or needs_limit_restore):
+            return {
+                "success": False,
+                "cardRestoreOk": False,
+                "error": "collection_unavailable",
+                "message": "牌组集合暂不可用，未能撤销休假，已保留恢复快照，请稍后重试。",
+            }
+
+        undo_target = begin_undo_group(col, "Anki Studio · 撤销休假") if col is not None else None
+
+        if snapshot_file and not snapshot:
+            end_undo_group(col, undo_target)
+            return {
+                "success": False,
+                "cardRestoreOk": False,
+                "error": "snapshot_unreadable",
+                "message": "未能读取休假排期快照文件，为避免破坏原排期已中止撤销，请检查后重试。",
+            }
+
+        if not snapshot and shifted_cids:
+            end_undo_group(col, undo_target)
+            return {
+                "success": False,
+                "cardRestoreOk": False,
+                "error": "missing_schedule_snapshot",
+                "message": "缺少原始排期快照，为避免将未来卡片误压至今天已中止撤销；请使用「结束休假」退出休假模式。",
+            }
+
         restored_card_count = 0
-        if col is not None and (snapshot or shifted_cids):
+        failed_cids: List[str] = []
+        if col is not None and snapshot:
             try:
-                if snapshot:
-                    restored_card_count = self._restore_card_schedule(col, snapshot)
-                if not restored_card_count and shifted_cids:
-                    cids = [int(c) for c in shifted_cids if str(c).isdigit()]
-                    if cids:
-                        # 只走官方 API。这里原本有一条
-                        # `col.db.execute("UPDATE cards SET due = ...")` 的兜底，
-                        # 已删除：裸写 cards.due 不会把 usn 置为 -1、也不更新 mod，
-                        # Anki 会认为该行「已同步」，多设备用户会静默丢失这次改期。
-                        # 该兜底只在没有 sched.set_due_date 的旧版 Anki 上才会走到，
-                        # 而插件已声明 min_point_version，那类版本本就不受支持。
-                        if hasattr(col, "sched") and hasattr(col.sched, "set_due_date"):
-                            col.sched.set_due_date(cids, "0")
-                        restored_card_count = len(cids)
+                restored_card_count, failed_cids, _ = self._restore_card_schedule_detailed(
+                    col, snapshot
+                )
                 _save_col_if_legacy(col)
             except Exception as e:
                 print(f"[VacationService] cancel vacation card error: {e}")
+                failed_cids = list(snapshot.keys())
+
+        if failed_cids:
+            end_undo_group(col, undo_target)
+            self._reset_native_mw_if_needed()
+            return {
+                "success": False,
+                "cardRestoreOk": False,
+                "restoredCardCount": restored_card_count,
+                "failedCardCount": len(failed_cids),
+                "error": "card_restore_failed",
+                "message": f"撤销休假时有 {len(failed_cids)} 张卡片未能恢复原排期，已完整保留恢复快照，请稍后重试。",
+            }
+
         self._cleanup_vacation_snapshot(vacation_cfg)
 
         restored_deck_count, limit_restore_ok, limit_issue, failed_presets, limit_warning = (
@@ -980,6 +1158,8 @@ class VacationService:
         updated_state["limits_verified_restored"] = limit_restore_ok
         updated_state["limit_restore_issue"] = limit_issue
         updated_state["shifted_snapshot_file"] = ""
+        updated_state["shifted_card_snapshot"] = {}
+        updated_state["shifted_cids"] = []
         own_frozen = [str(d) for d in vacation_cfg.get("frozen_dates", [])]
         cumulative = set(effective_frozen_dates(cfg)) - set(own_frozen)
         updated_state["frozen_dates"] = []
@@ -1008,6 +1188,7 @@ class VacationService:
 
         return {
             "success": True,
+            "cardRestoreOk": True,
             "restoredCardCount": restored_card_count,
             "restoredDeckCount": restored_deck_count,
             "limitRestoreOk": limit_restore_ok,
@@ -1859,26 +2040,29 @@ class VacationService:
                     batch.clear()
                     batch_ids.clear()
 
-                for cid in cids_list:
-                    try:
-                        card = col.get_card(int(cid))
-                        if card is None:
+                try:
+                    for cid in cids_list:
+                        try:
+                            card = col.get_card(int(cid))
+                            if card is None:
+                                continue
+                        except Exception:
                             continue
-                    except Exception:
-                        continue
-                    entry = snapshot.get(str(cid))
-                    orig_due = int(entry["due"]) if entry is not None else int(getattr(card, "due", sched_today_int))
-                    new_due = (
-                        sched_today_int + days
-                        if (cid in due_set or orig_due <= sched_today_int)
-                        else orig_due + days
-                    )
-                    card.due = new_due
-                    batch.append(card)
-                    batch_ids.append(int(cid))
-                    if len(batch) >= BATCH_UPDATE_CHUNK:
-                        _flush_shift_batch()
-                _flush_shift_batch()
+                        entry = snapshot.get(str(cid))
+                        orig_due = int(entry["due"]) if entry is not None else int(getattr(card, "due", sched_today_int))
+                        new_due = (
+                            sched_today_int + days
+                            if (cid in due_set or orig_due <= sched_today_int)
+                            else orig_due + days
+                        )
+                        card.due = new_due
+                        batch.append(card)
+                        batch_ids.append(int(cid))
+                        if len(batch) >= BATCH_UPDATE_CHUNK:
+                            _flush_shift_batch()
+                    _flush_shift_batch()
+                except Exception as exc:
+                    raise _VacationShiftError(exc, updated_cids, updated_snapshot) from exc
 
                 self._reset_native_mw_if_needed()
                 return len(updated_cids), updated_cids, updated_snapshot
@@ -1896,17 +2080,36 @@ class VacationService:
                     target_days = offset + days
                     future_buckets.setdefault(target_days, []).append(cid)
 
+            committed_cids: List[int] = []
+            committed_snapshot: Dict[str, Dict[str, int]] = {}
             if hasattr(col, "sched") and hasattr(col.sched, "set_due_date"):
-                if due_group:
-                    col.sched.set_due_date(due_group, str(days))
-                for target_days in sorted(future_buckets.keys()):
-                    col.sched.set_due_date(future_buckets[target_days], str(target_days))
+                try:
+                    if due_group:
+                        col.sched.set_due_date(due_group, str(days))
+                        committed_cids.extend(due_group)
+                        for c_ok in due_group:
+                            e_ok = snapshot.get(str(c_ok))
+                            if e_ok is not None:
+                                committed_snapshot[str(c_ok)] = e_ok
+                    for target_days in sorted(future_buckets.keys()):
+                        grp = future_buckets[target_days]
+                        col.sched.set_due_date(grp, str(target_days))
+                        committed_cids.extend(grp)
+                        for c_ok in grp:
+                            e_ok = snapshot.get(str(c_ok))
+                            if e_ok is not None:
+                                committed_snapshot[str(c_ok)] = e_ok
+                except Exception as exc:
+                    raise _VacationShiftError(exc, committed_cids, committed_snapshot) from exc
 
-            self._reset_native_mw_if_needed()
+                self._reset_native_mw_if_needed()
+                return len(committed_cids), committed_cids, committed_snapshot
 
-            return len(cids_list), cids_list, snapshot
-        except Exception:
             return 0, [], {}
+        except _VacationShiftError:
+            raise
+        except Exception as exc:
+            raise _VacationShiftError(exc, [], {}) from exc
 
     @staticmethod
     def _snapshot_card_schedule(col, cids: List[int]) -> Dict[str, Dict[str, int]]:
@@ -1946,16 +2149,26 @@ class VacationService:
         return snapshot
 
     @staticmethod
-    def _restore_card_schedule(col, snapshot: Dict[str, Dict[str, int]]) -> int:
-        """Restores each card via batch `col.update_cards` (or `col.update_card`) so mod/usn stay sync-safe."""
-        if not snapshot or not hasattr(col, "get_card"):
-            return 0
-        use_batch = hasattr(col, "update_cards")
-        if not use_batch and not hasattr(col, "update_card"):
-            return 0
+    def _restore_card_schedule_detailed(
+        col, snapshot: Dict[str, Dict[str, int]]
+    ) -> Tuple[int, List[str], List[str]]:
+        """Restores each card via batch `col.update_cards` (or `col.update_card`) with failure tracking.
 
+        Returns `(restored_count, failed_cids, missing_cids)`.
+        """
+        if not snapshot:
+            return 0, [], []
+        if col is None or not hasattr(col, "get_card") or (
+            not hasattr(col, "update_cards") and not hasattr(col, "update_card")
+        ):
+            return 0, list(snapshot.keys()), []
+
+        use_batch = hasattr(col, "update_cards")
         restored = 0
+        failed_cids: List[str] = []
+        missing_cids: List[str] = []
         batch: List[Any] = []
+        batch_cids: List[str] = []
 
         def _flush_restore_batch() -> None:
             nonlocal restored
@@ -1966,35 +2179,72 @@ class VacationService:
                 restored += len(batch)
             except Exception:
                 if hasattr(col, "update_card"):
-                    for card_obj in batch:
+                    for card_obj, cid_s in zip(batch, batch_cids):
                         try:
                             col.update_card(card_obj)
                             restored += 1
                         except Exception:
-                            continue
+                            failed_cids.append(cid_s)
+                else:
+                    failed_cids.extend(batch_cids)
             finally:
                 batch.clear()
+                batch_cids.clear()
 
         for cid_str, sched in snapshot.items():
             try:
                 card = col.get_card(int(cid_str))
-                if card is None:
-                    continue
-                card.due = int(sched["due"])
-                card.ivl = int(sched["ivl"])
-                card.queue = int(sched["queue"])
-                if use_batch:
-                    batch.append(card)
-                    if len(batch) >= BATCH_UPDATE_CHUNK:
-                        _flush_restore_batch()
+            except Exception as exc:
+                msg = str(exc).lower()
+                if type(exc).__name__ == "NotFoundError" or "not found" in msg:
+                    missing_cids.append(cid_str)
                 else:
+                    failed_cids.append(cid_str)
+                continue
+            if card is None:
+                missing_cids.append(cid_str)
+                continue
+
+            # Cards currently inside a filtered deck (`odid != 0`) hold a temporary queue/due
+            # owned by the filtered deck; leave them untouched rather than overwriting.
+            if int(getattr(card, "odid", 0) or 0) != 0:
+                missing_cids.append(cid_str)
+                continue
+
+            target_due = int(sched["due"])
+            target_ivl = int(sched["ivl"])
+            target_queue = int(sched["queue"])
+            if (
+                int(getattr(card, "due", target_due + 1)) == target_due
+                and int(getattr(card, "ivl", target_ivl + 1)) == target_ivl
+                and int(getattr(card, "queue", target_queue + 1)) == target_queue
+            ):
+                restored += 1
+                continue
+
+            card.due = target_due
+            card.ivl = target_ivl
+            card.queue = target_queue
+            if use_batch:
+                batch.append(card)
+                batch_cids.append(cid_str)
+                if len(batch) >= BATCH_UPDATE_CHUNK:
+                    _flush_restore_batch()
+            else:
+                try:
                     col.update_card(card)
                     restored += 1
-            except Exception:
-                continue
+                except Exception:
+                    failed_cids.append(cid_str)
 
         if use_batch:
             _flush_restore_batch()
+        return restored, failed_cids, missing_cids
+
+    @classmethod
+    def _restore_card_schedule(cls, col, snapshot: Dict[str, Dict[str, int]]) -> int:
+        """Restores each card via batch `col.update_cards` (or `col.update_card`) so mod/usn stay sync-safe."""
+        restored, _, _ = cls._restore_card_schedule_detailed(col, snapshot)
         return restored
 
     def _freeze_new_card_limits(

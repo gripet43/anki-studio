@@ -231,7 +231,9 @@ export const CardEditorModal: React.FC = () => {
   const [showTagInput, setShowTagInput] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const nativeOpenPendingRef = useRef(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [confirmDiscardAction, setConfirmDiscardAction] = useState<'close' | 'nativeEditor'>('close');
   const [ioEditorOpen, setIoEditorOpen] = useState(false);
   // 遮挡编辑器产出的原生 Image Occlusion 载荷；有值时正面正文改用摘要展示，
   // 提交时走 quick_add_card 的原生 IO 分支（1 张笔记 = 1 张卡）。
@@ -986,9 +988,11 @@ export const CardEditorModal: React.FC = () => {
   const handleAttemptClose = () => {
     if (confirmDiscardOpen) {
       setConfirmDiscardOpen(false);
+      setConfirmDiscardAction('close');
       return;
     }
     if (hasChanges) {
+      setConfirmDiscardAction('close');
       setConfirmDiscardOpen(true);
     } else {
       appActions.closeCardEditor();
@@ -1069,11 +1073,11 @@ export const CardEditorModal: React.FC = () => {
     setFrontFocusRequest((n) => n + 1);
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (): Promise<boolean> => {
     // 双保险：即使某个快捷键/按钮漏了禁用，也绝不能把只读的遮挡卡写回去；
     // 同步 ref 互斥锁防止极速双击或连按 Cmd+Enter 在 React 重渲染前触发重复建卡。
-    if (readOnlyImageOcclusion || isIoModelSelected || !canSubmit || submitting) return;
-    if (submittingRef.current) return;
+    if (readOnlyImageOcclusion || isIoModelSelected || !canSubmit || submitting) return false;
+    if (submittingRef.current) return false;
     submittingRef.current = true;
     setSubmitting(true);
     applyFormatting('cloze');
@@ -1128,7 +1132,7 @@ export const CardEditorModal: React.FC = () => {
         const formattedFront = (mergedFields[frontFieldName] ?? front).trim();
         const formattedBack = (mergedFields[backFieldName] ?? back).trim();
 
-        await appActions.saveCardEdits({
+        const savedOk = await appActions.saveCardEdits({
           cardId: editingCardData.id,
           noteId: editingCardData.noteId,
           deckId: currentDeck.id,
@@ -1138,6 +1142,7 @@ export const CardEditorModal: React.FC = () => {
           tags: effectiveTags,
           fields: mergedFields,
         });
+        return savedOk;
       } else {
         const formattedFront = front.trim();
         const formattedBack = back.trim();
@@ -1171,6 +1176,7 @@ export const CardEditorModal: React.FC = () => {
             setAppState({ quickAddOpen: false });
           }
         }
+        return savedOk;
       }
     } finally {
       submittingRef.current = false;
@@ -1179,12 +1185,25 @@ export const CardEditorModal: React.FC = () => {
   };
 
   const handleOpenInNativeEditor = async () => {
-    if (!isEditMode || !editingCardData || submitting) return;
+    if (!isEditMode || !editingCardData || submitting || nativeOpenPendingRef.current) return;
     const targetCard = { id: editingCardData.id, noteId: editingCardData.noteId };
-    if (!readOnlyImageOcclusion && hasChanges && canSubmit) {
-      await handleSubmit();
+    if (!readOnlyImageOcclusion && hasChanges) {
+      if (!canSubmit) {
+        setConfirmDiscardAction('nativeEditor');
+        setConfirmDiscardOpen(true);
+        return;
+      }
+      const savedOk = await handleSubmit();
+      if (!savedOk) return;
     }
-    await appActions.openNativeCardEditor(targetCard);
+    nativeOpenPendingRef.current = true;
+    setSubmitting(true);
+    try {
+      await appActions.openNativeCardEditor(targetCard);
+    } finally {
+      nativeOpenPendingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   const handleJumpToDuplicateInLibrary = () => {
@@ -2432,11 +2451,7 @@ export const CardEditorModal: React.FC = () => {
                   type="button"
                   disabled={submitting}
                   onClick={() => void handleOpenInNativeEditor()}
-                  className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
-                    isDark
-                      ? 'border-[#343644] bg-[#1C1D27] hover:border-[var(--brand-border)] text-[#C8CAD6] hover:text-white'
-                      : 'border-[#E0E0E6] bg-white hover:border-[var(--brand-border)] text-[#4A4A52] hover:text-[#1D1D1F]'
-                  } ${submitting ? 'opacity-50 cursor-wait' : ''}`}
+                  className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--brand-border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] ${submitting ? 'opacity-50 cursor-wait' : ''}`}
                 >
                   <svg
                     className="w-3.5 h-3.5 opacity-75 shrink-0"
@@ -2545,7 +2560,10 @@ export const CardEditorModal: React.FC = () => {
               <button
                 type="button"
                 autoFocus
-                onClick={() => setConfirmDiscardOpen(false)}
+                onClick={() => {
+                  setConfirmDiscardOpen(false);
+                  setConfirmDiscardAction('close');
+                }}
                 className="btn-secondary !h-8 !px-3.5 !rounded-lg !text-[12px] focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
               >
                 {t('keepEditingBtn')}
@@ -2553,8 +2571,19 @@ export const CardEditorModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  const action = confirmDiscardAction;
+                  const target = editingCardData
+                    ? { id: editingCardData.id, noteId: editingCardData.noteId }
+                    : null;
                   setConfirmDiscardOpen(false);
-                  appActions.closeCardEditor();
+                  setConfirmDiscardAction('close');
+                  if (action === 'nativeEditor' && target) {
+                    void appActions.openNativeCardEditor(target).then((opened) => {
+                      if (!opened) appActions.closeCardEditor();
+                    });
+                  } else {
+                    appActions.closeCardEditor();
+                  }
                 }}
                 className="btn-danger-tinted !h-8 !px-3.5 !rounded-lg !text-[12px]"
               >

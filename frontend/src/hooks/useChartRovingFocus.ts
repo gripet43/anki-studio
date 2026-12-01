@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
+import { getClosestFromTarget } from '../utils/domTarget';
 
 export function stepRovingIndex(
   current: number,
@@ -37,33 +38,52 @@ export function useChartRovingFocus<T extends HTMLElement | SVGElement = HTMLEle
     count > 0 ? Math.max(0, Math.min(count - 1, initialIndex)) : 0,
   );
   const itemRefs = useRef<Array<T | null>>([]);
+  const refCallbacksRef = useRef<Array<(el: T | null) => void>>([]);
+  const userInteractedRef = useRef(false);
 
   useEffect(() => {
     itemRefs.current.length = count;
+    refCallbacksRef.current.length = count;
     setActiveIndex((prev) => {
       if (count <= 0) return 0;
+      if (!userInteractedRef.current) {
+        return Math.max(0, Math.min(count - 1, initialIndex));
+      }
       return Math.max(0, Math.min(count - 1, prev));
     });
-  }, [count]);
+  }, [count, initialIndex]);
 
   const safeActiveIndex = count > 0 ? Math.max(0, Math.min(count - 1, activeIndex)) : 0;
 
   const setItemRef = useCallback(
-    (index: number) => (el: T | null) => {
-      itemRefs.current[index] = el;
+    (index: number) => {
+      if (!refCallbacksRef.current[index]) {
+        refCallbacksRef.current[index] = (el: T | null) => {
+          itemRefs.current[index] = el;
+        };
+      }
+      return refCallbacksRef.current[index];
     },
     [],
   );
 
   const handleKeyDown = useCallback(
     (index: number, event: KeyboardEvent<T>) => {
-      const isRtl =
-        typeof document !== 'undefined' &&
-        document.documentElement.getAttribute('dir') === 'rtl';
+      const explicitDirEl = getClosestFromTarget(event.currentTarget, '[dir]');
+      const explicitDir = explicitDirEl?.getAttribute('dir');
+      let isRtl = false;
+      if (explicitDir === 'rtl' || explicitDir === 'ltr') {
+        isRtl = explicitDir === 'rtl';
+      } else if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        isRtl = window.getComputedStyle(event.currentTarget).direction === 'rtl';
+      } else if (typeof document !== 'undefined') {
+        isRtl = document.documentElement.getAttribute('dir') === 'rtl';
+      }
       const next = stepRovingIndex(index, event.key, count, isRtl);
       if (next === null) return;
       event.preventDefault();
       if (next === index) return;
+      userInteractedRef.current = true;
       setActiveIndex(next);
       const target = itemRefs.current[next] ?? null;
       if (target && typeof target.focus === 'function') {

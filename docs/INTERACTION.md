@@ -30,7 +30,7 @@
 | 快捷键（macOS / Win & Linux） | 动作 | 生效前提 |
 |---|---|---|
 | `Ctrl+Opt+M` / `Ctrl+Alt+M` | 切回原生 Anki 界面（逃生舱） | 始终生效 |
-| `Cmd+Shift+Z` / `Ctrl+Shift+Z` | 进入 / 退出极简禅模式（会话态） | 非输入态、无模态弹窗与行内编辑打开 |
+| `Cmd+Shift+Z` / `Ctrl+Shift+Z` | 进入 / 退出极简禅模式（会话态） | 非输入态、无模态弹窗、行内编辑与草稿纸打开 |
 | `Cmd+K` / `Ctrl+K` | 打开 / 关闭命令搜索面板 | 非禅模式、无其他阻塞型模态弹窗或原生 `<dialog>` 打开时生效（已打开时可再次按收起） |
 | `Cmd+\` / `Ctrl+\` | 收起 / 展开左侧主导航栏（全局布局偏好持久化） | 非禅模式、非输入态、非复习态、无弹窗打开 |
 | `Cmd+,` 或 `Cmd+P` / `Ctrl+,` 或 `Ctrl+P` | 打开 / 关闭设置弹窗 | 非禅模式、无其他阻塞型模态弹窗或原生 `<dialog>`（如头像裁切框）打开时生效 |
@@ -51,6 +51,7 @@
 | | `E` | 打开当前卡片完整编辑器 |
 | | `S` | 跳过当前卡片（零调度写入，30 分钟后自动在本轮复现；`Cmd/Ctrl+Z` 仅撤销跳过不影响上一张评分） |
 | | `Cmd/Ctrl+I` | 切换右侧卡片信息检查器 |
+| | `Cmd/Ctrl+D` | 打开 / 关闭全舞台演算草稿纸（Sandbox iframe 内同步透传；图片灯箱开启时不触发；开启时屏蔽 `Backspace` 撤销与 `Cmd/Ctrl+Shift+Z` 禅模式切换） |
 | | `Cmd/Ctrl+Z` 或 `Backspace` | 撤销上一次复习评分 |
 | | `Cmd/Ctrl+1` ~ `7` / `Cmd/Ctrl+0` | 切换 1–7 号旗标 / 清除旗标 |
 | | `Cmd/Ctrl + =` / `-` | 放大 / 缩小卡片正文缩放比例 |
@@ -73,7 +74,7 @@
 | **头像裁切**（`AvatarCropModal`） | 拖拽 / 滚轮 / `方向键`（`Shift` 微调 3px） | 平移与缩放（1×–3×） |
 | | `+` / `-`、`R` / `Shift+R`、`0`、`Esc` | 步进缩放 / 顺逆时针旋转 90° / 重置位置与角度 / 关闭 |
 | **命令面板**（`CommandPaletteModal`） | `ArrowUp` / `ArrowDown`、`Enter`、`Esc` | 上下选择命令、执行、关闭 |
-| **首次启动引导**（`OnboardingModal`） | `ArrowLeft` / `ArrowRight` | 前后翻页（RTL 自动反转；焦点在单选控件内部时让权给单选方向键）；屏蔽右上角关闭与 `Esc` 提前退出（`closedby="none"` + 拦截 `cancel`），唯一出口为第 4 页主按钮完成并同时持久化全局 `onboarding_completed_id` 与当期 `last_seen_whats_new_id`（避免与新版亮点连环弹窗）；仅全新安装自动弹出（存量升级自动记为 `"legacy"` 豁免），支持在「设置 → 关于」随时重温 |
+| **首次启动引导**（`OnboardingModal`） | `ArrowLeft` / `ArrowRight`、`Tab`、`Esc` | 5 步卡片弹窗（`role="dialog" aria-modal="true"` + 焦点保存/恢复与 `Tab` 循环焦点陷阱）；左右方向键前后翻页（RTL 自动反转，主题色 `radiogroup` 内部方向键独立切换配色）；按 `Esc` 或点击顶部「跳过」可立即跳过并标记完成；仅全新安装自动弹出（存量升级自动记为 `"legacy"` 豁免），支持在「设置 → 关于」随时重温 |
 | **新版亮点引导**（`WhatsNewModal`） | `ArrowLeft` / `ArrowRight` | 前后翻页浏览新功能亮点（RTL 下左右方向自动反转）；屏蔽右上角关闭与 `Esc` 提前退出（`closedby="none"` + 拦截 `cancel`），唯一出口为第 4 页主按钮关闭并持久化全局 `last_seen_whats_new_id`；启动优先级低于 `OnboardingModal` 且同会话内与 `SupportPromptModal` 严格互斥，避免连续弹窗打扰 |
 | **侧栏底栏 & 设置标签栏** | `ArrowLeft/Right` 或 `ArrowUp/Down`、`Home` / `End` | Roving tabindex 焦点移动（RTL 下左右方向自动反转） |
 | **学习统计图表与周期切换**（`StatsView`） | `ArrowLeft` / `ArrowRight`、`Home` / `End` | 未来 30 天预测、记忆留存曲线与 24 小时活跃分布采用 Roving `tabIndex` 单 Tab 焦点漫游（RTL 下左右方向自动反转）；周期切换采用原生 `<fieldset>` + `<input type="radio">` 分段单选组 |

@@ -5,9 +5,11 @@ import { test, section, ok, equal } from '../harness';
 import {
   StatsShareCardModal,
   buildShareCardMetrics,
+  fitCanvasText,
+  formatPolaroidQuote,
   getQuotesForLang,
 } from '../../../frontend/src/components/stats/StatsShareCardModal';
-import { translate } from '../../../frontend/src/i18n/translations';
+import { SUPPORTED_LANGUAGES, translate } from '../../../frontend/src/i18n/translations';
 import type { AdvancedStatsData } from '../../../frontend/src/bridge/pycmd';
 
 const sampleStats: AdvancedStatsData = {
@@ -130,4 +132,26 @@ test('StatsShareCardModal renders Ticket & Polaroid style switcher cleanly in SS
   ok(html.includes('换一句'), 'renders quote shuffle button');
   ok(html.includes('<canvas'), 'renders preview canvas');
   ok(!/\stitle=/.test(html), 'no native title= attribute allowed');
+});
+
+test('share card provides native quotes for all 16 locales and grapheme-safe truncation', () => {
+  const enQuotes = getQuotesForLang('en');
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const q = getQuotesForLang(lang.id);
+    ok(q.length >= 5, `${lang.id} must have curated quotes`);
+    if (lang.id !== 'en') {
+      ok(q[0] !== enQuotes[0], `${lang.id} quotes must not silently fall back to English`);
+    }
+  }
+  equal(formatPolaroidQuote('Test', 'fr'), '«Test»');
+  equal(formatPolaroidQuote('テスト', 'ja'), '「テスト」');
+  equal(formatPolaroidQuote('Test', 'de'), '“Test”');
+
+  // Surrogate-pair emoji truncation must never split UTF-16 code units
+  const emojiFit = fitCanvasText(
+    { measureText: (s) => ({ width: Array.from(s).length * 10 }) },
+    '🎉🎊✨📚🔥',
+    40
+  );
+  ok(!/[\uD800-\uDFFF]/.test(emojiFit.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')), 'no lone UTF-16 surrogate');
 });

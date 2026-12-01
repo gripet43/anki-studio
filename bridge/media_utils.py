@@ -1321,13 +1321,15 @@ CARD_ROOT_CLASS = "anki-native-card"
 # NATIVE_CARD_FRONT_ROOT 保持一致。
 CARD_FRONT_ROOT_CLASS = "anki-native-card-front"
 
+_NIGHT_CLASS_NAME_RE = r"\.(?:nightMode|night_mode|night-mode)(?![A-Za-z0-9_-])"
+_CSS_NIGHT_TOKEN_RE = re.compile(_NIGHT_CLASS_NAME_RE, flags=re.I)
 _CSS_NOT_NIGHT_RE = re.compile(
-    r":not\(\s*\.(?:nightMode|night_mode|night-mode)\s*\)",
+    r":not\(\s*" + _NIGHT_CLASS_NAME_RE + r"\s*\)",
     flags=re.I,
 )
 _CSS_NIGHT_COMPOUND_TOKEN_RE = re.compile(
-    r":(?:is|where)\(\s*(?:\.(?:nightMode|night_mode|night-mode)\s*(?:,\s*\.(?:nightMode|night_mode|night-mode)\s*)*)\)"
-    r"|\.(?:nightMode|night_mode|night-mode)\b",
+    r":(?:is|where)\(\s*(?:" + _NIGHT_CLASS_NAME_RE + r"\s*(?:,\s*" + _NIGHT_CLASS_NAME_RE + r"\s*)*)\)"
+    r"|" + _NIGHT_CLASS_NAME_RE,
     flags=re.I,
 )
 _CSS_BASIC_ROOT_SEL_RE = re.compile(
@@ -1691,7 +1693,25 @@ def _split_top_level(text: str, sep: str = ",") -> list[str]:
     parts: list[str] = []
     buf: list[str] = []
     depth = 0
-    for ch in text:
+    in_quote: Optional[str] = None
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if in_quote is not None:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            buf.append(ch)
+            i += 1
+            continue
         if ch in "([":
             depth += 1
         elif ch in ")]":
@@ -1701,6 +1721,7 @@ def _split_top_level(text: str, sep: str = ",") -> list[str]:
             buf = []
         else:
             buf.append(ch)
+        i += 1
     parts.append("".join(buf))
     return [p.strip() for p in parts if p.strip()]
 
@@ -1709,18 +1730,48 @@ def _iter_css_style_rules(css_text: str):
     """遍历 CSS 中的常规样式规则 ``(prelude, body)``（递归展开容器 at-rule，跳过 print/@keyframes/@font-face）。"""
     buf: list[str] = []
     i, n = 0, len(css_text)
+    in_quote: Optional[str] = None
     while i < n:
         ch = css_text[i]
+        if in_quote is not None:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(css_text[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            buf.append(ch)
+            i += 1
+            continue
         if ch == "{":
             prelude = "".join(buf).strip()
             buf = []
             depth = 1
             i += 1
             start = i
+            body_quote: Optional[str] = None
             while i < n and depth:
-                if css_text[i] == "{":
+                bch = css_text[i]
+                if body_quote is not None:
+                    if bch == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if bch == body_quote:
+                        body_quote = None
+                    i += 1
+                    continue
+                if bch in ('"', "'"):
+                    body_quote = bch
+                    i += 1
+                    continue
+                if bch == "{":
                     depth += 1
-                elif css_text[i] == "}":
+                elif bch == "}":
                     depth -= 1
                 i += 1
             body = css_text[start : i - 1] if depth == 0 else css_text[start:]
@@ -1776,6 +1827,101 @@ def _strip_leading_root_selectors(sel: str) -> str:
     return rest
 
 
+_PSEUDO_FUNC_START_RE = re.compile(r":(not|is|where)\(", flags=re.I)
+
+
+def _find_matching_paren(text: str, open_idx: int) -> int:
+    depth = 1
+    i = open_idx + 1
+    n = len(text)
+    in_quote: Optional[str] = None
+    while i < n and depth > 0:
+        ch = text[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _expand_night_selector_variants(sel: str) -> list[tuple[str, str]]:
+    """Splits pseudo-function lists (`:not(...)`, `:is(...)`, `:where(...)`) containing night-mode tokens.
+
+    Returns list of `(force_mode, rewritten_sel)` where `force_mode` is `'not-night'` or `''`
+    (meaning inspect remaining selector for `.nightMode` tokens normally).
+    """
+    m = _PSEUDO_FUNC_START_RE.search(sel)
+    while m:
+        close_idx = _find_matching_paren(sel, m.end() - 1)
+        if close_idx < 0:
+            break
+        fn_name = m.group(1).lower()
+        args = _split_top_level(sel[m.end() : close_idx], ",")
+        if any(_CSS_NIGHT_TOKEN_RE.search(a) for a in args):
+            prefix = sel[: m.start()]
+            suffix = sel[close_idx + 1 :]
+            if fn_name == "not":
+                other_args = [a for a in args if not _CSS_NIGHT_TOKEN_RE.search(a)]
+                replacement = f":not({', '.join(other_args)})" if other_args else ""
+                rewritten = f"{prefix}{replacement}{suffix}".strip()
+                out: list[tuple[str, str]] = []
+                for sub_mode, sub_sel in _expand_night_selector_variants(rewritten):
+                    out.append((sub_mode or "not-night", sub_sel))
+                return out or [("not-night", rewritten)]
+            else:
+                night_args = [a for a in args if _CSS_NIGHT_TOKEN_RE.search(a)]
+                other_args = [a for a in args if not _CSS_NIGHT_TOKEN_RE.search(a)]
+                out = []
+                # Collapse pure/partial night-mode args into concrete branches
+                seen_night: set[str] = set()
+                for n_arg in night_args:
+                    collapsed = _CSS_NIGHT_TOKEN_RE.sub(".nightMode", n_arg)
+                    if collapsed in seen_night:
+                        continue
+                    seen_night.add(collapsed)
+                    candidate = f"{prefix}{n_arg}{suffix}".strip()
+                    out.extend(_expand_night_selector_variants(candidate))
+                if other_args:
+                    other_fn = f":{fn_name}({', '.join(other_args)})"
+                    candidate_other = f"{prefix}{other_fn}{suffix}".strip()
+                    out.extend(_expand_night_selector_variants(candidate_other))
+                return out
+        m = _PSEUDO_FUNC_START_RE.search(sel, close_idx + 1)
+    return [("", sel)]
+
+
+def _strip_night_tokens_preserving_boundary(sel: str) -> tuple[str, bool]:
+    """Strips night-mode class tokens from `sel`, returning `(rest, had_ws_before_leading_colon)`."""
+    first_match = _CSS_NIGHT_TOKEN_RE.search(sel)
+    had_ws_before_colon = False
+    if first_match:
+        before = sel[: first_match.start()]
+        after = sel[first_match.end() :]
+        if after and after[0].isspace() and after.lstrip().startswith(":") and (
+            not before.strip() or _CSS_BASIC_ROOT_SEL_RE.match(before.strip())
+        ):
+            had_ws_before_colon = True
+    cleaned = _CSS_NIGHT_TOKEN_RE.sub("", sel)
+    cleaned = _strip_leading_root_selectors(cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned, had_ws_before_colon
+
+
 def classify_card_css_dark_mode(css_text: str) -> str:
     """判定模板 CSS 在非兼容模式（Track A）深色主题下的适配级别。
 
@@ -1801,72 +1947,71 @@ def classify_card_css_dark_mode(css_text: str) -> str:
         if not decls:
             continue
         has_any_rule = True
-        for sel in _split_top_level(prelude):
-            without_not = _CSS_NOT_NIGHT_RE.sub("", sel)
-            is_pos_night = bool(_CSS_NIGHT_COMPOUND_TOKEN_RE.search(without_not))
-            if is_pos_night:
-                has_any_night_rule = True
-                rem = _CSS_NIGHT_COMPOUND_TOKEN_RE.sub("", without_not).strip()
-                rem = _strip_leading_root_selectors(rem)
-                rem = re.sub(
-                    r"^(?:div)?\.card(?:\s*>\s*|\s+)", "", rem, flags=re.I
-                ).strip()
-                rem = rem.lstrip(">").strip()
-                if not _CSS_CLOZE_ONLY_SEL_RE.match(rem):
-                    has_broad_night_rule = True
-                continue
+        for raw_sel in _split_top_level(prelude):
+            for force_mode, sel in _expand_night_selector_variants(raw_sel):
+                is_pos_night = force_mode != "not-night" and bool(_CSS_NIGHT_TOKEN_RE.search(sel))
+                if is_pos_night:
+                    has_any_night_rule = True
+                    rem, _ = _strip_night_tokens_preserving_boundary(sel)
+                    rem = re.sub(
+                        r"^(?:div)?\.card(?:\s*>\s*|\s+)", "", rem, flags=re.I
+                    ).strip()
+                    rem = rem.lstrip(">").strip()
+                    if not _CSS_CLOZE_ONLY_SEL_RE.match(rem):
+                        has_broad_night_rule = True
+                    continue
 
-            norm_sel = without_not.strip()
-            if _CSS_BASIC_ROOT_SEL_RE.match(norm_sel):
-                for prop, val in decls:
-                    val_low = re.sub(r"\s+", "", val.lower())
-                    if prop in ("color", "background", "background-color"):
-                        if "!important" in val_low:
-                            basic_safe = False
-                            break
-                        if prop in ("background", "background-color"):
-                            if (
-                                "url(" in val_low
-                                or "gradient(" in val_low
-                                or val_low not in _CSS_BASIC_LIGHT_BG_VALUES
-                            ):
+                norm_sel = sel.strip()
+                if _CSS_BASIC_ROOT_SEL_RE.match(norm_sel):
+                    for prop, val in decls:
+                        val_low = re.sub(r"\s+", "", val.lower())
+                        if prop in ("color", "background", "background-color"):
+                            if "!important" in val_low:
                                 basic_safe = False
                                 break
-                        elif prop == "color":
-                            if val_low not in _CSS_BASIC_DARK_FG_VALUES:
-                                basic_safe = False
-                                break
-                    elif (
-                        prop == "background-image"
-                        and val_low not in _CSS_NEUTRAL_PROP_VALUES
-                    ):
-                        basic_safe = False
-                        break
-            elif _CSS_CLOZE_ONLY_SEL_RE.match(norm_sel):
-                for prop, val in decls:
-                    val_low = re.sub(r"\s+", "", val.lower())
-                    if prop in (
-                        "color",
-                        "background",
-                        "background-color",
-                        "background-image",
-                    ):
-                        if val_low not in _CSS_NEUTRAL_PROP_VALUES:
-                            has_cloze_color_without_night = True
-            elif _CSS_BASIC_AUX_SEL_RE.match(norm_sel):
-                continue
-            else:
-                for prop, val in decls:
-                    val_low = re.sub(r"\s+", "", val.lower())
-                    if prop in (
-                        "color",
-                        "background",
-                        "background-color",
-                        "background-image",
-                    ):
-                        if val_low not in _CSS_NEUTRAL_PROP_VALUES:
+                            if prop in ("background", "background-color"):
+                                if (
+                                    "url(" in val_low
+                                    or "gradient(" in val_low
+                                    or val_low not in _CSS_BASIC_LIGHT_BG_VALUES
+                                ):
+                                    basic_safe = False
+                                    break
+                            elif prop == "color":
+                                if val_low not in _CSS_BASIC_DARK_FG_VALUES:
+                                    basic_safe = False
+                                    break
+                        elif (
+                            prop == "background-image"
+                            and val_low not in _CSS_NEUTRAL_PROP_VALUES
+                        ):
                             basic_safe = False
                             break
+                elif _CSS_CLOZE_ONLY_SEL_RE.match(norm_sel):
+                    for prop, val in decls:
+                        val_low = re.sub(r"\s+", "", val.lower())
+                        if prop in (
+                            "color",
+                            "background",
+                            "background-color",
+                            "background-image",
+                        ):
+                            if val_low not in _CSS_NEUTRAL_PROP_VALUES:
+                                has_cloze_color_without_night = True
+                elif _CSS_BASIC_AUX_SEL_RE.match(norm_sel):
+                    continue
+                else:
+                    for prop, val in decls:
+                        val_low = re.sub(r"\s+", "", val.lower())
+                        if prop in (
+                            "color",
+                            "background",
+                            "background-color",
+                            "background-image",
+                        ):
+                            if val_low not in _CSS_NEUTRAL_PROP_VALUES:
+                                basic_safe = False
+                                break
 
     if has_broad_night_rule:
         return "dark-aware"
@@ -1914,21 +2059,23 @@ def _insert_after_leading_at_statements(scoped_css: str, preamble: str) -> str:
 
 
 def _scope_single_selector(
-    sel: str, scope: str, enable_dark_mode: bool = False
+    sel: str,
+    scope: str,
+    enable_dark_mode: bool = False,
+    force_mode: str = "",
 ) -> str:
     if enable_dark_mode:
-        has_not_night = bool(_CSS_NOT_NIGHT_RE.search(sel))
-        cleaned = _CSS_NOT_NIGHT_RE.sub("", sel) if has_not_night else sel
-        has_pos_night = bool(_CSS_NIGHT_COMPOUND_TOKEN_RE.search(cleaned))
-        if has_pos_night != has_not_night:
+        has_not_night = force_mode == "not-night"
+        has_pos_night = (not has_not_night) and bool(_CSS_NIGHT_TOKEN_RE.search(sel))
+        if has_pos_night or has_not_night:
             if has_pos_night:
                 theme_prefix = ".dark"
-                rest = _CSS_NIGHT_COMPOUND_TOKEN_RE.sub("", cleaned).strip()
+                rest, had_ws_before_colon = _strip_night_tokens_preserving_boundary(sel)
             else:
                 theme_prefix = "html:not(.dark)"
-                rest = cleaned.strip()
-            rest = _strip_leading_root_selectors(rest)
-            rest = re.sub(r"\s{2,}", " ", rest).strip()
+                rest = _strip_leading_root_selectors(sel)
+                rest = re.sub(r"\s{2,}", " ", rest).strip()
+                had_ws_before_colon = False
             if not rest:
                 return f"{theme_prefix} {scope} > .card"
             if rest.startswith(">"):
@@ -1937,8 +2084,12 @@ def _scope_single_selector(
                     return f"{theme_prefix} {scope} > {after_gt}"
                 return f"{theme_prefix} {scope} > .card > {after_gt}"
             if rest.startswith("::"):
+                if had_ws_before_colon:
+                    return f"{theme_prefix} {scope} {rest}"
                 return f"{theme_prefix} {scope} > .card{rest}"
             if rest.startswith(":"):
+                if had_ws_before_colon:
+                    return f"{theme_prefix} {scope} {rest}"
                 return f"{theme_prefix} {scope}{rest}"
             return f"{theme_prefix} {scope} {rest}"
 
@@ -1954,11 +2105,19 @@ def _scope_selector_list(
 ) -> str:
     scoped: list[str] = []
     seen: set[str] = set()
-    for sel in _split_top_level(selectors):
-        mapped = _scope_single_selector(sel, scope, enable_dark_mode=enable_dark_mode)
-        if mapped not in seen:
-            seen.add(mapped)
-            scoped.append(mapped)
+    for raw_sel in _split_top_level(selectors):
+        variants = (
+            _expand_night_selector_variants(raw_sel)
+            if enable_dark_mode
+            else [("", raw_sel)]
+        )
+        for force_mode, sel in variants:
+            mapped = _scope_single_selector(
+                sel, scope, enable_dark_mode=enable_dark_mode, force_mode=force_mode
+            )
+            if mapped not in seen:
+                seen.add(mapped)
+                scoped.append(mapped)
     return ", ".join(scoped) if scoped else scope
 
 
@@ -1988,18 +2147,48 @@ def scope_card_css(
     out: list[str] = []
     buf: list[str] = []
     i, n = 0, len(css_text)
+    in_quote: Optional[str] = None
     while i < n:
         ch = css_text[i]
+        if in_quote is not None:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(css_text[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            buf.append(ch)
+            i += 1
+            continue
         if ch == "{":
             prelude = "".join(buf).strip()
             buf = []
             depth = 1
             i += 1
             start = i
+            body_quote: Optional[str] = None
             while i < n and depth:
-                if css_text[i] == "{":
+                bch = css_text[i]
+                if body_quote is not None:
+                    if bch == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if bch == body_quote:
+                        body_quote = None
+                    i += 1
+                    continue
+                if bch in ('"', "'"):
+                    body_quote = bch
+                    i += 1
+                    continue
+                if bch == "{":
                     depth += 1
-                elif css_text[i] == "}":
+                elif bch == "}":
                     depth -= 1
                 i += 1
             body = css_text[start : i - 1] if depth == 0 else css_text[start:]

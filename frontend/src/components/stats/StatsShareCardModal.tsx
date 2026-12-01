@@ -1,12 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { callAnki, type AdvancedStatsData, type CustomAvatarConfig } from '../../bridge/pycmd';
-import { translate, type ResolvedLanguage, type TranslationKey } from '../../i18n/translations';
+import {
+  callAnki,
+  isAnkiNativeEnv,
+  type AdvancedStatsData,
+  type CustomAvatarConfig,
+} from '../../bridge/pycmd';
+import {
+  isRtlLanguage,
+  translate,
+  type ResolvedLanguage,
+  type TranslationKey,
+} from '../../i18n/translations';
 import { getAvatarInitial, normalizeCustomAvatarConfig } from '../../utils/avatarImage';
 import {
   getAccentScale,
   type AccentColor,
 } from '../../utils/themeTokens';
 import { CloseIcon } from '../common/Icons';
+import { Tooltip } from '../common/Tooltip';
 
 export type ShareCardRatio = '3:4' | '1:1';
 export type ShareCardMode = 'milestone' | 'weekly';
@@ -66,12 +77,139 @@ export const STUDY_QUOTES_EN: readonly string[] = [
   'Keep showing up; time compounds the rest.',
 ];
 
+export const STUDY_QUOTES_ES: readonly string[] = [
+  'Paso a paso se llega lejos.',
+  'La constancia vence lo que la prisa no alcanza.',
+  'Cada repaso es claridad para el mañana.',
+  'Lo pequeño hecho a diario construye maestría.',
+  'Sigue adelante; el tiempo multiplica tu esfuerzo.',
+];
+
+export const STUDY_QUOTES_FR: readonly string[] = [
+  'Petit à petit, l’oiseau fait son nid.',
+  'La régularité dépasse l’intensité passagère.',
+  'Chaque révision éclaire la mémoire de demain.',
+  'L’excellence est une habitude, pas un hasard.',
+  'Avancez à votre rythme, sans vous arrêter.',
+];
+
+export const STUDY_QUOTES_DE: readonly string[] = [
+  'Steter Tropfen höhlt den Stein.',
+  'Beständigkeit schlägt kurzfristige Eile.',
+  'Jede Wiederholung schafft Klarheit für morgen.',
+  'Kleine Schritte jeden Tag führen ans Ziel.',
+  'Dranbleiben zahlt sich leise aus.',
+];
+
+export const STUDY_QUOTES_RU: readonly string[] = [
+  'Дорогу осилит идущий.',
+  'Постоянство важнее редких рывков.',
+  'Каждое повторение укрепляет завтрашнюю ясность.',
+  'Малые шаги каждый день ведут к мастерству.',
+  'Не спеши — просто не останавливайся.',
+];
+
+export const STUDY_QUOTES_PT_BR: readonly string[] = [
+  'De grão em grão se constrói o domínio.',
+  'Constância supera intensidade passageira.',
+  'Cada revisão hoje traz clareza amanhã.',
+  'Excelência é um hábito diário.',
+  'Continue avançando, um passo de cada vez.',
+];
+
+export const STUDY_QUOTES_IT: readonly string[] = [
+  'A piccoli passi si va lontano.',
+  'La costanza supera lo sforzo improvvisato.',
+  'Ogni ripasso costruisce la chiarezza di domani.',
+  'La padronanza nasce dalle abitudini quotidiane.',
+  'Procedi con calma, ma senza fermarti.',
+];
+
+export const STUDY_QUOTES_AR: readonly string[] = [
+  'قليلٌ دائم خيرٌ من كثيرٍ منقطع.',
+  'الاستمرار الهادئ يصنع الإتقان.',
+  'كل مراجعة اليوم نورٌ لذاكرة الغد.',
+  'خطوةٌ صغيرة كل يوم تصنع فارقًا كبيرًا.',
+  'تقدّم بثبات، فالوقت يبارك المثابرة.',
+];
+
+export const STUDY_QUOTES_VI: readonly string[] = [
+  'Tích tiểu thành đại, bền bỉ ắt thành công.',
+  'Đều đặn mỗi ngày hơn bứt phá nhất thời.',
+  'Mỗi lượt ôn tập hôm nay là sự rõ ràng của ngày mai.',
+  'Chậm mà chắc, chỉ cần không dừng lại.',
+  'Xuất sắc không phải hành động, mà là thói quen.',
+];
+
+export const STUDY_QUOTES_TR: readonly string[] = [
+  'Damlaya damlaya göl olur.',
+  'Süreklilik, anlık yoğunluktan her zaman üstündür.',
+  'Bugünkü her tekrar, yarının berraklığıdır.',
+  'Küçük günlük adımlar kalıcı ustalık kurar.',
+  'Yavaş ilerlemek sorun değil; yeter ki devam et.',
+];
+
+export const STUDY_QUOTES_PL: readonly string[] = [
+  'Kropla drąży skałę.',
+  'Systematyczność wygrywa z chwilowym zrywem.',
+  'Każda powtórka buduje jasność jutra.',
+  'Małe codzienne kroki tworzą trwałą wiedzę.',
+  'Idź własnym tempem, byle naprzód.',
+];
+
+export const STUDY_QUOTES_NL: readonly string[] = [
+  'Kleine stappen elke dag brengen blijvend meesterschap.',
+  'Regelmaat wint het van korte uitbarstingen.',
+  'Elke herhaling vandaag geeft rust voor morgen.',
+  'Langzaam gaan geeft niet, zolang je maar doorgaat.',
+  'Uitmuntendheid is een gewoonte, geen toeval.',
+];
+
 export function getQuotesForLang(lang: ResolvedLanguage): readonly string[] {
-  if (lang === 'zh-CN') return STUDY_QUOTES_ZH;
-  if (lang === 'zh-TW') return STUDY_QUOTES_ZH_TW;
-  if (lang === 'ja') return STUDY_QUOTES_JA;
-  if (lang === 'ko') return STUDY_QUOTES_KO;
-  return STUDY_QUOTES_EN;
+  switch (lang) {
+    case 'zh-CN':
+      return STUDY_QUOTES_ZH;
+    case 'zh-TW':
+      return STUDY_QUOTES_ZH_TW;
+    case 'ja':
+      return STUDY_QUOTES_JA;
+    case 'ko':
+      return STUDY_QUOTES_KO;
+    case 'es':
+      return STUDY_QUOTES_ES;
+    case 'fr':
+      return STUDY_QUOTES_FR;
+    case 'de':
+      return STUDY_QUOTES_DE;
+    case 'ru':
+      return STUDY_QUOTES_RU;
+    case 'pt-BR':
+      return STUDY_QUOTES_PT_BR;
+    case 'it':
+      return STUDY_QUOTES_IT;
+    case 'ar':
+      return STUDY_QUOTES_AR;
+    case 'vi':
+      return STUDY_QUOTES_VI;
+    case 'tr':
+      return STUDY_QUOTES_TR;
+    case 'pl':
+      return STUDY_QUOTES_PL;
+    case 'nl':
+      return STUDY_QUOTES_NL;
+    default:
+      return STUDY_QUOTES_EN;
+  }
+}
+
+export function formatPolaroidQuote(quote: string, lang: ResolvedLanguage): string {
+  if (lang === 'zh-CN' || lang === 'zh-TW' || lang === 'ja') {
+    return `「${quote}」`;
+  }
+  if (lang === 'fr' || lang === 'ru' || lang === 'ar') {
+    return `«${quote}»`;
+  }
+  return `“${quote}”`;
 }
 
 export interface ShareCardMetrics {
@@ -534,15 +672,16 @@ function drawCircularStamp(opts: {
   sctx.textAlign = 'center';
   sctx.textBaseline = 'middle';
   sctx.fillStyle = textColor;
+  const maxStampTextW = (radius - 14) * 1.65;
 
   if (topText) {
     sctx.font = `600 ${Math.round(radius * 0.28)}px ${fontSerif}`;
-    sctx.fillText(topText, 0, -radius * 0.27);
+    sctx.fillText(topText, 0, -radius * 0.27, maxStampTextW);
     sctx.font = `700 ${Math.round(radius * 0.43)}px ${fontSerif}`;
-    sctx.fillText(mainText, 0, radius * 0.22);
+    sctx.fillText(mainText, 0, radius * 0.22, maxStampTextW);
   } else {
     sctx.font = `700 ${Math.round(radius * 0.35)}px ${fontSerif}`;
-    sctx.fillText(mainText, 0, 2);
+    sctx.fillText(mainText, 0, 2, maxStampTextW);
   }
 
   // Subtle deterministic rubber-stamp ink-dryness speckles so it feels physically stamped
@@ -617,13 +756,17 @@ function drawCircularAvatar(opts: {
   ctx.restore();
 }
 
-function fitText(ctx: CanvasRenderingContext2D, text: string, maxW: number): string {
+export function fitCanvasText(ctx: { measureText: (s: string) => { width: number } }, text: string, maxW: number): string {
   if (ctx.measureText(text).width <= maxW) return text;
-  let out = text;
-  while (out.length > 3 && ctx.measureText(`${out}…`).width > maxW) {
-    out = out.slice(0, -1);
+  const chars = Array.from(text);
+  while (chars.length > 3 && ctx.measureText(`${chars.join('')}…`).width > maxW) {
+    chars.pop();
   }
-  return `${out}…`;
+  return `${chars.join('')}…`;
+}
+
+function fitText(ctx: CanvasRenderingContext2D, text: string, maxW: number): string {
+  return fitCanvasText(ctx, text, maxW);
 }
 
 function renderTicketCanvas(opts: {
@@ -632,6 +775,7 @@ function renderTicketCanvas(opts: {
   H: number;
   isTall: boolean;
   isDark: boolean;
+  isRtl: boolean;
   scale: ReturnType<typeof getAccentScale>;
   metrics: ShareCardMetrics;
   quote: string;
@@ -646,6 +790,7 @@ function renderTicketCanvas(opts: {
     H,
     isTall,
     isDark,
+    isRtl,
     scale,
     metrics,
     quote,
@@ -707,6 +852,9 @@ function renderTicketCanvas(opts: {
 
   // Clip inside ticket for tactile washi paper tooth & artwork
   ctx.save();
+  if ('direction' in ctx) {
+    ctx.direction = isRtl ? 'rtl' : 'ltr';
+  }
   traceTicketPath(ctx, tx, ty, tw, th, notchY, notchR);
   ctx.clip();
   overlayPaperTexture(ctx, tx, ty, tw, th, isDark ? 'washi-dark' : 'washi-light');
@@ -722,18 +870,22 @@ function renderTicketCanvas(opts: {
   const padX = 58;
   const innerX = tx + padX;
   const innerW = tw - padX * 2;
+  const startX = isRtl ? innerX + innerW : innerX;
+  const endX = isRtl ? innerX : innerX + innerW;
+  const startAlign: CanvasTextAlign = isRtl ? 'right' : 'left';
+  const endAlign: CanvasTextAlign = isRtl ? 'left' : 'right';
 
   // 1. Bold Vintage Ticket Header
   const headY = ty + (isTall ? 46 : 34);
   ctx.fillStyle = inkPrimary;
   ctx.font = `600 28px ${fontMono}`;
-  ctx.textAlign = 'left';
+  ctx.textAlign = startAlign;
   ctx.textBaseline = 'top';
-  ctx.fillText('ANKI STUDIO', innerX, headY);
+  ctx.fillText('ANKI STUDIO', startX, headY);
 
-  ctx.textAlign = 'right';
-  ctx.fillText(metrics.dateStamp, innerX + innerW, headY);
-  ctx.textAlign = 'left';
+  ctx.textAlign = endAlign;
+  ctx.fillText(metrics.dateStamp, endX, headY);
+  ctx.textAlign = startAlign;
 
   const topRuleY = headY + 46;
   ctx.strokeStyle = hairline;
@@ -746,7 +898,8 @@ function renderTicketCanvas(opts: {
   if (metrics.showScopeSubtitle) {
     ctx.fillStyle = inkSecondary;
     ctx.font = `500 22px ${fontSans}`;
-    ctx.fillText(fitText(ctx, metrics.scopeTitle, innerW - 240), innerX, topRuleY + 18);
+    ctx.textAlign = startAlign;
+    ctx.fillText(fitText(ctx, metrics.scopeTitle, innerW - 240), startX, topRuleY + 18);
   }
 
   // 2. Crisp Vector-Grade Coco Celebration Illustration
@@ -766,14 +919,14 @@ function renderTicketCanvas(opts: {
     });
   }
 
-  // 3. Vintage Distressed Circular Postmark Stamp overlapping top-right edge
+  // 3. Vintage Distressed Circular Postmark Stamp overlapping top-end edge
   const stampR = isTall ? 106 : 84;
   drawCircularStamp({
     ctx,
-    cx: tx + tw - stampR * 0.78,
+    cx: isRtl ? tx + stampR * 0.78 : tx + tw - stampR * 0.78,
     cy: topRuleY + stampR * 0.78,
     radius: stampR,
-    angleRad: 0.22,
+    angleRad: isRtl ? -0.22 : 0.22,
     topText: metrics.stampTop,
     mainText: metrics.stampBottom,
     strokeOuter: isDark ? 'rgba(226, 152, 114, 0.78)' : 'rgba(176, 98, 62, 0.72)',
@@ -797,19 +950,24 @@ function renderTicketCanvas(opts: {
   const stubTop = notchY + (isTall ? 46 : 30);
   const footRuleY = ty + th - (isTall ? 114 : 88);
   const stubH = footRuleY - stubTop;
-  const splitX = innerX + Math.round(innerW * 0.54);
+  const splitX = isRtl
+    ? innerX + Math.round(innerW * 0.46)
+    : innerX + Math.round(innerW * 0.54);
+  const heroMaxW = isRtl
+    ? innerX + innerW - splitX - 24
+    : splitX - innerX - 24;
 
   ctx.fillStyle = inkPrimary;
   ctx.font = `600 ${isTall ? 30 : 25}px ${fontSans}`;
-  ctx.textAlign = 'left';
+  ctx.textAlign = startAlign;
   ctx.textBaseline = 'top';
-  ctx.fillText(metrics.heroLabel, innerX, stubTop + 6);
+  ctx.fillText(fitText(ctx, metrics.heroLabel, heroMaxW), startX, stubTop + 6);
 
   ctx.fillStyle = inkPrimary;
   ctx.font = `700 ${isTall ? 118 : 92}px ${fontSerif}`;
   ctx.fillText(
-    fitText(ctx, metrics.heroValue, splitX - innerX - 24),
-    innerX,
+    fitText(ctx, metrics.heroValue, heroMaxW),
+    startX,
     stubTop + (isTall ? 52 : 40)
   );
 
@@ -820,13 +978,14 @@ function renderTicketCanvas(opts: {
   ctx.lineTo(splitX, footRuleY - 30);
   ctx.stroke();
 
-  const rightX = splitX + 34;
-  const rightMaxW = innerX + innerW - rightX;
+  const detailX = isRtl ? splitX - 34 : splitX + 34;
+  const detailMaxW = isRtl ? detailX - innerX : innerX + innerW - detailX;
   const lineStep = Math.min(58, Math.floor((stubH - 22) / 3));
   ctx.fillStyle = inkPrimary;
   ctx.font = `500 ${isTall ? 31 : 25}px ${fontSans}`;
+  ctx.textAlign = startAlign;
   metrics.detailLines.slice(0, 3).forEach((line, idx) => {
-    ctx.fillText(fitText(ctx, line, rightMaxW), rightX, stubTop + 8 + idx * lineStep);
+    ctx.fillText(fitText(ctx, line, detailMaxW), detailX, stubTop + 8 + idx * lineStep);
   });
 
   // 6. Footer Rule + Avatar/Name & Randomized Persistence Quote
@@ -841,9 +1000,10 @@ function renderTicketCanvas(opts: {
   let quoteMaxW = innerW;
   if (showProfile) {
     const avSize = isTall ? 60 : 48;
+    const avX = isRtl ? innerX + innerW - avSize : innerX;
     drawCircularAvatar({
       ctx,
-      x: innerX,
+      x: avX,
       y: Math.round(footCenterY - avSize / 2),
       size: avSize,
       avatarImg,
@@ -854,21 +1014,22 @@ function renderTicketCanvas(opts: {
     });
     ctx.fillStyle = inkPrimary;
     ctx.font = `600 ${isTall ? 32 : 26}px ${fontSerif}`;
-    ctx.textAlign = 'left';
+    ctx.textAlign = startAlign;
     ctx.textBaseline = 'middle';
     const safeName = fitText(ctx, userDisplayName, 210);
-    ctx.fillText(safeName, innerX + avSize + 16, footCenterY + 1);
+    const nameX = isRtl ? innerX + innerW - avSize - 16 : innerX + avSize + 16;
+    ctx.fillText(safeName, nameX, footCenterY + 1);
     const leftUsed = avSize + 16 + ctx.measureText(safeName).width + 24;
     quoteMaxW = Math.max(220, innerW - leftUsed);
   }
 
   ctx.fillStyle = inkSecondary;
   ctx.font = `500 ${isTall ? 25 : 22}px ${fontSerif}`;
-  ctx.textAlign = showProfile ? 'right' : 'center';
+  ctx.textAlign = showProfile ? endAlign : 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(
     fitText(ctx, quote, quoteMaxW),
-    showProfile ? innerX + innerW : tx + tw / 2,
+    showProfile ? endX : tx + tw / 2,
     footCenterY + 1
   );
   ctx.textAlign = 'left';
@@ -883,6 +1044,8 @@ function renderPolaroidCanvas(opts: {
   H: number;
   isTall: boolean;
   isDark: boolean;
+  isRtl: boolean;
+  lang: ResolvedLanguage;
   scale: ReturnType<typeof getAccentScale>;
   metrics: ShareCardMetrics;
   quote: string;
@@ -897,6 +1060,8 @@ function renderPolaroidCanvas(opts: {
     H,
     isTall,
     isDark,
+    isRtl,
+    lang,
     scale,
     metrics,
     quote,
@@ -1017,14 +1182,14 @@ function renderPolaroidCanvas(opts: {
     });
   }
 
-  // Distressed Circular Ink Stamp in Top-Right of Photo Window
+  // Distressed Circular Ink Stamp in Top-End of Photo Window
   const stampR = isTall ? 88 : 72;
   drawCircularStamp({
     ctx,
-    cx: photoX + photoW - stampR * 1.24,
+    cx: isRtl ? photoX + stampR * 1.24 : photoX + photoW - stampR * 1.24,
     cy: photoY + stampR * 1.18,
     radius: stampR,
-    angleRad: 0.2,
+    angleRad: isRtl ? -0.2 : 0.2,
     topText: metrics.heroLabel,
     mainText: metrics.polaroidStamp,
     strokeOuter: isDark ? 'rgba(164, 182, 234, 0.72)' : 'rgba(38, 48, 82, 0.64)',
@@ -1054,15 +1219,23 @@ function renderPolaroidCanvas(opts: {
   ctx.strokeRect(photoX, photoY, photoW, photoH);
 
   // Polaroid Wide Bottom Margin (Generous Journal Typography)
+  ctx.save();
+  if ('direction' in ctx) {
+    ctx.direction = isRtl ? 'rtl' : 'ltr';
+  }
   const botX = photoX;
   const botW = photoW;
+  const startX = isRtl ? botX + botW : botX;
+  const endX = isRtl ? botX : botX + botW;
+  const startAlign: CanvasTextAlign = isRtl ? 'right' : 'left';
+  const endAlign: CanvasTextAlign = isRtl ? 'left' : 'right';
   let curY = photoY + photoH + (isTall ? 36 : 24);
 
   if (showProfile) {
     const avSize = isTall ? 70 : 56;
     drawCircularAvatar({
       ctx,
-      x: botX,
+      x: isRtl ? botX + botW - avSize : botX,
       y: curY,
       size: avSize,
       avatarImg,
@@ -1071,38 +1244,45 @@ function renderPolaroidCanvas(opts: {
       borderCol: photoBorder,
       fontSans,
     });
-    const textX = botX + avSize + 20;
+    const textX = isRtl ? botX + botW - avSize - 20 : botX + avSize + 20;
+    const availRowW = botW - avSize - 20;
+    let scopeWidthUsed = 0;
+
+    if (metrics.showScopeSubtitle) {
+      ctx.textAlign = endAlign;
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = inkMuted;
+      ctx.font = `500 ${isTall ? 22 : 19}px ${fontSans}`;
+      const scopeMaxW = Math.min(240, Math.round(availRowW * 0.4));
+      const scopeFit = fitText(ctx, metrics.scopeTitle, scopeMaxW);
+      scopeWidthUsed = ctx.measureText(scopeFit).width + 20;
+      ctx.fillText(scopeFit, endX, curY + 12);
+    }
+
     ctx.fillStyle = inkPrimary;
     ctx.font = `600 ${isTall ? 34 : 28}px ${fontSerif}`;
-    ctx.textAlign = 'left';
+    ctx.textAlign = startAlign;
     ctx.textBaseline = 'top';
-    ctx.fillText(fitText(ctx, userDisplayName, botW - avSize - 200), textX, curY + 2);
+    const nameMaxW = Math.max(120, availRowW - scopeWidthUsed);
+    ctx.fillText(fitText(ctx, userDisplayName, nameMaxW), textX, curY + 2);
 
     ctx.fillStyle = inkMuted;
     ctx.font = `500 ${isTall ? 23 : 19}px ${fontMono}`;
     ctx.fillText(metrics.dateStamp, textX, curY + (isTall ? 44 : 35));
 
-    if (metrics.showScopeSubtitle) {
-      ctx.textAlign = 'right';
-      ctx.fillStyle = inkMuted;
-      ctx.font = `500 ${isTall ? 22 : 19}px ${fontSans}`;
-      ctx.fillText(fitText(ctx, metrics.scopeTitle, 250), botX + botW, curY + 12);
-      ctx.textAlign = 'left';
-    }
-
     curY += avSize + (isTall ? 30 : 20);
   } else {
     ctx.fillStyle = inkPrimary;
     ctx.font = `600 ${isTall ? 32 : 26}px ${fontSerif}`;
-    ctx.textAlign = 'left';
+    ctx.textAlign = startAlign;
     ctx.textBaseline = 'top';
-    ctx.fillText(fitText(ctx, metrics.scopeTitle, botW - 200), botX, curY);
+    ctx.fillText(fitText(ctx, metrics.scopeTitle, botW - 200), startX, curY);
 
-    ctx.textAlign = 'right';
+    ctx.textAlign = endAlign;
     ctx.fillStyle = inkMuted;
     ctx.font = `500 ${isTall ? 23 : 19}px ${fontMono}`;
-    ctx.fillText(metrics.dateStamp, botX + botW, curY + 4);
-    ctx.textAlign = 'left';
+    ctx.fillText(metrics.dateStamp, endX, curY + 4);
+    ctx.textAlign = startAlign;
 
     curY += isTall ? 56 : 42;
   }
@@ -1110,20 +1290,22 @@ function renderPolaroidCanvas(opts: {
   // Row 2: Crisp Single-Line Stat Summary
   ctx.fillStyle = inkPrimary;
   ctx.font = `500 ${isTall ? 30 : 25}px ${fontSans}`;
-  ctx.fillText(fitText(ctx, metrics.polaroidSummary, botW), botX, curY);
+  ctx.textAlign = startAlign;
+  ctx.fillText(fitText(ctx, metrics.polaroidSummary, botW), startX, curY);
 
-  // Row 3: Randomized Persistence Quote (left) + Discreet Anki Studio imprint (right)
+  // Row 3: Randomized Persistence Quote (start) + Discreet Anki Studio imprint (end)
   const bottomLineY = py + ph - (isTall ? 44 : 32);
   ctx.fillStyle = inkSecondary;
   ctx.font = `500 ${isTall ? 24 : 21}px ${fontSerif}`;
-  ctx.textAlign = 'left';
+  ctx.textAlign = startAlign;
   ctx.textBaseline = 'bottom';
-  ctx.fillText(fitText(ctx, `「${quote}」`, botW - 190), botX, bottomLineY);
+  ctx.fillText(fitText(ctx, formatPolaroidQuote(quote, lang), botW - 190), startX, bottomLineY);
 
   ctx.fillStyle = inkMuted;
   ctx.font = `500 20px ${fontMono}`;
-  ctx.textAlign = 'right';
-  ctx.fillText('Anki Studio', botX + botW, bottomLineY);
+  ctx.textAlign = endAlign;
+  ctx.fillText('Anki Studio', endX, bottomLineY);
+  ctx.restore();
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
 }
@@ -1173,6 +1355,41 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
   const [hideDeckName, setHideDeckName] = useState(false);
   const [quoteIdx, setQuoteIdx] = useState(0);
   const [exporting, setExporting] = useState(false);
+  const exportingRef = useRef(false);
+  const [localToast, setLocalToast] = useState<string | null>(null);
+  const localToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isRtl = isRtlLanguage(resolvedLang);
+
+  const showDialogToast = useCallback(
+    (msg: string) => {
+      if (localToastTimerRef.current !== null) {
+        clearTimeout(localToastTimerRef.current);
+      }
+      setLocalToast(msg);
+      localToastTimerRef.current = setTimeout(() => {
+        setLocalToast(null);
+        localToastTimerRef.current = null;
+      }, 2600);
+      onNotify(msg);
+    },
+    [onNotify]
+  );
+
+  useEffect(() => {
+    if (!open) {
+      if (localToastTimerRef.current !== null) {
+        clearTimeout(localToastTimerRef.current);
+        localToastTimerRef.current = null;
+      }
+      setLocalToast(null);
+    }
+    return () => {
+      if (localToastTimerRef.current !== null) {
+        clearTimeout(localToastTimerRef.current);
+        localToastTimerRef.current = null;
+      }
+    };
+  }, [open]);
 
   const t = useCallback(
     (key: TranslationKey, params?: Record<string, string | number>) =>
@@ -1198,6 +1415,7 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
 
   useEffect(() => {
     if (!open || typeof Image === 'undefined') return;
+    let cancelled = false;
     const loadAsset = (
       ref: React.MutableRefObject<HTMLImageElement | null>,
       prodSrc: string,
@@ -1207,10 +1425,12 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
       const img = new Image();
       let triedFallback = false;
       img.onload = () => {
+        if (cancelled) return;
         ref.current = img;
         setAssetsTick((n) => n + 1);
       };
       img.onerror = () => {
+        if (cancelled) return;
         if (!triedFallback) {
           triedFallback = true;
           img.src = devSrc;
@@ -1229,6 +1449,9 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
       './assets/greeting-done-unified-2x.png',
       '/src/assets/illustrations/greeting/greeting-done-unified-2x.png'
     );
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   const normalizedAvatar = useMemo(
@@ -1237,6 +1460,7 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
   );
   useEffect(() => {
     if (!open || typeof Image === 'undefined') return;
+    let cancelled = false;
     if (normalizedAvatar.kind !== 'image' || !normalizedAvatar.dataUrl) {
       avatarImgRef.current = null;
       setAssetsTick((n) => n + 1);
@@ -1244,14 +1468,19 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
     }
     const img = new Image();
     img.onload = () => {
+      if (cancelled) return;
       avatarImgRef.current = img;
       setAssetsTick((n) => n + 1);
     };
     img.onerror = () => {
+      if (cancelled) return;
       avatarImgRef.current = null;
       setAssetsTick((n) => n + 1);
     };
     img.src = normalizedAvatar.dataUrl;
+    return () => {
+      cancelled = true;
+    };
   }, [open, normalizedAvatar]);
 
   useEffect(() => {
@@ -1305,6 +1534,7 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
         H,
         isTall,
         isDark,
+        isRtl,
         scale,
         metrics,
         quote: currentQuote,
@@ -1320,6 +1550,8 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
         H,
         isTall,
         isDark,
+        isRtl,
+        lang: resolvedLang,
         scale,
         metrics,
         quote: currentQuote,
@@ -1340,59 +1572,67 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
     assetsTick,
     accentColor,
     resolvedTheme,
+    isRtl,
+    resolvedLang,
   ]);
 
   const handleDownload = useCallback(async () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || exportingRef.current) return;
+    exportingRef.current = true;
     setExporting(true);
     const filename = `anki-studio-${cardStyle}-${metrics.dateStamp.replace(/\./g, '')}.png`;
     try {
       const dataUrl = canvas.toDataURL('image/png');
-      const res = await callAnki<{ saved?: boolean; canceled?: boolean; unsupported?: boolean }>(
-        'save_share_card_png',
-        { dataUrl, filename, language: resolvedLang },
-        { timeoutMs: 120000 }
-      );
-      if (res?.saved) {
-        onNotify(t('statsShareSavedToast'));
-        return;
+      if (isAnkiNativeEnv()) {
+        const res = await callAnki<{ saved?: boolean; canceled?: boolean; unsupported?: boolean }>(
+          'save_share_card_png',
+          { dataUrl, filename, language: resolvedLang }
+        );
+        if (res?.saved) {
+          showDialogToast(t('statsShareSavedToast'));
+          return;
+        }
+        if (res?.canceled) {
+          return;
+        }
+        if (!res?.unsupported) {
+          showDialogToast(t('operationFailedToast'));
+          return;
+        }
       }
-      if (res?.canceled) {
-        return;
-      }
-      if (!res?.unsupported) {
-        onNotify(t('operationFailedToast'));
-        return;
-      }
-      // Standalone browser fallback outside Anki Qt host
+      // Standalone browser fallback (or unsupported Qt host)
       const a = document.createElement('a');
       a.href = dataUrl;
       a.download = filename;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      onNotify(t('statsShareSavedToast'));
+      showDialogToast(t('statsShareSavedToast'));
     } catch {
-      onNotify(t('operationFailedToast'));
+      showDialogToast(t('operationFailedToast'));
     } finally {
+      exportingRef.current = false;
       setExporting(false);
     }
-  }, [cardStyle, metrics.dateStamp, onNotify, resolvedLang, t]);
+  }, [cardStyle, metrics.dateStamp, resolvedLang, showDialogToast, t]);
 
   const handleCopyImage = useCallback(async () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || exportingRef.current) return;
+    exportingRef.current = true;
     setExporting(true);
     try {
       const dataUrl = canvas.toDataURL('image/png');
-      const nativeRes = await callAnki<{ copied?: boolean }>(
-        'copy_image_to_clipboard',
-        { dataUrl }
-      );
-      if (nativeRes?.copied) {
-        onNotify(t('statsShareCopiedToast'));
-        return;
+      if (isAnkiNativeEnv()) {
+        const nativeRes = await callAnki<{ copied?: boolean }>(
+          'copy_image_to_clipboard',
+          { dataUrl }
+        );
+        if (nativeRes?.copied) {
+          showDialogToast(t('statsShareCopiedToast'));
+          return;
+        }
       }
       const blob = await new Promise<Blob | null>((resolve) =>
         canvas.toBlob((b) => resolve(b), 'image/png')
@@ -1403,33 +1643,53 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
         navigator.clipboard?.write
       ) {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        onNotify(t('statsShareCopiedToast'));
+        showDialogToast(t('statsShareCopiedToast'));
       } else {
-        await handleDownload();
+        showDialogToast(t('operationFailedToast'));
       }
     } catch {
-      await handleDownload();
+      showDialogToast(t('operationFailedToast'));
     } finally {
+      exportingRef.current = false;
       setExporting(false);
     }
-  }, [handleDownload, onNotify, t]);
+  }, [showDialogToast, t]);
+
+  const handleRequestClose = useCallback(() => {
+    if (exportingRef.current) return;
+    onClose();
+  }, [onClose]);
 
   return (
     <dialog
       ref={dialogRef}
-      closedby="any"
+      closedby={exporting ? 'none' : 'any'}
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        handleRequestClose();
       }}
       onClick={(e) => {
         if (e.target === dialogRef.current) {
-          onClose();
+          handleRequestClose();
         }
       }}
       aria-labelledby="stats-share-dialog-title"
-      className="stats-share-dialog modal-contain-scroll w-[min(92vw,760px)] max-h-[88vh] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)] p-0 overflow-hidden"
+      className="stats-share-dialog modal-contain-scroll relative w-[min(92vw,760px)] max-h-[88vh] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)] p-0 overflow-hidden"
     >
+      {localToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="absolute top-3.5 left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-full border border-white/10 bg-[#1D1D1F] dark:bg-[#22232B] text-white shadow-xl text-[12px] font-medium flex items-center gap-2 pointer-events-none select-none"
+        >
+          <span
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{ backgroundColor: 'var(--brand)' }}
+            aria-hidden="true"
+          />
+          <span>{localToast}</span>
+        </div>
+      )}
       <div className="flex flex-col max-h-[88vh]">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--border-subtle)] shrink-0">
@@ -1439,14 +1699,17 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
           >
             {t('statsShareModalTitle')}
           </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t('close')}
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
-          >
-            <CloseIcon className="w-4 h-4" />
-          </button>
+          <Tooltip variant="compact" content={t('close')} shortcut="Esc" side="bottom">
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={handleRequestClose}
+              aria-label={t('close')}
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-1"
+            >
+              <CloseIcon className="w-4 h-4" />
+            </button>
+          </Tooltip>
         </div>
 
         {/* Studio Split Body: Left Preview Stage + Right Clean Controls Rail */}

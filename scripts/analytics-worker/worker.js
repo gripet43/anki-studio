@@ -815,7 +815,7 @@ const DASHBOARD_HTML = `<!doctype html>
       whats_new_cta_countdown: "更新弹窗跳转倒计时",
       onboarding_open: "打开新手引导",
       onboarding_complete: "完成新手引导",
-      study_countdown: "学习倒计时",
+      native_editor_open: "原生编辑器",
       skip_card_30m: "跳过卡片（30 分钟）"
     };
     const ACCENT_META = {

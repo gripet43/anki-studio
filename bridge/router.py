@@ -18,6 +18,9 @@ import traceback
 import urllib.parse
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
+MAX_SHARE_CARD_PNG_BYTES = 16 * 1024 * 1024
+MAX_SHARE_CARD_B64_CHARS = 24 * 1024 * 1024
+
 
 def set_cocoa_traffic_lights_hidden(win_id: int, hidden: bool) -> bool:
     """
@@ -945,10 +948,17 @@ class BridgeRouter:
         if not raw_data_url.startswith("data:image/png;base64,"):
             return {"saved": False, "error": "Invalid PNG dataUrl"}
 
+        b64_payload = raw_data_url.split(",", 1)[1]
+        if len(b64_payload) > MAX_SHARE_CARD_B64_CHARS:
+            return {"saved": False, "error": "Image too large"}
+
         try:
-            png_bytes = base64.b64decode(raw_data_url.split(",", 1)[1], validate=True)
+            png_bytes = base64.b64decode(b64_payload, validate=True)
         except Exception as exc:
             return {"saved": False, "error": str(exc)}
+
+        if len(png_bytes) > MAX_SHARE_CARD_PNG_BYTES:
+            return {"saved": False, "error": "Image too large"}
 
         if len(png_bytes) < 8 or png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
             return {"saved": False, "error": "Invalid PNG header"}
@@ -1005,9 +1015,9 @@ class BridgeRouter:
         if not selected:
             return {"saved": False, "canceled": True}
 
-        out_path = Path(selected)
-        if out_path.suffix.lower() != ".png":
-            out_path = out_path.with_suffix(".png")
+        out_path = (
+            Path(selected) if selected.lower().endswith(".png") else Path(f"{selected}.png")
+        )
 
         try:
             out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1022,9 +1032,21 @@ class BridgeRouter:
         raw_data_url = str(data.get("dataUrl") or "").strip()
         if not raw_data_url.startswith("data:image/png;base64,"):
             return {"copied": False, "error": "Invalid PNG dataUrl"}
+        b64_payload = raw_data_url.split(",", 1)[1]
+        if len(b64_payload) > MAX_SHARE_CARD_B64_CHARS:
+            return {"copied": False, "error": "Image too large"}
         try:
-            png_bytes = base64.b64decode(raw_data_url.split(",", 1)[1], validate=True)
+            png_bytes = base64.b64decode(b64_payload, validate=True)
+            if len(png_bytes) > MAX_SHARE_CARD_PNG_BYTES:
+                return {"copied": False, "error": "Image too large"}
+            if len(png_bytes) < 8 or png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+                return {"copied": False, "error": "Invalid PNG header"}
+
             from aqt.qt import QGuiApplication, QImage
+
+            if callable(getattr(QGuiApplication, "instance", None)):
+                if QGuiApplication.instance() is None:
+                    return {"copied": False, "unsupported": True}
 
             img = QImage.fromData(png_bytes, "PNG")
             if img is None or img.isNull():
@@ -1278,11 +1300,19 @@ class BridgeRouter:
             resolved_lang = self.deck_service._resolve_language(
                 lang or cfg.get("language") or "zh-CN"
             )
+            pruned_ids: List[str] = []
             review_card = self.review_service._serialize_review_card(
                 col, cid, lang=resolved_lang
             )
             if review_card:
                 out["reviewCard"] = review_card
+            else:
+                try:
+                    missing_base = col.get_card(cid) is None
+                except Exception:
+                    missing_base = True
+                if missing_base:
+                    pruned_ids.append(str(cid))
 
             if isinstance(queued_sibling_card_ids, list) and queued_sibling_card_ids:
                 if target_nid <= 0:
@@ -1305,17 +1335,23 @@ class BridgeRouter:
                         break
                     try:
                         s_card = col.get_card(scid)
-                        if target_nid and int(getattr(s_card, "nid", 0) or 0) != target_nid:
+                        if s_card is None or (target_nid and int(getattr(s_card, "nid", 0) or 0) != target_nid):
+                            pruned_ids.append(str(scid))
                             continue
                         sib_serialized = self.review_service._serialize_review_card(
                             col, scid, lang=resolved_lang
                         )
                         if sib_serialized:
                             sibling_review_cards[str(scid)] = sib_serialized
+                        else:
+                            pruned_ids.append(str(scid))
                     except Exception:
+                        pruned_ids.append(str(scid))
                         continue
                 if sibling_review_cards:
                     out["siblingReviewCards"] = sibling_review_cards
+            if pruned_ids:
+                out["prunedCardIds"] = pruned_ids
 
             media_dir = self.review_service._get_media_dir(col)
             style_sink: Dict[str, str] = {}

@@ -714,3 +714,48 @@ test('Windows/Linux native touchpad phase unlocks mouse isolation and syncs scro
   assert.equal(resNatRight.handled, true);
   assert.equal(resNatRight.pose.direction, 'right');
 });
+
+test('fast flick deceleration still continuing forward does not double-fire strong haptic', () => {
+  const flick = createSwipeGestureState(false);
+  stepNativeWheelPhase(flick, 'begin', true, true, 5000);
+  // Fast flick past SWIPE_FLICK_MIN_DISTANCE_PX (54px) with high velocity (>= 0.95 px/ms)
+  stepSwipeWheel(flick, {
+    deltaX: 25,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 5016,
+    isCardFlipped: true,
+    atScrollTop: true,
+  });
+  const firstFlick = stepSwipeWheel(flick, {
+    deltaX: 35,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 5024,
+    isCardFlipped: true,
+    atScrollTop: true,
+  }); // rawX = 60, high same-dir velocity -> fires 'strong' once
+  assert.equal(firstFlick.hapticPattern, 'strong');
+
+  // Next tick continues forward slowly while still below 85.8px hysteresis band
+  const slowForward = stepSwipeWheel(flick, {
+    deltaX: 10,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 5080,
+    isCardFlipped: true,
+    atScrollTop: true,
+  });
+  assert.equal(slowForward.hapticPattern, null);
+
+  // Pushing on past SWIPE_COMMIT_THRESHOLD_PX (110px) must not double-fire strong haptic
+  const commitCross = stepSwipeWheel(flick, {
+    deltaX: 50,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 5100,
+    isCardFlipped: true,
+    atScrollTop: true,
+  });
+  assert.equal(commitCross.hapticPattern, null);
+});

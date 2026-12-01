@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { DeckHealthRow, StatsPeriod } from '../../bridge/pycmd';
-import { translate } from '../../i18n/translations';
+import { translate, type TranslationKey } from '../../i18n/translations';
 import { appActions, showToast, useAppStore } from '../../stores/useAppStore';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
@@ -45,8 +45,8 @@ interface PlottedPoint {
 
 type RetentionTone = 'neutral' | 'success' | 'warning' | 'danger';
 
-function getRetentionTone(rate: number | null, target: number): RetentionTone {
-  if (rate === null || rate <= 0) return 'neutral';
+export function getRetentionTone(rate: number | null, target: number): RetentionTone {
+  if (rate === null || !Number.isFinite(rate)) return 'neutral';
   if (rate >= target) return 'success';
   if (rate >= target - 10) return 'warning';
   return 'danger';
@@ -221,7 +221,27 @@ const CardInfoHint: React.FC<CardInfoHintProps> = ({ heading, body }) => (
   </HoverCard>
 );
 
-type DeckSortKey = 'deckName' | 'maturePct' | 'periodReviews' | 'trueRetention' | 'againRate' | 'dueNext7d';
+export type DeckSortKey = 'deckName' | 'maturePct' | 'periodReviews' | 'trueRetention' | 'againRate' | 'dueNext7d';
+
+export function compareDeckHealthRows(
+  a: DeckHealthRow,
+  b: DeckHealthRow,
+  sort: { key: DeckSortKey; dir: 'asc' | 'desc' },
+): number {
+  const dir = sort.dir === 'asc' ? 1 : -1;
+  if (sort.key === 'deckName') {
+    return a.deckName.localeCompare(b.deckName) * dir;
+  }
+  if (sort.key === 'trueRetention') {
+    const aHas = a.trueRetention.total >= 10;
+    const bHas = b.trueRetention.total >= 10;
+    if (!aHas && !bHas) return 0;
+    if (!aHas) return 1;
+    if (!bHas) return -1;
+    return (a.trueRetention.rate - b.trueRetention.rate) * dir;
+  }
+  return (a[sort.key] - b[sort.key]) * dir;
+}
 
 const PERIOD_OPTIONS: Array<{ value: StatsPeriod; key: 'statsPeriod7d' | 'statsPeriod30d' | 'statsPeriod90d' | 'statsPeriodAll' }> = [
   { value: '7d', key: 'statsPeriod7d' },
@@ -242,6 +262,7 @@ export const StatsView: React.FC = () => {
   const {
     advancedStats,
     dashboard,
+    dayBoundary,
     decks,
     statsDeckId,
     statsPeriod,
@@ -258,7 +279,7 @@ export const StatsView: React.FC = () => {
     syncRevealCards,
   } = useAppStore();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const t = (key: any, params?: Record<string, string | number>) =>
+  const t = (key: TranslationKey, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
   const isSyncPending = isInitialSyncing || syncing;
 
@@ -295,15 +316,17 @@ export const StatsView: React.FC = () => {
   const [hoveredHourlyIdx, setHoveredHourlyIdx] = useState<number | null>(null);
   const [hourlyAnchorEl, setHourlyAnchorEl] = useState<HTMLElement | null>(null);
   const [shareModalOpen, setShareModalOpen] = useState(false);
-  const profileKey = dashboard.userName || 'default';
+  const profileKey = dashboard.profileName || dashboard.userName || 'default';
   const [dismissedInsightKey, setDismissedInsightKey] = useState<string | null>(() =>
     readDismissedInsightKey(profileKey),
   );
   useEffect(() => {
     setDismissedInsightKey(readDismissedInsightKey(profileKey));
   }, [profileKey]);
-  const [deckSortKey, setDeckSortKey] = useState<DeckSortKey>('periodReviews');
-  const [deckSortDir, setDeckSortDir] = useState<'asc' | 'desc'>('desc');
+  const [deckSort, setDeckSort] = useState<{ key: DeckSortKey; dir: 'asc' | 'desc' }>({
+    key: 'periodReviews',
+    dir: 'desc',
+  });
   const [showAllDecksTable, setShowAllDecksTable] = useState(false);
 
   const {
@@ -574,6 +597,8 @@ export const StatsView: React.FC = () => {
     },
   ];
 
+  const retentionTarget = summary?.desiredRetention ?? 90;
+
   // Dynamic retention baseline + smooth area-line SVG geometry (bucketDate proportional X when available)
   const {
     retentionBaseline,
@@ -583,7 +608,7 @@ export const StatsView: React.FC = () => {
     maxRetentionNum,
     plottedPoints,
     splineSegments,
-    target90YPct,
+    targetYPct,
     hasRetentionData,
   } = useMemo(() => {
     const valid = retentionCurve.filter((p) => p.reviews > 0);
@@ -600,7 +625,7 @@ export const StatsView: React.FC = () => {
         ? Number(lastPoint.retentionRate)
         : lastValidPoint
         ? Number(lastValidPoint.retentionRate)
-        : dashboard.heatmap.retentionRate > 0
+        : !hasSingleDeck && dashboard.heatmap.retentionRate > 0
         ? Number(dashboard.heatmap.retentionRate)
         : null;
     const latest =
@@ -662,9 +687,10 @@ export const StatsView: React.FC = () => {
       RETENTION_SVG_H - RETENTION_PAD_BOTTOM,
     );
 
-    const y90 =
-      baseline < 90
-        ? ((RETENTION_PAD_TOP + ((100 - 90) / denom) * usableH) / RETENTION_SVG_H) * 100
+    const clampedTarget = Math.max(0, Math.min(100, retentionTarget));
+    const yTarget =
+      baseline < clampedTarget
+        ? ((RETENTION_PAD_TOP + ((100 - clampedTarget) / denom) * usableH) / RETENTION_SVG_H) * 100
         : null;
 
     return {
@@ -675,10 +701,10 @@ export const StatsView: React.FC = () => {
       maxRetentionNum: Math.round(maxRate),
       plottedPoints: pts,
       splineSegments: splines,
-      target90YPct: y90,
+      targetYPct: yTarget,
       hasRetentionData: valid.length > 0,
     };
-  }, [retentionCurve, dashboard.heatmap.retentionRate]);
+  }, [retentionCurve, dashboard.heatmap.retentionRate, hasSingleDeck, retentionTarget]);
 
   // Peak hour summary & Golden Hour normalization
   const { peakHourTop, peakHourSummary, goldenHourNorm } = useMemo(() => {
@@ -806,33 +832,19 @@ export const StatsView: React.FC = () => {
       : null;
 
   const handleDeckSort = useCallback((key: DeckSortKey) => {
-    setDeckSortKey((prev) => {
-      if (prev === key) {
-        setDeckSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
-        return prev;
-      }
-      setDeckSortDir(key === 'deckName' ? 'asc' : 'desc');
-      return key;
-    });
+    setDeckSort((prev) =>
+      prev.key === key
+        ? { key, dir: prev.dir === 'desc' ? 'asc' : 'desc' }
+        : { key, dir: key === 'deckName' ? 'asc' : 'desc' }
+    );
   }, []);
 
   const sortedDeckComparison = useMemo<DeckHealthRow[]>(() => {
     if (!deckComparison.length) return [];
     const list = [...deckComparison];
-    const dir = deckSortDir === 'asc' ? 1 : -1;
-    list.sort((a, b) => {
-      if (deckSortKey === 'deckName') {
-        return a.deckName.localeCompare(b.deckName) * dir;
-      }
-      if (deckSortKey === 'trueRetention') {
-        const aVal = a.trueRetention.total >= 10 ? a.trueRetention.rate : -1;
-        const bVal = b.trueRetention.total >= 10 ? b.trueRetention.rate : -1;
-        return (aVal - bVal) * dir;
-      }
-      return (a[deckSortKey] - b[deckSortKey]) * dir;
-    });
+    list.sort((a, b) => compareDeckHealthRows(a, b, deckSort));
     return list;
-  }, [deckComparison, deckSortKey, deckSortDir]);
+  }, [deckComparison, deckSort]);
 
   const visibleDeckRows = showAllDecksTable
     ? sortedDeckComparison
@@ -843,7 +855,6 @@ export const StatsView: React.FC = () => {
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  const retentionTarget = summary?.desiredRetention ?? 90;
   const tr30TargetTickPct = Math.max(5, Math.min(98, retentionTarget));
   const heatmapCells = dashboard.heatmap.cells || [];
   const activeHeatmapDays = heatmapCells.filter((c) => c.count > 0).length;
@@ -870,10 +881,24 @@ export const StatsView: React.FC = () => {
       : '--';
 
   const kpiColumnCount = hasSingleDeck ? 2 : 4;
+  const activeInsightDismissKey = useMemo(() => {
+    if (!primaryInsight) return null;
+    if (primaryInsight.kind === 'peak_ahead') {
+      const baseIso = dayBoundary?.logicalDate;
+      const offsetDays = Number(primaryInsight.params.days || 0);
+      const baseDate = baseIso ? new Date(`${baseIso}T12:00:00Z`) : new Date();
+      baseDate.setUTCDate(baseDate.getUTCDate() + offsetDays);
+      const peakIso = baseDate.toISOString().slice(0, 10);
+      return `${statsDeckId}:${statsPeriod}:peak_ahead:${peakIso}`;
+    }
+    return `${statsDeckId}:${statsPeriod}:${primaryInsight.kind}`;
+  }, [primaryInsight, statsDeckId, statsPeriod, dayBoundary?.logicalDate]);
+
   const showInsightBar = Boolean(
     !showSkeleton &&
       primaryInsight &&
-      dismissedInsightKey !== `${statsDeckId}:${primaryInsight.kind}`
+      activeInsightDismissKey !== null &&
+      dismissedInsightKey !== activeInsightDismissKey
   );
   const retentionInsightPeriodLabel =
     statsPeriod === 'all' ? t('statsAllTimeLabel') : trueRetentionLeftLabel;
@@ -892,7 +917,10 @@ export const StatsView: React.FC = () => {
         })
       : primaryInsight.kind === 'suspended_backlog'
       ? t('statsInsightSuspended', primaryInsight.params)
-      : t('statsInsightSteadyGolden', primaryInsight.params)
+      : t('statsInsightSteadyGolden', {
+          ...primaryInsight.params,
+          period: periodPillLabel,
+        })
     : '';
 
   const forecastTicks: Array<{ dayOffset: number; label: string; isFirst?: boolean; secondary?: boolean }> = [
@@ -1029,9 +1057,10 @@ export const StatsView: React.FC = () => {
                     type="button"
                     onClick={(e) => {
                       e.currentTarget.blur();
-                      const key = `${statsDeckId}:${primaryInsight.kind}`;
-                      setDismissedInsightKey(key);
-                      writeDismissedInsightKey(profileKey, key);
+                      if (activeInsightDismissKey) {
+                        setDismissedInsightKey(activeInsightDismissKey);
+                        writeDismissedInsightKey(profileKey, activeInsightDismissKey);
+                      }
                     }}
                     aria-label={t('close')}
                     className="w-5 h-5 rounded-md flex items-center justify-center shrink-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] opacity-55 hover:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-1"
@@ -1582,7 +1611,7 @@ export const StatsView: React.FC = () => {
                   dir="ltr"
                   className="relative h-6 pt-2 px-1 text-[10.5px] tabular-nums text-[var(--text-muted)] border-t border-[var(--border-subtle)]/75 mt-2"
                 >
-                  {forecastTicks.map((tick) => {
+                  {(forecast30d.length <= 1 ? forecastTicks.slice(0, 1) : forecastTicks).map((tick) => {
                     const count = Math.max(1, forecast30d.length);
                     const pct =
                       tick.dayOffset === 0
@@ -1864,15 +1893,15 @@ export const StatsView: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* 90% Target Retention Dashed Reference Line */}
-                  {target90YPct !== null && (
+                  {/* Target Retention Dashed Reference Line */}
+                  {targetYPct !== null && (
                     <div
                       aria-hidden="true"
-                      style={{ top: `${target90YPct}%` }}
+                      style={{ top: `${targetYPct}%` }}
                       className="pointer-events-none absolute inset-x-0 border-t border-dashed border-[var(--status-success)]/45"
                     >
                       <span className="absolute end-0 -top-3.5 text-[9.5px] font-medium tabular-nums text-[var(--status-success-text)]">
-                        90%
+                        {retentionTarget}%
                       </span>
                     </div>
                   )}
@@ -2500,11 +2529,18 @@ export const StatsView: React.FC = () => {
                         { key: 'dueNext7d', label: t('statsDeckColDue7d'), align: 'end' },
                       ] as Array<{ key: DeckSortKey; label: string; align: 'start' | 'end' }>
                     ).map((col) => {
-                      const active = deckSortKey === col.key;
+                      const active = deckSort.key === col.key;
                       return (
                         <th
                           key={col.key}
                           scope="col"
+                          aria-sort={
+                            active
+                              ? deckSort.dir === 'asc'
+                                ? 'ascending'
+                                : 'descending'
+                              : 'none'
+                          }
                           className={`pb-2.5 font-medium ${col.align === 'start' ? 'text-start pe-3' : 'text-end px-2.5 last:pe-0'}`}
                         >
                           <button
@@ -2517,7 +2553,7 @@ export const StatsView: React.FC = () => {
                             <span>{col.label}</span>
                             {active && (
                               <span aria-hidden="true" className="text-[10px] text-[var(--brand-text)]">
-                                {deckSortDir === 'desc' ? '↓' : '↑'}
+                                {deckSort.dir === 'desc' ? '↓' : '↑'}
                               </span>
                             )}
                           </button>

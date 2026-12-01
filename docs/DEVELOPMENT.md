@@ -27,6 +27,7 @@ anki_modern_os/
 │   ├── search_service.py       # 卡片库检索、筛选、分页与批量操作
 │   ├── vacation_service.py     # 休假守护、雪崩减负、撤销回执、低能量打卡
 │   ├── media_utils.py          # 媒体 URL 映射、音频提取与播放控制
+│   ├── native_editor.py        # 非侵入式单卡原生编辑器窗口控制与关闭同步
 │   ├── day_rollover.py         # Anki day_cutoff 精确跨日检测
 │   ├── safety.py               # 安全票据与快照保护
 │   └── analytics_service.py    # 可选匿名使用统计（仅计数，不含任何笔记内容）
@@ -72,13 +73,13 @@ anki_modern_os/
   - 响应格式：`{ status: "success", data: T }` 或 `{ status: "error", message: string }`
 - **超时策略**：
   - 默认超时 **`8000ms`**，超时直接 `reject`（严禁静默返回 `{}`）。
-  - 会打开操作系统原生模态文件框或执行耗时集合扫描的动作，**必须加入 `NO_TIMEOUT_ACTIONS`**（当前包含 `pick_avatar_image`、`trigger_native_import`、`trigger_native_export`、`run_maintenance`），也可单次传 `{ timeoutMs: null }` 禁用超时。
+  - 会打开操作系统原生模态文件框或执行耗时集合扫描的动作，**必须加入 `NO_TIMEOUT_ACTIONS`**（当前包含 `pick_avatar_image`、`trigger_native_import`、`trigger_native_export`、`run_maintenance`、`set_vacation`、`rescue_backlog`、`save_share_card_png`），也可单次传 `{ timeoutMs: null }` 禁用超时。
 - **离线开发模式**：非 Anki 宿主（无 `window.pycmd`）时 `callAnki` 返回 `null`，便于 Vite 本地预览与 Node 同步测试。
-- **原生沙盒高保真动作**：`get_card_preview`（Cmd+K 单卡沙盒载荷）、`render_editor_preview`（基于 `col.new_note` + `ephemeral_card` 零写库编辑器实时预览）、`compare_typed_answer`（`[[type:...]]` 原生比对）、`read_sandbox_media`（受限目录文本媒体读取）、`get_sandbox_font_data`（按需单次加载 `@font-face` 自定义字体并用前端缓存注入 `FontFace`）、`open_external_url`（白名单外部词典与 HTTP 链接）。`start_review` / `start_custom_study` 支持 `initialBatchSize`（默认首屏 `8` 张 + `remainingCardIds` 后台通过 `get_review_queue` 分块补齐），`update_card_inline` 支持可选 `queuedSiblingCardIds` 并回传 `siblingReviewCards` 同步刷新同笔记队列兄弟卡；[`tests/apkg/run.py`](../tests/apkg/run.py) 强制校验首屏队列 JSON 载荷预算（`<= 1.5 MB` 且单卡均值 `<= 250 KB`）。
+- **原生沙盒与桌面扩展动作**：`get_card_preview`（Cmd+K 单卡沙盒载荷）、`render_editor_preview`（基于 `col.new_note` + `ephemeral_card` 零写库编辑器实时预览）、`compare_typed_answer`（`[[type:...]]` 原生比对）、`read_sandbox_media`（受限目录文本媒体读取）、`get_sandbox_font_data`（按需单次加载 `@font-face` 自定义字体并用前端缓存注入 `FontFace`）、`open_external_url`（白名单外部词典与 HTTP 链接）、`open_native_editor`（以独立单卡原生窗口编辑并在关闭时保存写库）、`save_share_card_png` / `copy_image_to_clipboard`（学习统计成就分享图原生另存与剪贴板写入）。`start_review` / `start_custom_study` 支持 `initialBatchSize`（默认首屏 `8` 张 + `remainingCardIds` 后台通过 `get_review_queue` 分块补齐），`update_card_inline` 支持可选 `queuedSiblingCardIds` 并回传 `siblingReviewCards` 同步刷新同笔记队列兄弟卡；[`tests/apkg/run.py`](../tests/apkg/run.py) 强制校验首屏队列 JSON 载荷预算（`<= 1.5 MB` 且单卡均值 `<= 250 KB`）。
 
 ### 2.3 Python → JS 事件推送协议
 
-[`__init__.py`](../__init__.py) 通过 `webview.eval("window.dispatchEvent(new CustomEvent(...))")` 向前端广播以下 8 个标准事件（宿主生命周期监听位于 [`frontend/src/App.tsx`](../frontend/src/App.tsx)，复习触控板相位监听位于 [`ReviewerView.tsx`](../frontend/src/components/reviewer/ReviewerView.tsx)）：
+[`__init__.py`](../__init__.py) 通过 `webview.eval("window.dispatchEvent(new CustomEvent(...))")` 向前端广播以下 9 个标准事件（宿主生命周期监听位于 [`frontend/src/App.tsx`](../frontend/src/App.tsx)，复习触控板相位监听位于 [`ReviewerView.tsx`](../frontend/src/components/reviewer/ReviewerView.tsx)）：
 
 | 事件名 | 触发时机 | 前端响应 |
 |---|---|---|
@@ -90,6 +91,7 @@ anki_modern_os/
 | `anki:open-settings` | 触发原生 Preferences 入口 | 打开 `SettingsModal` |
 | `anki:day-changed` | Anki 跨日钩子触发 | 执行 `handleDayChanged` 刷新今日进度与到期数 |
 | `anki:wheel-phase` | Qt6 `QWheelEvent` 相位与设备分类切换（`begin` / `end` / `momentum` / `mouse` / `touchpad`，附带 `inverted` 自然滚动标志） | 实现 macOS 触控板 0ms 松手判定与飞卡惯性隔离，并在 macOS / Windows / Linux Qt6 原生层屏蔽机械鼠标滚轮、同步 Windows 精密触控板 / Linux 系统滚动方向 |
+| `anki:native-editor-closed` | 原生单卡编辑器保存/切换/关闭时 | 同步刷新正在编辑的卡片与队列兄弟卡、清理已删除卡片 `prunedCardIds` 并标记 `libraryStale`（位于卡片库页时自动刷新） |
 
 ---
 
@@ -109,7 +111,7 @@ Anki 的 `mw.addonManager.getConfig / writeConfig` 全局共用同一份 `meta.j
   - `vacation_state`、`vacation_history`、`vacation_frozen_dates`
   - `last_rescue_receipt`、`rescue_history`、`safety_ticket`
   - `collapsed_deck_ids`、`deck_order_ids`、`sandbox_notetype_ids`
-  - `custom_nickname`、`custom_avatar`、`last_sync_checked_map`
+  - `custom_nickname`、`custom_avatar`、`last_sync_checked_map`、`study_goals`
 - **本地头像文件隔离**：自定义头像图片落地于 `user_files/avatars/<profile_hash>/`，仅接受光栅图（PNG / JPEG / WebP / GIF，上限 512 KB），严禁路径穿越与 SVG。
 - **隐私打包防泄漏**：任何新增的含用户个人数据的键，必须同时加入 [`scripts/build_ankiaddon.py`](../scripts/build_ankiaddon.py) 的 `PRIVATE_CONFIG_KEYS`；`config.json`、`meta.json`、`user_files/` 已在 `.gitignore` 与打包排除名单中双重拦截。
 
@@ -160,7 +162,7 @@ export PATH="$HOME/Library/Application Support/AnkiProgramFiles/.venv/bin:/opt/h
 | 层级 | 命令 | 覆盖范围 |
 |---|---|---|
 | **1. TypeScript 类型检查** | `npm --prefix frontend run lint` | `tsc --noEmit` 全量静态类型检查 |
-| **2. 前端构建与打包** | `python3 scripts/build_ankiaddon.py` | Vite 生产构建到 `web/` + 白名单生成 `anki_modern_os.ankiaddon` |
+| **2. 前端构建与打包** | `python3 scripts/build_ankiaddon.py` | Vite 生产构建到 `web/` + 白名单生成 `anki_modern_os-v<version>.ankiaddon` |
 | **3. 前端同步单元测试** | `node tests/frontend/run.mjs` | 纯函数逻辑、SSR 渲染、Store、16 语种完整性（严格同步，详见 [`tests/frontend/README.md`](../tests/frontend/README.md)） |
 | **4. 产物与架构守卫** | `node tests/test_frontend_bundle.mjs` | 校验源码契约与 `web/` 构建产物完整性（防止改了源码忘记重建） |
 | **5. Python 单元 & 沙盒全门禁** | `python3 -m unittest discover -s tests -p "test_*.py" -v`<br>`./tests/scenarios/gate.sh --with-project` | Bridge/Profile/安全发布单测 + 沙盒隔离自检 + 11 个真实业务场景冒烟回归 + 24 项前端静态审计（[`tests/scenarios/frontend_audit.py`](../tests/scenarios/frontend_audit.py)） |
@@ -186,7 +188,7 @@ export PATH="$HOME/Library/Application Support/AnkiProgramFiles/.venv/bin:/opt/h
 执行 `python3 scripts/build_ankiaddon.py` 后：
 - 仅打包运行时白名单：`__init__.py`、`manifest.json`、`config.json`（基于 `config.default.json` 清洗生成，自动剔除 `PRIVATE_CONFIG_KEYS`）、`config.md`、`bridge/*.py`、`web/**`。
 - 自动排除 `frontend/`、`tests/`、`docs/`、`scripts/`、`node_modules/`、`meta.json`、`user_files/`、`.git/`、`__pycache__/`。
-- 输出仓库根目录 `anki_modern_os.ankiaddon` 并打印 SHA-256，同时自动拷贝一份带版本号的归档到 `~/Downloads/anki_modern_os-v<version>.ankiaddon`（可用 `--no-downloads` 关闭）。
+- 输出仓库根目录 `anki_modern_os-v<version>.ankiaddon`（自动清理旧版本号产物并打印 SHA-256），同时自动拷贝一份同版本号归档到 `~/Downloads/anki_modern_os-v<version>.ankiaddon`（可用 `--no-downloads` 关闭）。
 
 ### 6.3 发版前核对清单
 

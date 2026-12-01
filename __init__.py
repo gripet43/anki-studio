@@ -499,6 +499,7 @@ class AnkiModernHost:
         self._native_editor = NativeEditorController(
             mw_getter=self._get_active_mw,
             on_closed=self._on_native_editor_closed,
+            on_note_saved=self._on_native_editor_note_saved,
         )
         self.router = BridgeRouter(
             toggle_native_callback=self.toggle_modern_ui,
@@ -1118,13 +1119,19 @@ class AnkiModernHost:
             lang=self._resolve_host_language(),
         )
 
-    def _on_native_editor_closed(
+    def _emit_native_editor_refresh(
         self,
         card_id: int,
         note_id: int,
         queued_sibling_card_ids: List[str],
+        *,
+        grab_focus: bool,
     ) -> None:
-        """Refreshes the edited card in place and restores keyboard focus to Anki Studio."""
+        if self._webview_needs_profile_reset:
+            return
+        mw = self._get_active_mw()
+        if mw is None or getattr(mw, "col", None) is None:
+            return
         if self.is_modern_visible:
             try:
                 refresh_payload = self.router.build_card_refresh_payload(
@@ -1139,11 +1146,40 @@ class AnkiModernHost:
                     "anki:native-editor-closed",
                     {"cardId": str(card_id or ""), "noteId": str(note_id or "")},
                 )
-            try:
-                from aqt.qt import QTimer
-                QTimer.singleShot(0, lambda: self._sync_webview_geometry_and_focus(grab_focus=True))
-            except Exception:
-                self._sync_webview_geometry_and_focus(grab_focus=True)
+            if grab_focus:
+                try:
+                    from aqt.qt import QTimer
+                    QTimer.singleShot(0, lambda: self._sync_webview_geometry_and_focus(grab_focus=True))
+                except Exception:
+                    self._sync_webview_geometry_and_focus(grab_focus=True)
+
+    def _on_native_editor_note_saved(
+        self,
+        card_id: int,
+        note_id: int,
+        queued_sibling_card_ids: List[str],
+    ) -> None:
+        """Refreshes a prior note in place when switching notes inside an open Native Editor."""
+        self._emit_native_editor_refresh(
+            card_id,
+            note_id,
+            queued_sibling_card_ids,
+            grab_focus=False,
+        )
+
+    def _on_native_editor_closed(
+        self,
+        card_id: int,
+        note_id: int,
+        queued_sibling_card_ids: List[str],
+    ) -> None:
+        """Refreshes the edited card in place and restores keyboard focus to Anki Studio."""
+        self._emit_native_editor_refresh(
+            card_id,
+            note_id,
+            queued_sibling_card_ids,
+            grab_focus=True,
+        )
 
     def _hide_native_webviews(self, mw: Any) -> None:
         """Hides Anki's native toolbar, main webview, and bottom webview so they never overlap or steal input."""
@@ -1336,8 +1372,8 @@ class AnkiModernHost:
         self._check_day_rollover(source="app_active")
 
     def _on_profile_will_close(self, *args: Any) -> None:
-        self._native_editor.close_if_open()
         self._webview_needs_profile_reset = True
+        self._native_editor.close_if_open(force=True)
         if self._rollover_shot_timer is not None:
             try:
                 self._rollover_shot_timer.stop()
