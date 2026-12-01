@@ -270,26 +270,51 @@ export const ReviewerCornerDecor: React.FC<ReviewerCornerDecorProps> = ({
   );
 };
 
+export interface CelebrationIllustrationProps extends IllustrationProps {
+  /** 开启两段式庆祝仪式感动效（欢呼起跳入场 + 安静星光微闪），默认关闭以保持弹窗静帧 */
+  animated?: boolean;
+}
+
 /**
  * 位点 D1 · 学习完成仪式页中心主插画。
  * 开启「显示插画」时渲染统一伴读小猫庆祝插画；关闭时回退至原有 ✓ 对勾徽章。
+ * 当 `animated` 为 true 时拆分主体层与两组手绘星光层，演绎「欢呼起跳 → 落稳微闪」两段式仪式感。
  */
-export const CelebrationIllustration: React.FC<IllustrationProps> = ({
+export const CelebrationIllustration: React.FC<CelebrationIllustrationProps> = ({
   accentColor,
   enabled,
+  animated = false,
 }) => {
   const { showIllustrations } = useAppStore();
   if (!(enabled ?? showIllustrations)) return null;
 
   return (
     <div
-      className="celebration-illustration-stage w-[210px] h-[132px] max-w-full mx-auto flex items-center justify-center"
+      className="celebration-illustration-stage relative w-[210px] h-[132px] max-w-full mx-auto flex items-center justify-center overflow-visible"
+      data-animated={animated ? 'true' : 'false'}
       aria-hidden="true"
     >
-      <div
-        className="celebration-illustration-glyph"
-        data-accent={accentColor}
-      />
+      {animated ? (
+        <>
+          <div
+            className="celebration-illustration-glyph celebration-illustration-glyph--hero absolute inset-0"
+            data-accent={accentColor}
+          />
+          <div
+            className="celebration-illustration-glyph celebration-illustration-glyph--stars-a absolute inset-0"
+            data-accent={accentColor}
+          />
+          <div
+            className="celebration-illustration-glyph celebration-illustration-glyph--stars-b absolute inset-0"
+            data-accent={accentColor}
+          />
+        </>
+      ) : (
+        <div
+          className="celebration-illustration-glyph"
+          data-accent={accentColor}
+        />
+      )}
     </div>
   );
 };
@@ -465,6 +490,10 @@ export const ThanksHeartIllustration: React.FC<IllustrationProps> = ({
 };
 
 export type WhatsNewIllustrationVariant =
+  | 'stats_upgrade'
+  | 'share_card'
+  | 'scratchpad'
+  | 'native_editor'
   | 'countdown'
   | 'custom_study'
   | 'zen'
@@ -486,13 +515,21 @@ export const WhatsNewSlideIllustration: React.FC<WhatsNewSlideIllustrationProps>
   if (!enabled) return null;
 
   const glyphClass =
-    variant === 'countdown'
-      ? 'countdown-illustration-glyph'
+    variant === 'stats_upgrade'
+      ? 'whats-new-stats-upgrade-glyph'
+      : variant === 'share_card'
+      ? 'whats-new-share-card-glyph'
+      : variant === 'scratchpad'
+      ? 'whats-new-scratchpad-glyph'
+      : variant === 'native_editor'
+      ? 'whats-new-native-editor-glyph'
+      : variant === 'study_flow'
+      ? 'whats-new-study-flow-glyph'
       : variant === 'custom_study'
       ? 'whats-new-custom-study-glyph'
-      : variant === 'zen'
-      ? 'whats-new-zen-glyph'
-      : 'whats-new-study-flow-glyph';
+      : variant === 'countdown'
+      ? 'countdown-illustration-glyph'
+      : 'whats-new-zen-glyph';
 
   return (
     <div

@@ -773,6 +773,7 @@ const DASHBOARD_HTML = `<!doctype html>
       feature_use: "功能使用"
     };
     const FEATURE_NAMES = {
+      card_review: "学习 / 复习卡片",
       library_search: "卡片库搜索",
       quick_add: "快速制卡",
       vacation: "休假模式",
@@ -809,7 +810,13 @@ const DASHBOARD_HTML = `<!doctype html>
       sidebar_toggle: "侧边栏缩放",
       import_export: "导入 / 导出",
       maintenance: "数据库维护",
-      switch_native: "切回原生界面"
+      switch_native: "切回原生界面",
+      whats_new_open: "查看更新日志",
+      whats_new_cta_countdown: "更新弹窗跳转倒计时",
+      onboarding_open: "打开新手引导",
+      onboarding_complete: "完成新手引导",
+      study_countdown: "学习倒计时",
+      skip_card_30m: "跳过卡片（30 分钟）"
     };
     const ACCENT_META = {
       indigo:  { name: "Linear 靛蓝 · 纯净默认", short: "靛蓝", color: "#6366f1" },

@@ -289,6 +289,23 @@ class CardSafetyRound3Test(unittest.TestCase):
                 safety.capture_schedule(env.col, ["999999"])
                 safety.restore_schedule(env.col, {"999999": {"due": 1}})
                 safety.verify_restoration(env.col, {"999999": {"due": 1}})
+                safety._card_data_equivalent("", "{}")
+                safety._card_data_equivalent(
+                    '{"s":15.42,"d":5.12,"ok":true,"tags":[1,2]}',
+                    '{"d":5.120001,"ok":true,"s":15.419999,"tags":[1,2]}',
+                )
+                safety._card_data_equivalent('{"s":15.42}', '{"s":15.42,"d":5.12}')
+                safety._card_data_equivalent("not-json", "other")
+                # Also cover fallback get_card verification path (collections without SQL db.all).
+                fallback_col = type(
+                    "_FallbackCol",
+                    (),
+                    {
+                        "_cards": True,
+                        "get_card": staticmethod(lambda cid: env.col.get_card(cid)),
+                    },
+                )()
+                safety.verify_restoration(fallback_col, {"2000": {"due": -999999, "data": ""}})
                 safety.checksum({"a": {"due": 1}})
                 safety.begin_undo_group(None, "no collection")
                 safety.end_undo_group(None, None)

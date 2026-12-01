@@ -350,7 +350,7 @@ Windows 平台运行在 Qt6 WebEngine（Chromium ANGLE D3D11）之上，对 GPU 
 1. **事件目标防御**：严禁在 `frontend/src/utils/domTarget.ts` 之外直接调用 `.closest(`（Windows/WebView 下 `event.target` 可能是 `document` 或文本节点导致运行时崩溃）；统一使用 `getClosestFromTarget` 和 `isTypingTarget`。
 2. **第三方卡片模板与原生等价沙盒（Track B 默认）**：
    - 复习模式（`ReviewerView` / `ZenReviewView`）、编辑器实时预览（`CardEditorModal`）与搜索预览（`CommandPaletteModal`）默认启用 **原生沙盒高保真引擎（`compatMode: true` / `cardRenderMode: "native"`）**，通过 `<SandboxCardFrame>` 在 `<iframe sandbox="allow-scripts">` 内完整还原 Anki 原生 `@font-face`、脚本、MathJax/KaTeX（含 `mhchem`）、`[[type:...]]` 与 TTS 音频，并可在显示设置中切换为「极简统一排版（`minimal`）」。
-   - `.anki-native-card` 与卡片库预览容器内的第三方 HTML 已通过 `index.css` 还原 `border-style: none` 和 `img, svg { display: inline-block }`，避免 Tailwind Preflight 破坏极简/静态模式下的词典与卡片模板样式。
+   - `.anki-native-card` 与卡片库预览容器内的第三方 HTML 已通过 `index.css` 还原 `border-style: none` 和 `img, svg { display: inline-block }`，避免 Tailwind Preflight 破坏极简/静态模式下的词典与卡片模板样式。在非兼容模式（Track A）深色主题下，`build_card_css` 会按三档智能分级：显式声明 `.nightMode` / `.night_mode` / `.night-mode` 的模板（`dark-aware`）与仅含默认白底黑字根样式的极简模板（`basic`）自动撤除 `#ffffff` 白纸兜底并将夜色选择器接入宿主 `.dark`；未适配深色的硬编码浅色老模板（`light-only`）继续保留白纸兜底以保障对比度。
 3. **笔记数据纯净**：
    - 富文本挖空序列化必须走 `serializeFromWysiwyg` 并保留 `innerHTML`，禁止退回 `textContent`。
    - 编辑器生成的表格内联样式（[`editorTable.ts`](../frontend/src/utils/editorTable.ts)）禁止引用 `isDark`，必须自带独立高对比表头文字色，避免在 Anki 原生白底中不可见。
@@ -369,12 +369,12 @@ Windows 平台运行在 Qt6 WebEngine（Chromium ANGLE D3D11）之上，对 GPU 
 - [ ] 布局与对齐使用逻辑方向属性，兼容阿拉伯语 RTL。
 - [ ] 所有新增/改动文案已同步更新 16 种语言。
 - [ ] 交互支持键盘聚焦（`focus-visible`）、`Esc` 关闭与 `prefers-reduced-motion`。
-- [ ] 完整跑通构建与门禁：
+- [ ] 完整跑通构建与两档门禁（已自动覆盖全量设计规范、RTL 逻辑方向、Z-Index、灰幕防误关、产物新鲜度与发版包一致性）：
   ```sh
-  npm --prefix frontend run lint
-  python3 scripts/build_ankiaddon.py
-  node tests/frontend/run.mjs
-  node tests/test_frontend_bundle.mjs
-  python3 -m unittest discover -s tests -p "test_*.py" -v
+  # 日常开发一键门禁（含 tsc + 前端单测 + 设计/产物门禁 + Python 单测 + 场景冒烟）
   ./tests/scenarios/gate.sh --with-project
+
+  # 正式打包发版门禁（先重建 .ankiaddon 并同步 ~/Downloads，再校验包内与工作区 SHA-256 一致、无旧包残留）
+  python3 scripts/build_ankiaddon.py
+  ./tests/scenarios/gate.sh --release
   ```

@@ -34,6 +34,59 @@ SCHEDULE_FIELDS = (
     "odue", "odid", "data",
 )
 
+# Writable integer scheduling attributes exposed on Anki's Python `Card` object.
+# In Anki 23.10+/26, SQLite `cards.data` is deserialized by the Rust backend into
+# structured fields (`memory_state`, `desired_retention`, `decay`, `custom_data`)
+# and is NOT exposed as `card.data`.
+WRITABLE_SCHEDULE_FIELDS = (
+    "due", "ivl", "queue", "type", "did", "factor", "reps", "lapses",
+    "odue", "odid",
+)
+
+
+def _normalize_card_data_json(raw: Any) -> Tuple[bool, Any]:
+    """Parses SQLite `cards.data` JSON for semantic comparison.
+
+    Treats `None`, `""`, and `"{}"` as equivalent empty objects so Anki's Rust
+    backend normalizing `""` <-> `"{}"` never triggers a false mismatch.
+    """
+    if raw is None:
+        return True, {}
+    text = str(raw).strip()
+    if not text or text == "{}":
+        return True, {}
+    try:
+        return True, json.loads(text)
+    except Exception:
+        return False, text
+
+
+def _json_values_equivalent(expected: Any, actual: Any) -> bool:
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return expected is actual
+    if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+        # Anki's protobuf/Rust FSRS memory_state stores stability/difficulty as f32.
+        return abs(float(expected) - float(actual)) <= max(1e-4, 1e-4 * max(abs(float(expected)), abs(float(actual))))
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        if set(expected.keys()) != set(actual.keys()):
+            return False
+        return all(_json_values_equivalent(expected[k], actual[k]) for k in expected)
+    if isinstance(expected, list) and isinstance(actual, list):
+        if len(expected) != len(actual):
+            return False
+        return all(_json_values_equivalent(a, b) for a, b in zip(expected, actual))
+    return expected == actual
+
+
+def _card_data_equivalent(expected: Any, actual: Any) -> bool:
+    if expected == actual:
+        return True
+    exp_ok, exp_val = _normalize_card_data_json(expected)
+    act_ok, act_val = _normalize_card_data_json(actual)
+    if exp_ok and act_ok:
+        return _json_values_equivalent(exp_val, act_val)
+    return str(expected or "") == str(actual or "")
+
 
 def capture_schedule(col: Any, cids: List[Any]) -> Dict[str, Dict[str, Any]]:
     snapshot: Dict[str, Dict[str, Any]] = {}
@@ -72,28 +125,126 @@ def capture_schedule(col: Any, cids: List[Any]) -> Dict[str, Dict[str, Any]]:
 
 
 def restore_schedule(col: Any, snapshot: Dict[str, Dict[str, Any]]) -> Tuple[int, List[str]]:
-    """Restore each card via col.update_card so Anki keeps mod/usn consistent."""
+    """Restore cards via batch col.update_cards (or col.update_card) so mod/usn stay sync-safe.
+
+    Only mutates fields that actually differ from the snapshot and skips cards
+    whose writable scheduling fields already match, avoiding unnecessary writes
+    and backend validation errors on untouched cards.
+    """
     restored = 0
     failed: List[str] = []
+    use_batch = hasattr(col, "update_cards")
+    batch_cards: List[Any] = []
+    batch_cids: List[str] = []
+
+    def _flush_batch() -> None:
+        nonlocal restored
+        if not batch_cards:
+            return
+        try:
+            col.update_cards(batch_cards)
+            restored += len(batch_cards)
+        except Exception:
+            for card_obj, cid_s in zip(batch_cards, batch_cids):
+                try:
+                    col.update_card(card_obj)
+                    restored += 1
+                except Exception as exc:
+                    print(f"[safety] restore_schedule update_card failed cid={cid_s}: {type(exc).__name__}: {exc}")
+                    failed.append(cid_s)
+        finally:
+            batch_cards.clear()
+            batch_cids.clear()
+
     for cid_str, fields in (snapshot or {}).items():
         try:
             card = col.get_card(int(cid_str))
             if card is None:
                 failed.append(cid_str)
                 continue
+            changed = False
             for field, value in fields.items():
-                if value is not None and hasattr(card, field):
+                if value is None:
+                    continue
+                if field == "data" and not hasattr(card, "data"):
+                    continue
+                if hasattr(card, field) and getattr(card, field, None) != value:
                     setattr(card, field, value)
-            col.update_card(card)
-            restored += 1
-        except Exception:
+                    changed = True
+            if not changed:
+                restored += 1
+                continue
+            if use_batch:
+                batch_cards.append(card)
+                batch_cids.append(cid_str)
+                if len(batch_cards) >= 2000:
+                    _flush_batch()
+            else:
+                col.update_card(card)
+                restored += 1
+        except Exception as exc:
+            print(f"[safety] restore_schedule failed cid={cid_str}: {type(exc).__name__}: {exc}")
             failed.append(cid_str)
+
+    if use_batch:
+        _flush_batch()
     return restored, failed
 
 
 def verify_restoration(col: Any, snapshot: Dict[str, Dict[str, Any]]) -> List[str]:
-    """Return card IDs whose captured fields no longer match. Empty = verified."""
+    """Return card IDs whose captured fields no longer match. Empty = verified.
+
+    Mirrors `capture_schedule`'s SQL fast path on real Anki/SQLite collections
+    so `cards.data` is verified against the database column (with JSON-level
+    equivalence for FSRS float/key normalization) instead of `getattr(card, 'data')`,
+    which does not exist on Anki 23.10+/26 `anki.cards.Card`.
+    """
     mismatches: List[str] = []
+    if not snapshot:
+        return mismatches
+
+    if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
+        try:
+            cid_pairs: List[Tuple[str, int]] = []
+            for cid_str in snapshot:
+                try:
+                    cid_pairs.append((cid_str, int(cid_str)))
+                except (TypeError, ValueError):
+                    mismatches.append(cid_str)
+            cols_sql = ", ".join(SCHEDULE_FIELDS)
+            live_rows: Dict[str, Dict[str, Any]] = {}
+            int_cids = [cid_int for _, cid_int in cid_pairs]
+            for start in range(0, len(int_cids), 500):
+                chunk = int_cids[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in col.db.all(
+                    f"SELECT id, {cols_sql} FROM cards WHERE id IN ({placeholders})",
+                    *chunk,
+                ):
+                    live_rows[str(int(row[0]))] = {
+                        field: row[idx + 1] for idx, field in enumerate(SCHEDULE_FIELDS)
+                    }
+            for cid_str, _ in cid_pairs:
+                live = live_rows.get(cid_str)
+                if live is None:
+                    mismatches.append(cid_str)
+                    continue
+                fields = snapshot[cid_str]
+                for field, expected in fields.items():
+                    if expected is None:
+                        continue
+                    actual = live.get(field)
+                    if field == "data":
+                        if not _card_data_equivalent(expected, actual):
+                            mismatches.append(cid_str)
+                            break
+                    elif actual != expected:
+                        mismatches.append(cid_str)
+                        break
+            return mismatches
+        except Exception:
+            mismatches = []
+
     for cid_str, fields in (snapshot or {}).items():
         try:
             card = col.get_card(int(cid_str))
@@ -101,7 +252,15 @@ def verify_restoration(col: Any, snapshot: Dict[str, Dict[str, Any]]) -> List[st
                 mismatches.append(cid_str)
                 continue
             for field, expected in fields.items():
-                if expected is not None and getattr(card, field, None) != expected:
+                if expected is None:
+                    continue
+                if field == "data":
+                    if not hasattr(card, "data"):
+                        continue
+                    if not _card_data_equivalent(expected, getattr(card, "data", None)):
+                        mismatches.append(cid_str)
+                        break
+                elif getattr(card, field, None) != expected:
                     mismatches.append(cid_str)
                     break
         except Exception:
@@ -149,7 +308,7 @@ def try_native_backup(mw: Any, col: Any) -> bool:
         if not folder:
             return False
         return bool(col.create_backup(
-            backup_folder=folder, force=False, wait_for_completion=True
+            backup_folder=folder, force=False, wait_for_completion=False
         ))
     except Exception:
         return False

@@ -185,7 +185,7 @@ test('flipped swipe maps Left -> Again (1) and Right -> Good (3) with hysteresis
 test('flipped fast flick commits below 110px while slow partial drag springs back', () => {
   // Fast flick (70px total across rapid 12ms frames -> > 1.7 px/ms)
   const flickState = createSwipeGestureState(false);
-  stepSwipeWheel(flickState, {
+  const f1 = stepSwipeWheel(flickState, {
     deltaX: 20,
     deltaY: 0,
     deltaMode: 0,
@@ -193,7 +193,7 @@ test('flipped fast flick commits below 110px while slow partial drag springs bac
     isCardFlipped: true,
     atScrollTop: true,
   });
-  stepSwipeWheel(flickState, {
+  const f2 = stepSwipeWheel(flickState, {
     deltaX: 25,
     deltaY: 0,
     deltaMode: 0,
@@ -201,7 +201,7 @@ test('flipped fast flick commits below 110px while slow partial drag springs bac
     isCardFlipped: true,
     atScrollTop: true,
   });
-  stepSwipeWheel(flickState, {
+  const f3 = stepSwipeWheel(flickState, {
     deltaX: 25,
     deltaY: 0,
     deltaMode: 0,
@@ -209,20 +209,27 @@ test('flipped fast flick commits below 110px while slow partial drag springs bac
     isCardFlipped: true,
     atScrollTop: true,
   });
+  assert.equal(f1.hapticPattern, null);
+  assert.equal(f2.hapticPattern, null);
+  assert.equal(
+    f3.hapticPattern,
+    'strong',
+    'fast flick reaching >=55px & >=0.85px/ms should fire strong haptic early while fingers still touch trackpad'
+  );
   const flickDecision = stepSwipeRelease(flickState, true, 6030, true);
   assert.equal(flickDecision.kind, 'rate');
   if (flickDecision.kind === 'rate') {
     assert.equal(
       flickDecision.hapticPattern,
-      'strong',
-      'fast flick commit below 110px threshold should still trigger strong haptic'
+      null,
+      'must not double-fire haptic on release after early fast-flick haptic'
     );
   }
 
   // Slow drag (75px total spaced 50ms apart -> ~0.30 px/ms, below 110px threshold)
   const slowState = createSwipeGestureState(false);
   for (let i = 0; i < 5; i++) {
-    stepSwipeWheel(slowState, {
+    const step = stepSwipeWheel(slowState, {
       deltaX: 15,
       deltaY: 0,
       deltaMode: 0,
@@ -230,6 +237,7 @@ test('flipped fast flick commits below 110px while slow partial drag springs bac
       isCardFlipped: true,
       atScrollTop: true,
     });
+    assert.equal(step.hapticPattern, null, 'slow drag below 110px must not fire early haptic');
   }
   const slowDecision = stepSwipeRelease(slowState, true, 7260, true);
   assert.equal(slowDecision.kind, 'spring');

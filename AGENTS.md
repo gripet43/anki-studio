@@ -30,16 +30,16 @@
 
 ## 构建与回归验收
 
-前端或桥接改动完成后，请同步重建产物并运行门禁：
+前端或桥接改动完成后，请同步重建产物并运行门禁（已内置全量设计规范门禁：禁用阻塞原生弹窗、原生 `<dialog>` 语义、Z-Index 层级、RTL 逻辑方向、灰幕防误关、无 `debugger`/`console.log`、构建产物新鲜度及 `config.json` 隐私洁净校验）：
 
 ```sh
 export PATH="$HOME/Library/Application Support/AnkiProgramFiles/.venv/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-npm --prefix frontend run lint
-python3 scripts/build_ankiaddon.py
-node tests/frontend/run.mjs
-node tests/test_frontend_bundle.mjs
-python3 -m unittest discover -s tests -p "test_*.py" -v
+# 日常开发一键门禁（含 tsc + 前端单测 + 设计/产物门禁 + Python 单测 + 场景冒烟）
 ./tests/scenarios/gate.sh --with-project
+
+# 正式打包发版门禁（先重建 .ankiaddon 并同步 ~/Downloads，再执行 --release 哈希一致与无旧包残留校验）
+python3 scripts/build_ankiaddon.py
+./tests/scenarios/gate.sh --release
 ```
 
-打包产物约定：`python3 scripts/build_ankiaddon.py` 必须按 `manifest.json` 的 `human_version` 输出带版本号的文件名 `anki_modern_os-v{version}.ankiaddon`（禁止无版本号命名），并同步复制一份到用户真实 `~/Downloads/` 目录；`tests/test_frontend_bundle.mjs` 会强制校验该带版本号产物存在。
+打包产物约定：`python3 scripts/build_ankiaddon.py` 必须按 `manifest.json` 的 `human_version` 输出带版本号的文件名 `anki_modern_os-v{version}.ankiaddon`（禁止无版本号命名），并同步复制一份到用户真实 `~/Downloads/` 目录；`tests/test_frontend_bundle.mjs --release` 会强制校验包内核心文件 SHA-256 与工作区完全一致、根目录无过期旧版本包残留，且 `~/Downloads/` 副本哈希一致。

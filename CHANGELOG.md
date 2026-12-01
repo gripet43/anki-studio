@@ -6,6 +6,32 @@
 
 ---
 
+## [v1.9.0] - 2026-11-30
+
+- **[Gemini] v1.9.0「新版亮点 (What's New)」开屏引导更新**（改 [`frontend/src/utils/whatsNew.ts`](frontend/src/utils/whatsNew.ts)、[`frontend/src/components/common/ThemeIllustrations.tsx`](frontend/src/components/common/ThemeIllustrations.tsx)、全量 16 语种词典、[`tests/frontend/specs/whatsNew.spec.tsx`](tests/frontend/specs/whatsNew.spec.tsx) 与 [`tests/test_frontend_bundle.mjs`](tests/test_frontend_bundle.mjs)）：
+  - 将 `CURRENT_WHATS_NEW_ID` 升级为 `1.9-highlights`（展示版本 `v1.9`），4 页图文聚焦本次核心实用升级：学习统计全面升级（周期切换 + 牌组健康度对比）、成就打卡卡片一键分享、复习舞台全屏草稿纸、原生单卡编辑器弹窗与深色/休假底层优化。
+
+- **[Antigravity / Gemini] 学习统计「成就分享」打卡卡片生成器、复习舞台全屏透明草稿纸、非侵入式原生单卡编辑器弹窗与底层渲染/休假重构**：
+  - **学习统计「成就分享」打卡卡片生成器**（新增 [`frontend/src/components/stats/StatsShareCardModal.tsx`](frontend/src/components/stats/StatsShareCardModal.tsx) 与 [`tests/frontend/specs/statsShareCard.spec.tsx`](tests/frontend/specs/statsShareCard.spec.tsx)）：支持 2× 高清 Canvas PNG 导出，内置票根 / 拍立得样式、`3:4` / `1:1` 比例、里程碑 / 周报模式、Coco 插画、随机学习语录与隐私开关，并接入原生 Qt 保存对话框与剪贴板图片复制。
+  - **复习舞台全屏透明草稿纸（Scratchpad）**（新增 [`frontend/src/components/reviewer/ReviewerScratchpad.tsx`](frontend/src/components/reviewer/ReviewerScratchpad.tsx) 与 [`tests/frontend/specs/reviewerScratchpad.spec.tsx`](tests/frontend/specs/reviewerScratchpad.spec.tsx)；改 [`ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)）：复习页顶栏画笔按钮或 `Cmd/Ctrl + D` 一键呼出，支持画笔 / 荧光笔 / 对象级橡皮擦、4 色 3 档线宽、撤销/重做/清空、滚轮穿透滚动卡片及本地偏好持久化，严格遵守 Windows Qt6 防闪烁规范。
+  - **非侵入式原生单卡编辑器弹窗**（新增 [`bridge/native_editor.py`](bridge/native_editor.py) 与 [`tests/test_native_editor.py`](tests/test_native_editor.py)；改 [`bridge/router.py`](bridge/router.py)、[`CardEditorModal.tsx`](frontend/src/components/quick-add/CardEditorModal.tsx) 与 [`useAppStore.ts`](frontend/src/stores/useAppStore.ts)）：在编辑卡片顶栏提供「原生编辑器」入口，以独立 `QDialog` 嵌入 Anki 原生编辑器（Anki 26.08+ 优先 `aqt.editor_legacy.Editor`），零侵入 `mw.reviewer.card`，顺畅兼容 HyperTTS / AwesomeTTS / AnkiHub / Image Occlusion 等第三方插件。
+  - **Track A 智能深色模式分级与 `.nightMode` 选择器改写**（改 [`bridge/media_utils.py`](bridge/media_utils.py) 与 [`tests/test_general_fixes.py`](tests/test_general_fixes.py)）：自动识别 `dark-aware` / `basic` / `light-only` 模板，让原生 Basic/Cloze 及支持夜色的模板自然融入深色画布，同时为纯浅色词典卡保守保留白纸兜底。
+  - **休假模式防扎堆顺延与万卡性能重构**（改 [`bridge/vacation_service.py`](bridge/vacation_service.py) 与 [`tests/test_card_safety.py`](tests/test_card_safety.py)）：休假 N 天时将到期卡与未来复习卡统一顺延 `+N` 天避免返工日扎堆；切换为批量 `update_cards` + 异步非阻塞备份 + 独立侧车快照文件（防止 `meta.json` 膨胀）并跳过筛选牌组，取消休假保持零差异无损还原。
+  - **5 步新手引导打磨、禅模式环境音减半、分层动效庆祝插画与手势稳定性**：同步纳入 5 步欢迎引导优化、同步猫帧动画、禅模式白噪音音量减半、庆祝插画双星光图层动效、Windows 窗口 `setGeometry` 几何守卫与触控板滑卡回顶稳定窗。
+
+- **[Antigravity] 补齐「学习 / 复习卡片」功能埋点并修复中途退出复习漏报 `review_session`**（改 [`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts) 与 [`scripts/analytics-worker/worker.js`](scripts/analytics-worker/worker.js)）：
+  - **新增 `card_review` 功能埋点**：在 `answerCurrentCard` 完成真实卡片评分后上报 `feature_use: 'card_review'`（前端按本地日节流避免每次评分重复走 IPC，后端沿用按天每设备去重），并在看板 `FEATURE_NAMES` 中映射为「学习 / 复习卡片」。
+  - **修复 `review_session` 中途退出漏报**：在 `exitReview()` 与复习态切走 Tab（`setActiveTab()`）时，若非预览、未触发清零完成且 `sessionStudiedCount > 0`，补发 `review_session` 携带已学张数，避免只统计清零用户。
+
+- **[Gemini] 学习统计页全量 UI/UX 与无障碍审计修复（P0 + P1 + P2 共 18 项）**（新增 [`frontend/src/hooks/useChartRovingFocus.ts`](frontend/src/hooks/useChartRovingFocus.ts)；改 [`frontend/src/components/stats/StatsView.tsx`](frontend/src/components/stats/StatsView.tsx)、[`frontend/src/index.css`](frontend/src/index.css)、全量 16 语种词典、[`docs/INTERACTION.md`](docs/INTERACTION.md)、[`tests/frontend/specs/render.spec.tsx`](tests/frontend/specs/render.spec.tsx) 与 [`tests/frontend/specs/statsInsights.spec.ts`](tests/frontend/specs/statsInsights.spec.ts)）：
+  - **P0（语义与信息准确）**：留存率胶囊与曲线末期差值按目标留存率动态分档着色（达标绿 / 低于目标 10pp 内琥珀 / 低于 10pp 以上警戒红），消除「低于目标却绿字」误导；留存趋势右上角改为展示相对目标差值（如 `-0.2% 距目标`）避免与 KPI 卡重复；所有时间范围标注胶囊统一改用中性灰 `.stats-kpi-pill--neutral` 并明确标注 `固定半年` / `历史累计`；24 小时活跃图以顶部绿色圆点 + 描边环与图例清晰区分「复习量峰值」与「黄金时段（最高正确率）」。
+  - **P1（无障碍、高对比度与设计系统一致）**：清零组件内硬编码 `#8E8E93` 与 `border-black/[0.04]`，统一接入 `--text-secondary` 与 `--chart-grid` 语义令牌；周期切换器由 `role="tablist"` 改为语义化 `<fieldset>` + `<input type="radio">` 复用 `.settings-segmented-bar`；抽离 `useChartRovingFocus` 为预测柱、留存折线与 24 小时图实现单 Tab 落点与 `ArrowLeft`/`ArrowRight`/`Home`/`End` 键盘漫游（含 RTL 镜像）；补齐 `@media (forced-colors: active)` 图表高对比度描边、`<figure>` + `sr-only` `<figcaption>` 屏幕阅读器摘要、成熟度堆叠条去重复聚焦并增加 `.stats-maturity-unseen` 斜线区分未学新卡、以及移除黄金时段静态胶囊多余的 `tabIndex` 与重复 Tooltip。
+  - **P2（精度与细节打磨）**：日均负载数字取整并补齐预测图 Y 轴峰值与均值虚线内联标注；对齐 24 小时图刻度（`00:00`–`23:00`）与预测图刻度到实际柱条中心；留存趋势曲线按真实 `bucketDate` 比例定位 X 轴；为 4 张 KPI 卡统一补齐 `(i)` 解释浮层；洞察提示条允许最多两行自然换行、常驻低存在感关闭按钮并按 Profile 隔离持久化已关闭状态；为 KPI 主数值与表格单元格启用 `.selectable-text`；通过 `.stats-chart-card` 容器查询在窄宽下自动稀疏次要刻度与图例。
+
+- **[Gemini] 学习统计页新增「时间周期切换（近 7 天 / 近 30 天 / 近 90 天 / 全部）」与全部牌组视角下的「牌组健康度对比表」**（改 [`bridge/deck_service.py`](bridge/deck_service.py)、[`frontend/src/bridge/pycmd.ts`](frontend/src/bridge/pycmd.ts)、[`frontend/src/data/mockData.ts`](frontend/src/data/mockData.ts)、[`frontend/src/utils/statsInsights.ts`](frontend/src/utils/statsInsights.ts)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/components/stats/StatsView.tsx`](frontend/src/components/stats/StatsView.tsx)、全量 16 语种词典、[`tests/test_stats_phase1.py`](tests/test_stats_phase1.py) 与 [`tests/frontend/specs/statsInsights.spec.ts`](tests/frontend/specs/statsInsights.spec.ts)）：
+  - **时间周期切换（默认近 30 天）与自适应粒度**：顶栏新增紧凑分段控件 `近 7 天 | 近 30 天 | 近 90 天 | 全部`，后端 `get_statistics` 按所选周期联动 KPI（新晋长期记忆、周期学习节奏与上周期环比、专注时长）、24 小时活跃分布、答题按钮分布与三口径 True Retention（切至「全部」时左卡自动保持「近 30 天」避免与右侧历史累计重复），记忆留存趋势曲线自动切换统计粒度（`7d` 按天 / `30d` 按 3 天 / `90d` 按周 / `all` 按月），并引入请求序列号 `statsRequestSeq` 防竞态与无骨架闪动过渡。
+  - **牌组横向健康度对比表（全部牌组视角）**：当处于「全部牌组」且有效顶层牌组 ≥ 2 个时，在底部展示按顶层牌组自动汇总子牌组（排除筛选牌组与空牌组）的 6 列对比表（牌组、熟记进度、周期复习、真实保留率、重来率、未来 7 天到期），后端通过零 N+1 批量 SQL 聚合，前端支持点击表头排序、默认折叠至 8 行并可展开全部，点击任意牌组行即可直接下钻该牌组统计并平滑回顶。
+
 ## [v1.8.5] - 2026-11-29
 
 - **[Antigravity] Windows Qt6 WebEngine 全局频闪根因紧急热修复与沙盒切卡无缝复用升级**：

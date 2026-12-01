@@ -306,11 +306,15 @@ export interface ForecastDayItem {
   young: number;
 }
 
+export type StatsPeriod = '7d' | '30d' | '90d' | 'all';
+export type RetentionGranularity = 'day' | '3day' | 'week' | 'month';
+
 export interface RetentionPoint {
   period: string;
   retentionRate: number;
   lapseRate: number;
   reviews: number;
+  bucketDate?: string;
 }
 
 export interface HourlyDistributionItem {
@@ -344,6 +348,44 @@ export interface TrueRetentionPeriod {
 export interface TrueRetentionData {
   last30d: TrueRetentionPeriod;
   allTime: TrueRetentionPeriod;
+  selectedPeriod?: TrueRetentionPeriod;
+}
+
+export interface DeckHealthRow {
+  deckId: string;
+  deckName: string;
+  totalCards: number;
+  matureCards: number;
+  maturePct: number;
+  periodReviews: number;
+  trueRetention: RetentionBucket;
+  desiredRetention: number | null;
+  againRate: number;
+  dueNext7d: number;
+}
+
+export interface AdvancedStatsBestHour {
+  hour: string;
+  hourNum: number;
+  count: number;
+  accuracy: number;
+}
+
+export interface AdvancedStatsSummary {
+  deckId: string;
+  period?: StatsPeriod;
+  periodDays?: number | null;
+  reviewsInPeriod?: number;
+  reviewsPrevPeriod?: number | null;
+  focusMinutesInPeriod?: number;
+  newlyMaturedInPeriod?: number;
+  newlyMatured7d: number;
+  newlyMatured30d: number;
+  reviewsThisWeek: number;
+  reviewsLastWeek: number;
+  focusMinutesThisWeek: number;
+  desiredRetention: number | null;
+  bestHour: AdvancedStatsBestHour | null;
 }
 
 export interface AdvancedStatsData {
@@ -358,10 +400,13 @@ export interface AdvancedStatsData {
   };
   forecast30d: ForecastDayItem[];
   retentionCurve: RetentionPoint[];
+  retentionGranularity?: RetentionGranularity;
   hourlyDistribution: HourlyDistributionItem[];
   answerButtons: AnswerButtonsData;
   trueRetention: TrueRetentionData;
   dailyLoad: number;
+  deckComparison?: DeckHealthRow[];
+  summary?: AdvancedStatsSummary;
 }
 
 export interface EnvInfo {

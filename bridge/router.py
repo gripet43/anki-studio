@@ -299,6 +299,7 @@ class BridgeRouter:
         config_writer: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         health_getter: Optional[Callable[[], Dict[str, Any]]] = None,
         avatars_dir: Optional[Union[str, Path]] = None,
+        open_native_editor_callback: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
     ):
         if col_getter is None:
             def default_col_getter():
@@ -321,6 +322,7 @@ class BridgeRouter:
         self._get_col = col_getter
         self._get_mw = mw_getter
         self._toggle_native = toggle_native_callback
+        self._open_native_editor = open_native_editor_callback
         self._get_config = config_getter or (lambda: {})
         self._write_config = config_writer or (lambda cfg: cfg)
         # Runtime compatibility report (Anki version + monkey-patch/hook status),
@@ -930,6 +932,111 @@ class BridgeRouter:
             "dataUrl": f"data:{out_mime};base64,{b64}",
         }
 
+    def action_save_share_card_png(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens a native OS Save-As dialog and writes the rendered PNG achievement card."""
+        data = data or {}
+        lang = self.deck_service._resolve_language(data.get("language"))
+        raw_data_url = str(data.get("dataUrl") or "").strip()
+        raw_filename = str(data.get("filename") or "anki-studio-achievement.png").strip()
+        safe_name = Path(raw_filename).name or "anki-studio-achievement.png"
+        if not safe_name.lower().endswith(".png"):
+            safe_name = f"{safe_name}.png"
+
+        if not raw_data_url.startswith("data:image/png;base64,"):
+            return {"saved": False, "error": "Invalid PNG dataUrl"}
+
+        try:
+            png_bytes = base64.b64decode(raw_data_url.split(",", 1)[1], validate=True)
+        except Exception as exc:
+            return {"saved": False, "error": str(exc)}
+
+        if len(png_bytes) < 8 or png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+            return {"saved": False, "error": "Invalid PNG header"}
+
+        try:
+            import aqt.qt as qt_mod
+        except Exception:
+            return {"saved": False, "unsupported": True}
+
+        qfile_dialog = getattr(qt_mod, "QFileDialog", None)
+        if qfile_dialog is None or not callable(getattr(qfile_dialog, "getSaveFileName", None)):
+            return {"saved": False, "unsupported": True}
+
+        qapp_cls = getattr(qt_mod, "QApplication", None)
+        if qapp_cls is not None and callable(getattr(qapp_cls, "instance", None)):
+            try:
+                if qapp_cls.instance() is None:
+                    return {"saved": False, "unsupported": True}
+            except Exception:
+                return {"saved": False, "unsupported": True}
+
+        parent = None
+        try:
+            parent = self._get_mw()
+        except Exception:
+            parent = None
+
+        default_dir = Path.home() / "Desktop"
+        if not default_dir.is_dir():
+            default_dir = Path.home() / "Downloads"
+        if not default_dir.is_dir():
+            default_dir = Path.home()
+        default_path = str(default_dir / safe_name)
+
+        caption = (
+            "保存成就分享图片"
+            if lang == "zh-CN"
+            else "儲存成就分享圖片"
+            if lang == "zh-TW"
+            else "Save Achievement Image"
+        )
+        try:
+            dialog_res = qfile_dialog.getSaveFileName(
+                parent, caption, default_path, "PNG Images (*.png)"
+            )
+        except Exception as exc:
+            return {"saved": False, "error": str(exc)}
+
+        if isinstance(dialog_res, (tuple, list)):
+            selected = str(dialog_res[0] or "").strip() if dialog_res else ""
+        else:
+            selected = str(dialog_res or "").strip()
+
+        if not selected:
+            return {"saved": False, "canceled": True}
+
+        out_path = Path(selected)
+        if out_path.suffix.lower() != ".png":
+            out_path = out_path.with_suffix(".png")
+
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(png_bytes)
+            return {"saved": True, "path": str(out_path)}
+        except OSError as exc:
+            return {"saved": False, "error": str(exc)}
+
+    def action_copy_image_to_clipboard(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Copies a PNG dataUrl directly to the native OS clipboard via Qt."""
+        data = data or {}
+        raw_data_url = str(data.get("dataUrl") or "").strip()
+        if not raw_data_url.startswith("data:image/png;base64,"):
+            return {"copied": False, "error": "Invalid PNG dataUrl"}
+        try:
+            png_bytes = base64.b64decode(raw_data_url.split(",", 1)[1], validate=True)
+            from aqt.qt import QGuiApplication, QImage
+
+            img = QImage.fromData(png_bytes, "PNG")
+            if img is None or img.isNull():
+                return {"copied": False, "error": "Failed to decode PNG"}
+            clip = QGuiApplication.clipboard()
+            if clip is not None:
+                clip.setImage(img)
+                return {"copied": True}
+        except Exception as exc:
+            return {"copied": False, "error": str(exc)}
+        return {"copied": False}
+
     @staticmethod
     def _tips_hidden_on(cfg: Dict[str, Any]) -> str:
         """首页小贴士的「今天不再显示」日期（YYYY-MM-DD）；永久关闭由 `show_dashboard_tips` 独立控制。"""
@@ -1121,76 +1228,115 @@ class BridgeRouter:
                 except Exception:
                     pass
 
-        cid_raw = str(res.get("cardId") or "").strip()
-        if cid_raw.isdigit():
-            try:
-                col = self._get_col()
-                if col is not None:
-                    cid = int(cid_raw)
-                    cfg = self._get_config() or {}
-                    lang = self.deck_service._resolve_language(
-                        data.get("lang") or cfg.get("language") or "zh-CN"
-                    )
-                    review_card = self.review_service._serialize_review_card(
-                        col, cid, lang=lang
-                    )
-                    if review_card:
-                        res["reviewCard"] = review_card
-                    queued_sibling_ids = data.get("queuedSiblingCardIds")
-                    if isinstance(queued_sibling_ids, list) and queued_sibling_ids:
-                        try:
-                            target_nid = int(str(res.get("noteId") or "0") or 0)
-                            if not target_nid:
-                                base_card = col.get_card(cid)
-                                target_nid = int(getattr(base_card, "nid", 0) or 0)
-                        except Exception:
-                            target_nid = 0
-                        sibling_review_cards: Dict[str, Any] = {}
-                        seen_sibs = {cid}
-                        for raw_scid in queued_sibling_ids:
-                            s_str = str(raw_scid or "").strip()
-                            if not s_str.isdigit():
-                                continue
-                            scid = int(s_str)
-                            if scid in seen_sibs:
-                                continue
-                            seen_sibs.add(scid)
-                            if len(sibling_review_cards) >= 50:
-                                break
-                            try:
-                                s_card = col.get_card(scid)
-                                if target_nid and int(getattr(s_card, "nid", 0) or 0) != target_nid:
-                                    continue
-                                sib_serialized = self.review_service._serialize_review_card(
-                                    col, scid, lang=lang
-                                )
-                                if sib_serialized:
-                                    sibling_review_cards[str(scid)] = sib_serialized
-                            except Exception:
-                                continue
-                        if sibling_review_cards:
-                            res["siblingReviewCards"] = sibling_review_cards
-                    media_dir = self.review_service._get_media_dir(col)
-                    style_sink: Dict[str, str] = {}
-                    front_style_sink: Dict[str, str] = {}
-                    library_card = self.search_service._serialize_library_card(
-                        col,
-                        cid,
-                        media_dir=media_dir,
-                        lang=lang,
-                        style_sink=style_sink,
-                        front_style_sink=front_style_sink,
-                    )
-                    if library_card:
-                        res["libraryCard"] = library_card
-                    if style_sink:
-                        res["cardStyles"] = style_sink
-                    if front_style_sink:
-                        res["cardFrontStyles"] = front_style_sink
-            except Exception:
-                pass
+        refresh_payload = self.build_card_refresh_payload(
+            card_id=res.get("cardId"),
+            note_id=res.get("noteId"),
+            queued_sibling_card_ids=data.get("queuedSiblingCardIds"),
+            lang=data.get("lang"),
+        )
+        for key in ("reviewCard", "siblingReviewCards", "libraryCard", "cardStyles", "cardFrontStyles"):
+            if key in refresh_payload:
+                res[key] = refresh_payload[key]
 
         return res
+
+    def build_card_refresh_payload(
+        self,
+        card_id: Any,
+        note_id: Any = None,
+        queued_sibling_card_ids: Any = None,
+        lang: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Serializes authoritative review/library/style updates for a single card (and queued siblings)."""
+        out: Dict[str, Any] = {}
+        cid_raw = str(card_id or "").strip()
+        nid_raw = str(note_id or "").strip()
+        if cid_raw.isdigit():
+            out["cardId"] = cid_raw
+        if nid_raw.isdigit():
+            out["noteId"] = nid_raw
+
+        try:
+            col = self._get_col()
+            if col is None:
+                return out
+            cid = int(cid_raw) if cid_raw.isdigit() else 0
+            target_nid = int(nid_raw) if nid_raw.isdigit() else 0
+            if cid <= 0 and target_nid > 0:
+                try:
+                    note = col.get_note(target_nid)
+                    cids = note.card_ids() if hasattr(note, "card_ids") else []
+                    if cids:
+                        cid = int(cids[0])
+                        out["cardId"] = str(cid)
+                except Exception:
+                    pass
+            if cid <= 0:
+                return out
+
+            cfg = self._get_config() or {}
+            resolved_lang = self.deck_service._resolve_language(
+                lang or cfg.get("language") or "zh-CN"
+            )
+            review_card = self.review_service._serialize_review_card(
+                col, cid, lang=resolved_lang
+            )
+            if review_card:
+                out["reviewCard"] = review_card
+
+            if isinstance(queued_sibling_card_ids, list) and queued_sibling_card_ids:
+                if target_nid <= 0:
+                    try:
+                        base_card = col.get_card(cid)
+                        target_nid = int(getattr(base_card, "nid", 0) or 0)
+                    except Exception:
+                        target_nid = 0
+                sibling_review_cards: Dict[str, Any] = {}
+                seen_sibs = {cid}
+                for raw_scid in queued_sibling_card_ids:
+                    s_str = str(raw_scid or "").strip()
+                    if not s_str.isdigit():
+                        continue
+                    scid = int(s_str)
+                    if scid in seen_sibs:
+                        continue
+                    seen_sibs.add(scid)
+                    if len(sibling_review_cards) >= 50:
+                        break
+                    try:
+                        s_card = col.get_card(scid)
+                        if target_nid and int(getattr(s_card, "nid", 0) or 0) != target_nid:
+                            continue
+                        sib_serialized = self.review_service._serialize_review_card(
+                            col, scid, lang=resolved_lang
+                        )
+                        if sib_serialized:
+                            sibling_review_cards[str(scid)] = sib_serialized
+                    except Exception:
+                        continue
+                if sibling_review_cards:
+                    out["siblingReviewCards"] = sibling_review_cards
+
+            media_dir = self.review_service._get_media_dir(col)
+            style_sink: Dict[str, str] = {}
+            front_style_sink: Dict[str, str] = {}
+            library_card = self.search_service._serialize_library_card(
+                col,
+                cid,
+                media_dir=media_dir,
+                lang=resolved_lang,
+                style_sink=style_sink,
+                front_style_sink=front_style_sink,
+            )
+            if library_card:
+                out["libraryCard"] = library_card
+            if style_sink:
+                out["cardStyles"] = style_sink
+            if front_style_sink:
+                out["cardFrontStyles"] = front_style_sink
+        except Exception:
+            pass
+        return out
 
     def action_save_pasted_image(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.edit_service.save_pasted_image(data)
@@ -1230,6 +1376,12 @@ class BridgeRouter:
         if self._toggle_native:
             self._toggle_native()
         return {"switched": True}
+
+    def action_open_native_editor(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens Anki's native single-card Editor dialog non-intrusively without leaving Anki Studio."""
+        if not callable(self._open_native_editor):
+            return {"opened": False, "error": "Native editor unavailable"}
+        return self._open_native_editor(data or {})
 
     def action_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Invokes Anki's native AnkiWeb cloud sync (`mw.on_sync_button_clicked` / `mw.onSync`)."""

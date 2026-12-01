@@ -18,9 +18,12 @@
  *   9. Unified `SettingsModal.tsx` + 3-Layer Native Return Safety Net (`top_toolbar_did_init_links`, `anki-modern-os-return-btn`)
  */
 
+import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -523,7 +526,9 @@ assert(
     item29IndexCssSrc.includes('.library-card-flip-inner') &&
     item29IndexCssSrc.includes('.library-card-face') &&
     item29IndexCssSrc.includes('@keyframes library-card-sheen') &&
-    item29IndexCssSrc.includes('transition-delay: 220ms') &&
+    item29IndexCssSrc.includes('--library-flip-delay: 2000ms') &&
+    item29IndexCssSrc.includes('transition-delay: var(--library-flip-delay)') &&
+    item29IndexCssSrc.includes('@keyframes library-card-hover-progress') &&
     item29IndexCssSrc.includes('.library-card-answer') &&
     item29IndexCssSrc.includes('.library-card-edit-btn') &&
     librarySrc.includes('formatCardPreviewHtml') &&
@@ -1578,11 +1583,13 @@ assert(
     cssBundle.includes('.greeting-watermark-glyph') &&
     cssBundle.includes('greeting-unified-2x.png') &&
     cssBundle.includes('opacity:.44') &&
-    cssBundle.includes('opacity:.52') &&
+    cssBundle.includes('opacity:.38') &&
+    cssBundle.includes('#e3e0d8') &&
+    cssBundle.includes('#1e2028') &&
     cssBundle.includes('forced-colors:active') &&
     !cssBundle.includes('__VITE_ASSET__') &&
     !cssBundle.includes('./assets/illustrations/greeting/'),
-  'Item #56: Compiled web/assets/index.css must include unified greeting watermark mask rules, 0.44/0.52 opacities, forced-colors rule, and clean resolved URLs'
+  'Item #56: Compiled web/assets/index.css must include unified greeting watermark mask rules (0.44 light / 0.38 dark warm chalk), dark-mode warm-paper backing with dark ink, forced-colors rule, and clean resolved URLs'
 );
 
 // Item #57: 设置「显示插画」开关与前后端偏好持久化、全插画门控联查守卫（全套 8 色默认开启、支持随时关闭）
@@ -2266,7 +2273,7 @@ const whatsNewCssBlock = indexCssSrc.slice(
   indexCssSrc.indexOf('.reviewer-complete-btn--primary:focus-visible')
 );
 assert(
-  whatsNewUtilSrc.includes("CURRENT_WHATS_NEW_ID = '1.8-highlights'") &&
+  whatsNewUtilSrc.includes("CURRENT_WHATS_NEW_ID = '1.9-highlights'") &&
     whatsNewUtilSrc.includes('shouldAutoOpenWhatsNew') &&
     whatsNewModalSrc.includes('<dialog') &&
     whatsNewModalSrc.includes("closedby: 'none'") &&
@@ -2460,6 +2467,13 @@ assert(
   'Anti-flicker guardrail: ReviewerView and ZenReviewView must not key-remount card shells on cardInstanceKey'
 );
 assert(
+  antiFlickerReviewerSrc.includes('settleCardEnterAnimation') &&
+    antiFlickerReviewerSrc.includes("shell.classList.remove('ui-card-enter', 'ui-card-enter-alt', 'reviewer-card-spring-back')") &&
+    antiFlickerReviewerSrc.includes("shell.classList.remove('reviewer-card-dragging', 'ui-card-enter', 'ui-card-enter-alt')") &&
+    antiFlickerReviewerSrc.includes("ev.propertyName !== 'transform'"),
+  'Anti-flicker guardrail: ReviewerView must settle cardEnterClass and strip both ui-card-enter and ui-card-enter-alt during swipe drag/spring-back so releasing halfway never replays the opacity:0 entrance animation'
+);
+assert(
   /\.ui-modal-panel\[data-state="leaving"\]\s*\{[^}]*transform:\s*none;/s.test(indexCssSrc) &&
     indexCssSrc.includes(':root[data-platform="win"] .library-card-flip-inner') &&
     indexCssSrc.includes(':root[data-platform="win"] .zen-paper-dissolve') &&
@@ -2505,4 +2519,233 @@ assert(
   'Anti-flicker guardrail: __init__.py must sync QWebEnginePage.setBackgroundColor when theme changes'
 );
 
-console.log('[Part 1 Guardrails + 9 UX Enhancements Audit Suite] ALL CHECKS PASSED!');
+// ============================================================================
+// Design System & Delivery Gates (Automated Guardrails)
+// ============================================================================
+const IS_RELEASE_GATE =
+  process.argv.includes('--release') || process.env.ANKI_RELEASE_GATE === '1';
+
+const stripAllJsComments = (src) =>
+  src
+    .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}|\/\*[\s\S]*?\*\//g, '')
+    .replace(/(?<![:/])\/\/[^\n]*/g, '');
+
+// 1. Design Gate — Global ban on blocking browser dialogs, duplicate <dialog> ARIA, Z-index overflow, physical RTL classes, and backdrop dismiss
+const PHYSICAL_DIR_RE =
+  /(?<![A-Za-z0-9_-])(?:ml|mr|pl|pr)-\d+|(?<![A-Za-z0-9_-])text-(?:left|right)(?![A-Za-z0-9_-])/;
+const HIGH_Z_INDEX_RE = /\bz-\[(\d+)\]/g;
+
+const blockingDialogOffenders = [];
+const nativeDialogAriaOffenders = [];
+const zIndexOverflowOffenders = [];
+const physicalRtlOffenders = [];
+const globalBackdropClickOffenders = [];
+const debugArtifactOffenders = [];
+
+for (const file of walkSrcFiles(frontendSrcRoot)) {
+  const rel = path.relative(ADDON_ROOT, file);
+  const raw = readText(file);
+  const code = stripAllJsComments(raw);
+
+  if (/\bwindow\.(?:alert|confirm|prompt)\s*\(/.test(code)) {
+    blockingDialogOffenders.push(rel);
+  }
+  if (/\bdebugger\b/.test(code) || /\bconsole\.log\s*\(/.test(code)) {
+    debugArtifactOffenders.push(rel);
+  }
+
+  if (file.endsWith('.tsx')) {
+    for (const match of code.matchAll(/<dialog\b[^>]*>/gs)) {
+      const tag = match[0];
+      if (/\brole\s*=\s*["']dialog["']|\baria-modal\b/.test(tag)) {
+        nativeDialogAriaOffenders.push(rel);
+      }
+    }
+    if (rel !== 'frontend/src/App.tsx') {
+      for (const match of code.matchAll(HIGH_Z_INDEX_RE)) {
+        if (Number(match[1]) >= 9500) {
+          zIndexOverflowOffenders.push(`${rel} (z-[${match[1]}])`);
+        }
+      }
+    }
+  }
+}
+
+for (const file of componentTsxFiles) {
+  const rel = path.relative(ADDON_ROOT, file);
+  const raw = readText(file);
+  const code = stripAllJsComments(raw);
+  if (PHYSICAL_DIR_RE.test(code)) {
+    physicalRtlOffenders.push(rel);
+  }
+  if (hasOverlayBackdropClick(raw)) {
+    globalBackdropClickOffenders.push(rel);
+  }
+}
+
+assert(
+  blockingDialogOffenders.length === 0,
+  `Design Gate: blocking window.alert/confirm/prompt is forbidden (use non-blocking inline confirmation): ${blockingDialogOffenders.join(', ')}`
+);
+assert(
+  nativeDialogAriaOffenders.length === 0,
+  `Design Gate: native <dialog> must not duplicate role="dialog" or aria-modal: ${nativeDialogAriaOffenders.join(', ')}`
+);
+assert(
+  zIndexOverflowOffenders.length === 0,
+  `Design Gate: z-index >= 9500 is reserved for unified Tooltip (--z-tooltip: 9500) and App Toast (z-[9999]): ${zIndexOverflowOffenders.join(', ')}`
+);
+assert(
+  physicalRtlOffenders.length === 0,
+  `Design Gate (RTL): use logical direction utilities (ms-/me-/ps-/pe-/text-start/text-end) instead of physical ml-/mr-/pl-/pr-/text-left/text-right: ${physicalRtlOffenders.join(', ')}`
+);
+assert(
+  globalBackdropClickOffenders.length === 0,
+  `Design Gate: fullscreen modal backdrops (fixed inset-0 z-50/z-[60]) must not close on gray-overlay click: ${globalBackdropClickOffenders.join(', ')}`
+);
+assert(
+  debugArtifactOffenders.length === 0,
+  `Delivery Hygiene Gate: remove debugger statements and console.log() calls from frontend/src/: ${debugArtifactOffenders.join(', ')}`
+);
+
+// 2. Delivery Gate — Default config.json template must not leak private user/profile keys
+const defaultConfigJson = JSON.parse(readText(path.resolve(ADDON_ROOT, 'config.json')));
+const FORBIDDEN_DEFAULT_CONFIG_KEYS = [
+  'profile_states',
+  'vacation_state',
+  'rescue_history',
+  'custom_avatar',
+  'custom_nickname',
+  'last_sync_checked_map',
+];
+const leakedConfigKeys = FORBIDDEN_DEFAULT_CONFIG_KEYS.filter((k) =>
+  Object.prototype.hasOwnProperty.call(defaultConfigJson, k)
+);
+assert(
+  leakedConfigKeys.length === 0,
+  `Delivery Hygiene Gate: config.json must not contain private/runtime keys: ${leakedConfigKeys.join(', ')}`
+);
+
+// 3. Delivery Gate — Stale Bundle Guard (web/assets/ must be rebuilt after any frontend/src/ edit)
+function newestMtimeMs(dirPath) {
+  let latest = 0;
+  for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, ent.name);
+    if (ent.isDirectory()) {
+      latest = Math.max(latest, newestMtimeMs(full));
+    } else if (ent.isFile()) {
+      latest = Math.max(latest, fs.statSync(full).mtimeMs);
+    }
+  }
+  return latest;
+}
+const newestFrontendSrcMtime = Math.max(
+  newestMtimeMs(frontendSrcRoot),
+  fs.statSync(path.resolve(ADDON_ROOT, 'frontend/package.json')).mtimeMs
+);
+const builtBundleMtime = Math.min(
+  fs.statSync(WEB_JS).mtimeMs,
+  fs.statSync(WEB_CSS).mtimeMs
+);
+assert(
+  builtBundleMtime + 2000 >= newestFrontendSrcMtime,
+  'Delivery Gate (Stale Bundle): frontend/src/ is newer than web/assets/index.js or index.css — run `npm --prefix frontend run build` before delivering'
+);
+
+// 4. Release Gate (--release / ANKI_RELEASE_GATE=1) — Verify .ankiaddon archive integrity, freshness, no stale archives, and ~/Downloads parity
+function sha256Buffer(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function readZipEntryBuffer(zipPath, targetName) {
+  const buf = fs.readFileSync(zipPath);
+  const minOffset = Math.max(0, buf.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= minOffset; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  assert(eocdOffset >= 0, `Release Gate: invalid zip archive (missing EOCD): ${zipPath}`);
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  let cursor = buf.readUInt32LE(eocdOffset + 16);
+  for (let idx = 0; idx < totalEntries; idx += 1) {
+    const compressionMethod = buf.readUInt16LE(cursor + 10);
+    const compressedSize = buf.readUInt32LE(cursor + 20);
+    const nameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+    const name = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    if (name === targetName) {
+      const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+      const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+      const rawSlice = buf.subarray(dataStart, dataStart + compressedSize);
+      if (compressionMethod === 0) return rawSlice;
+      if (compressionMethod === 8) return zlib.inflateRawSync(rawSlice);
+      throw new Error(`Release Gate: unsupported zip compression method ${compressionMethod} for ${targetName}`);
+    }
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+  return null;
+}
+
+if (IS_RELEASE_GATE) {
+  const staleAddons = fs
+    .readdirSync(ADDON_ROOT)
+    .filter((f) => f.endsWith('.ankiaddon') && f !== ANKIADDON_FILENAME);
+  assert(
+    staleAddons.length === 0,
+    `Release Gate: stale .ankiaddon archive(s) found in addon root (${staleAddons.join(', ')}) — remove old versions so only ${ANKIADDON_FILENAME} remains`
+  );
+
+  const RELEASE_PARITY_FILES = [
+    '__init__.py',
+    'bridge/safety.py',
+    'bridge/vacation_service.py',
+    'web/index.html',
+    'web/assets/index.js',
+    'web/assets/index.css',
+  ];
+  for (const relPath of RELEASE_PARITY_FILES) {
+    const diskBuf = fs.readFileSync(path.resolve(ADDON_ROOT, relPath));
+    const zipBuf = readZipEntryBuffer(ANKIADDON_FILE, relPath);
+    assert(zipBuf !== null, `Release Gate: ${ANKIADDON_FILENAME} is missing required entry ${relPath}`);
+    assert(
+      sha256Buffer(diskBuf) === sha256Buffer(zipBuf),
+      `Release Gate: ${ANKIADDON_FILENAME} contains stale ${relPath} — re-run \`python3 scripts/build_ankiaddon.py\``
+    );
+  }
+  const zipManifestBuf = readZipEntryBuffer(ANKIADDON_FILE, 'manifest.json');
+  assert(zipManifestBuf !== null, `Release Gate: ${ANKIADDON_FILENAME} is missing manifest.json`);
+  const zipManifest = JSON.parse(zipManifestBuf.toString('utf8'));
+  const { mod: _diskMod, ...diskManifestCore } = MANIFEST_JSON;
+  const { mod: zipMod, ...zipManifestCore } = zipManifest;
+  assert(
+    JSON.stringify(diskManifestCore) === JSON.stringify(zipManifestCore) &&
+      typeof zipMod === 'number' &&
+      zipMod > 0,
+    `Release Gate: ${ANKIADDON_FILENAME} manifest.json core fields differ from disk or lack valid mod timestamp`
+  );
+
+  const downloadsDir = path.join(os.homedir(), 'Downloads');
+  if (fs.existsSync(downloadsDir)) {
+    const downloadsCopy = path.join(downloadsDir, ANKIADDON_FILENAME);
+    assert(
+      fs.existsSync(downloadsCopy),
+      `Release Gate: ${downloadsCopy} is missing — re-run \`python3 scripts/build_ankiaddon.py\` to sync ~/Downloads/`
+    );
+    assert(
+      sha256Buffer(fs.readFileSync(ANKIADDON_FILE)) === sha256Buffer(fs.readFileSync(downloadsCopy)),
+      `Release Gate: ${downloadsCopy} SHA-256 differs from workspace ${ANKIADDON_FILENAME} — re-run \`python3 scripts/build_ankiaddon.py\``
+    );
+  }
+}
+
+console.log(
+  IS_RELEASE_GATE
+    ? '[Part 1 Guardrails + Design & Release Delivery Gates] ALL CHECKS PASSED!'
+    : '[Part 1 Guardrails + 9 UX Enhancements + Design/Delivery Gates] ALL CHECKS PASSED!'
+);

@@ -698,7 +698,12 @@ def run_vacation_checks(runner: ScenarioRunner) -> None:
 
     runner.check("get_vacation_status", vacation_active, label="vacation:active")
 
-    runner.check("cancel_vacation", lambda p: runner.expect_success(p), label="vacation:cancel")
+    def cancel_vac(payload: dict) -> None:
+        data = runner.expect_success(payload)
+        if data.get("success") is False:
+            raise AssertionError(f"撤销休假失败：{data.get('message')}")
+
+    runner.check("cancel_vacation", cancel_vac, label="vacation:cancel")
 
     after = _schedule_snapshot(runner)
     check_zero_diff("vacation:zero-diff", before, after, "撤销休假后")
@@ -741,7 +746,18 @@ def run_vacation_checks(runner: ScenarioRunner) -> None:
         "rescue_backlog", rescue, {"mode": "amortize", "days": 3}, label="rescue:amortize"
     )
 
-    runner.check("undo_rescue", lambda p: runner.expect_success(p), label="rescue:undo")
+    def undo_rescue(payload: dict) -> None:
+        data = runner.expect_success(payload)
+        if data.get("success") is False:
+            raise AssertionError(f"撤销减负失败：{data.get('message')}")
+        ver = data.get("verification") or {}
+        if ver.get("failed") or ver.get("mismatches"):
+            raise AssertionError(
+                f"撤销减负校验未通过：failed={len(ver.get('failed') or [])}, "
+                f"mismatches={len(ver.get('mismatches') or [])}"
+            )
+
+    runner.check("undo_rescue", undo_rescue, label="rescue:undo")
 
     after_rescue = _schedule_snapshot(runner)
     check_zero_diff("rescue:zero-diff", before_rescue, after_rescue, "撤销减负后")

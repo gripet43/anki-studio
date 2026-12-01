@@ -1,0 +1,195 @@
+// Stats 2.0 Phase 1 insight & peak detection unit tests
+import { test, section, ok, equal } from '../harness';
+import {
+  buildPrimaryStatsInsight,
+  computeWeeklyDeltaPct,
+  detectUpcomingForecastPeak,
+} from '../../../frontend/src/utils/statsInsights';
+import type { AdvancedStatsData } from '../../../frontend/src/bridge/pycmd';
+
+function makeStats(overrides?: Partial<AdvancedStatsData>): AdvancedStatsData {
+  return {
+    maturityBreakdown: {
+      newCards: 20,
+      learning: 10,
+      young: 30,
+      mature: 40,
+      suspended: 2,
+      buried: 0,
+      total: 102,
+    },
+    forecast30d: Array.from({ length: 30 }, (_, i) => ({
+      dayOffset: i,
+      label: i === 0 ? '今天' : `+${i}d`,
+      total: 20,
+      mature: 12,
+      young: 8,
+    })),
+    retentionCurve: [],
+    hourlyDistribution: [],
+    answerButtons: {
+      again: 10,
+      hard: 15,
+      good: 120,
+      easy: 25,
+      total: 170,
+      young: { pass: 50, total: 60, rate: 83.3 },
+      mature: { pass: 100, total: 110, rate: 90.9 },
+    },
+    trueRetention: {
+      last30d: {
+        young: { pass: 45, total: 50, rate: 90.0 },
+        mature: { pass: 91, total: 100, rate: 91.0 },
+        overall: { pass: 136, total: 150, rate: 90.7 },
+      },
+      allTime: {
+        young: { pass: 45, total: 50, rate: 90.0 },
+        mature: { pass: 91, total: 100, rate: 91.0 },
+        overall: { pass: 136, total: 150, rate: 90.7 },
+      },
+    },
+    dailyLoad: 20,
+    summary: {
+      deckId: 'all',
+      newlyMatured7d: 14,
+      newlyMatured30d: 42,
+      reviewsThisWeek: 180,
+      reviewsLastWeek: 150,
+      focusMinutesThisWeek: 45,
+      desiredRetention: 90,
+      bestHour: { hour: '21:00', hourNum: 21, count: 48, accuracy: 94 },
+    },
+    ...overrides,
+  };
+}
+
+section('statsInsights · peak detection, human diagnosis & weekly delta');
+
+test('detectUpcomingForecastPeak flags a 7-day spike and ignores flat load', () => {
+  const flat = detectUpcomingForecastPeak(makeStats());
+  ok(flat !== null && !flat.isSpike, 'flat 20/day load should not trigger spike');
+
+  const spiky = makeStats();
+  spiky.forecast30d[3] = { dayOffset: 3, label: '+3d', total: 95, mature: 60, young: 35 };
+  const peak = detectUpcomingForecastPeak(spiky);
+  ok(peak !== null && peak.isSpike, '95-card day vs ~20 baseline must flag spike');
+  equal(peak?.dayOffset, 3);
+  equal(peak?.total, 95);
+});
+
+test('buildPrimaryStatsInsight prioritizes peak -> retention -> suspended -> steady golden', () => {
+  const spiky = makeStats();
+  spiky.forecast30d[2] = { dayOffset: 2, label: '+2d', total: 110, mature: 70, young: 40 };
+  const peakInsight = buildPrimaryStatsInsight(spiky, { selectedDeckId: 'all' });
+  equal(peakInsight?.kind, 'peak_ahead');
+  equal(peakInsight?.actionKind, 'custom_study_ahead');
+
+  const lowRet = makeStats({
+    trueRetention: {
+      last30d: {
+        young: { pass: 30, total: 50, rate: 60 },
+        mature: { pass: 72, total: 100, rate: 72 },
+        overall: { pass: 102, total: 150, rate: 68 },
+      },
+      allTime: {
+        young: { pass: 30, total: 50, rate: 60 },
+        mature: { pass: 72, total: 100, rate: 72 },
+        overall: { pass: 102, total: 150, rate: 68 },
+      },
+    },
+  });
+  const lowInsight = buildPrimaryStatsInsight(lowRet, { selectedDeckId: '10' });
+  equal(lowInsight?.kind, 'retention_low');
+  equal(lowInsight?.actionKind, 'deck_options');
+
+  const steadyInsight = buildPrimaryStatsInsight(makeStats(), { selectedDeckId: 'all' });
+  equal(steadyInsight?.kind, 'steady_golden');
+  equal(steadyInsight?.params.hour, '21:00');
+  equal(steadyInsight?.params.matured, 14);
+});
+
+test('computeWeeklyDeltaPct computes signed percentage and handles zero baseline', () => {
+  equal(computeWeeklyDeltaPct(180, 150), 20);
+  equal(computeWeeklyDeltaPct(120, 150), -20);
+  equal(computeWeeklyDeltaPct(50, 0), null);
+});
+
+test('buildPrimaryStatsInsight reads selectedPeriod and newlyMaturedInPeriod when present', () => {
+  const periodStats = makeStats({
+    trueRetention: {
+      last30d: {
+        young: { pass: 45, total: 50, rate: 90.0 },
+        mature: { pass: 91, total: 100, rate: 91.0 },
+        overall: { pass: 136, total: 150, rate: 90.7 },
+      },
+      selectedPeriod: {
+        young: { pass: 20, total: 30, rate: 66.7 },
+        mature: { pass: 35, total: 50, rate: 70.0 },
+        overall: { pass: 55, total: 80, rate: 68.8 },
+      },
+      allTime: {
+        young: { pass: 45, total: 50, rate: 90.0 },
+        mature: { pass: 91, total: 100, rate: 91.0 },
+        overall: { pass: 136, total: 150, rate: 90.7 },
+      },
+    },
+    summary: {
+      deckId: '10',
+      period: '7d',
+      periodDays: 7,
+      newlyMatured7d: 5,
+      newlyMatured30d: 20,
+      newlyMaturedInPeriod: 9,
+      reviewsThisWeek: 80,
+      reviewsLastWeek: 60,
+      reviewsInPeriod: 80,
+      reviewsPrevPeriod: 60,
+      focusMinutesThisWeek: 25,
+      focusMinutesInPeriod: 25,
+      desiredRetention: 90,
+      bestHour: { hour: '21:00', hourNum: 21, count: 48, accuracy: 94 },
+    },
+  });
+  const lowInsight = buildPrimaryStatsInsight(periodStats, { selectedDeckId: '10' });
+  equal(lowInsight?.kind, 'retention_low');
+  equal(lowInsight?.params.rate, 68.8);
+
+  const steadyStats = makeStats({
+    summary: {
+      deckId: 'all',
+      period: '90d',
+      periodDays: 90,
+      newlyMatured7d: 5,
+      newlyMatured30d: 20,
+      newlyMaturedInPeriod: 64,
+      reviewsThisWeek: 80,
+      reviewsLastWeek: 60,
+      reviewsInPeriod: 520,
+      reviewsPrevPeriod: 400,
+      focusMinutesThisWeek: 25,
+      focusMinutesInPeriod: 180,
+      desiredRetention: 90,
+      bestHour: { hour: '21:00', hourNum: 21, count: 48, accuracy: 94 },
+    },
+  });
+  const steady = buildPrimaryStatsInsight(steadyStats, { selectedDeckId: 'all' });
+  equal(steady?.kind, 'steady_golden');
+  equal(steady?.params.matured, 64);
+});
+
+import { stepRovingIndex } from '../../../frontend/src/hooks/useChartRovingFocus';
+
+section('useChartRovingFocus · roving keyboard step calculation');
+
+test('stepRovingIndex handles LTR, RTL, Home, End, clamping, and empty counts', () => {
+  equal(stepRovingIndex(0, 'ArrowRight', 5, false), 1);
+  equal(stepRovingIndex(4, 'ArrowRight', 5, false), 4);
+  equal(stepRovingIndex(0, 'ArrowLeft', 5, false), 0);
+  equal(stepRovingIndex(2, 'ArrowLeft', 5, false), 1);
+  equal(stepRovingIndex(2, 'Home', 5, false), 0);
+  equal(stepRovingIndex(2, 'End', 5, false), 4);
+  equal(stepRovingIndex(2, 'ArrowRight', 5, true), 1);
+  equal(stepRovingIndex(2, 'ArrowLeft', 5, true), 3);
+  equal(stepRovingIndex(0, 'ArrowRight', 0, false), null);
+  equal(stepRovingIndex(2, 'Enter', 5, false), null);
+});

@@ -49,12 +49,13 @@ export const EMPTY_ADVANCED_STATS: AdvancedStatsData = {
     mature: 0,
     young: 0,
   })),
-  retentionCurve: Array.from({ length: 12 }).map((_, i) => ({
-    period: i === 11 ? '本周' : `${11 - i}周前`,
+  retentionCurve: Array.from({ length: 10 }).map((_, i) => ({
+    period: i === 9 ? '今天' : `-${(9 - i) * 3}d`,
     retentionRate: 0,
     lapseRate: 0,
     reviews: 0,
   })),
+  retentionGranularity: '3day',
   hourlyDistribution: Array.from({ length: 24 }).map((_, h) => ({
     hour: `${String(h).padStart(2, '0')}:00`,
     count: 0,
@@ -80,8 +81,14 @@ export const EMPTY_ADVANCED_STATS: AdvancedStatsData = {
       mature: { pass: 0, total: 0, rate: 0 },
       overall: { pass: 0, total: 0, rate: 0 },
     },
+    selectedPeriod: {
+      young: { pass: 0, total: 0, rate: 0 },
+      mature: { pass: 0, total: 0, rate: 0 },
+      overall: { pass: 0, total: 0, rate: 0 },
+    },
   },
   dailyLoad: 0,
+  deckComparison: [],
 };
 
 export const EMPTY_DASHBOARD: DashboardData = {

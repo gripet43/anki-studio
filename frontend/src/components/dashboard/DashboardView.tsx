@@ -78,6 +78,7 @@ export const DashboardView: React.FC = () => {
   const {
     isInitialSyncing,
     syncJustFinished,
+    syncRevealCards,
     dashboard,
     decks,
     showAllDashboardDecks,
@@ -899,7 +900,7 @@ export const DashboardView: React.FC = () => {
                 ? 'border-[var(--brand-border)] shadow-md ring-1 ring-[var(--brand)]/20'
                 : isVacationActive
                 ? 'border-[var(--status-success)]/25 ring-1 ring-[var(--status-success)]/15'
-                : syncJustFinished
+                : syncRevealCards
                 ? 'animate-sync-border-flash ring-1 ring-[var(--status-success)]/30'
                 : ''
             }`}
@@ -1052,7 +1053,7 @@ export const DashboardView: React.FC = () => {
                         dir="ltr"
                         className={`inline-flex items-baseline justify-center tabular-nums translate-x-[2px] ${
                           progressPct >= 100 ? 'text-[var(--status-success)]' : 'text-[var(--text-primary)]'
-                        } ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}
+                        } ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}
                       >
                         <span className="dashboard-progress-ring-value text-[26px] font-extrabold leading-none tracking-[-0.03em]">
                           {animatedProgressPct}
@@ -1099,7 +1100,7 @@ export const DashboardView: React.FC = () => {
                       {isSyncPending ? (
                         <div className="h-8 w-52 rounded-lg animate-skeleton-shimmer" />
                       ) : totalPending > 0 ? (
-                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
+                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
                           <span className="text-[27px] sm:text-[29px] font-extrabold tracking-tight leading-none whitespace-nowrap">
                             {t('remainingCards', { n: totalPending })}
                           </span>
@@ -1108,7 +1109,7 @@ export const DashboardView: React.FC = () => {
                           </span>
                         </div>
                       ) : completed > 0 ? (
-                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
+                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
                           <span className="text-[18px] sm:text-[20px] font-bold tracking-tight text-[var(--status-success)] flex items-center gap-2 whitespace-nowrap">
                             <svg className="w-5 h-5 text-[var(--status-success)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                               <circle cx="12" cy="12" r="10" />
@@ -1121,7 +1122,7 @@ export const DashboardView: React.FC = () => {
                           </span>
                         </div>
                       ) : (
-                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
+                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
                           <span className="text-[18px] sm:text-[20px] font-bold tracking-tight whitespace-nowrap">
                             {t('noDueTodayTitle')}
                           </span>
@@ -1137,7 +1138,7 @@ export const DashboardView: React.FC = () => {
                         <div className="h-5 w-16 rounded animate-skeleton-shimmer" />
                       </div>
                     ) : (
-                      <div className={`flex items-center gap-2.5 flex-wrap mt-3 text-[13px] ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
+                      <div className={`flex items-center gap-2.5 flex-wrap mt-3 text-[13px] ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
                         <button
                           type="button"
                           onClick={() => {
@@ -1266,7 +1267,7 @@ export const DashboardView: React.FC = () => {
                       type="button"
                       onClick={() => appActions.startReview('all')}
                       className={`btn-primary hero-study-cta !h-10 !px-5 !rounded-xl !text-[13px] font-semibold flex items-center gap-2 whitespace-nowrap ${
-                        syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''
+                        syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''
                       }`}
                     >
                       <svg className="hero-study-cta-icon w-3 h-3 fill-current shrink-0 rtl:scale-x-[-1]" viewBox="0 0 24 24" aria-hidden="true">
@@ -1290,13 +1291,13 @@ export const DashboardView: React.FC = () => {
                       </svg>
                       <span>{t('studyTomorrow')}</span>
                     </button>
-                    {renderZenModeIconBtn(syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : '')}
-                    {renderCustomStudyIconBtn(syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : '')}
+                    {renderZenModeIconBtn(syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : '')}
+                    {renderCustomStudyIconBtn(syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : '')}
                     <button
                       type="button"
                       onClick={() => setAppState({ activeTab: 'library' })}
                       className={`btn-secondary !h-10 !px-5 !rounded-xl !text-[13px] bg-[var(--bg-card)]/90 whitespace-nowrap ${
-                        syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''
+                        syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''
                       }`}
                     >
                       {t('browseAllLibraryBtn')}
@@ -1308,7 +1309,7 @@ export const DashboardView: React.FC = () => {
 
             {/* Zone 4: Right Streak Details over Flame Backdrop (Hover/focus whole block for streak rules) */}
             <div
-              className={`relative shrink-0 pt-4 lg:pt-0 lg:ps-4 border-t lg:border-t-0 dashboard-divider flex flex-row lg:flex-col items-center lg:items-end justify-between lg:justify-center text-start lg:text-end min-w-[116px] ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}
+              className={`relative shrink-0 pt-4 lg:pt-0 lg:ps-4 border-t lg:border-t-0 dashboard-divider flex flex-row lg:flex-col items-center lg:items-end justify-between lg:justify-center text-start lg:text-end min-w-[116px] ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}
             >
               <HoverCard
                 size="md"
@@ -1474,7 +1475,7 @@ export const DashboardView: React.FC = () => {
                         '--deck-border': deckScale.brandBorder,
                       } as React.CSSProperties}
                       className={`deck-card group relative flex flex-col rounded-2xl border px-6 py-5.5 transition-[transform,border-color,box-shadow] duration-[var(--dur-base)] ease-[var(--ease-out)] focus-within:border-[var(--deck-border)] ${deckHasWork ? 'cursor-pointer hover:-translate-y-0.5 hover:border-[var(--deck-border)]' : 'cursor-default'} ${cardSurface} ${
-                        syncJustFinished ? 'animate-sync-reveal delay-stagger-2' : ''
+                        syncRevealCards ? 'animate-sync-reveal delay-stagger-2' : ''
                       }`}
                     >
                       {/* Identity + mastery hero stat */}
@@ -1534,7 +1535,7 @@ export const DashboardView: React.FC = () => {
                             onClick={(e) => {
                               e.stopPropagation();
                             }}
-                            className="group/mastery -m-1 shrink-0 cursor-pointer rounded-lg p-1 pt-1.5 text-right outline-none focus-visible:ring-2 focus-visible:ring-[var(--deck-border)]"
+                            className="group/mastery -m-1 shrink-0 cursor-pointer rounded-lg p-1 pt-1.5 text-end outline-none focus-visible:ring-2 focus-visible:ring-[var(--deck-border)]"
                           >
                             <div className="text-[19px] font-bold leading-none tabular-nums tracking-tight transition-colors duration-[var(--dur-fast)] group-hover/mastery:text-[var(--deck-brand)]">
                               {deck.mastery}
@@ -1663,7 +1664,7 @@ export const DashboardView: React.FC = () => {
             {/* Left: Heatmap */}
             <div
               className={`col-span-12 xl:col-span-7 rounded-2xl border p-6 sm:p-7 flex flex-col justify-between relative ${cardSurface} ${
-                syncJustFinished ? 'animate-sync-reveal delay-stagger-3' : ''
+                syncRevealCards ? 'animate-sync-reveal delay-stagger-3' : ''
               }`}
             >
               {isSyncPending ? (
@@ -1905,7 +1906,7 @@ export const DashboardView: React.FC = () => {
             {/* Right: Weekly Rhythm Bar Chart */}
             <div
               className={`col-span-12 xl:col-span-5 rounded-2xl border p-6 sm:p-7 flex flex-col justify-between relative ${cardSurface} ${
-                syncJustFinished ? 'animate-sync-reveal delay-stagger-3' : ''
+                syncRevealCards ? 'animate-sync-reveal delay-stagger-3' : ''
               }`}
             >
               {isSyncPending ? (

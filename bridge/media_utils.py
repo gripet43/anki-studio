@@ -1321,6 +1321,75 @@ CARD_ROOT_CLASS = "anki-native-card"
 # NATIVE_CARD_FRONT_ROOT 保持一致。
 CARD_FRONT_ROOT_CLASS = "anki-native-card-front"
 
+_CSS_NOT_NIGHT_RE = re.compile(
+    r":not\(\s*\.(?:nightMode|night_mode|night-mode)\s*\)",
+    flags=re.I,
+)
+_CSS_NIGHT_COMPOUND_TOKEN_RE = re.compile(
+    r":(?:is|where)\(\s*(?:\.(?:nightMode|night_mode|night-mode)\s*(?:,\s*\.(?:nightMode|night_mode|night-mode)\s*)*)\)"
+    r"|\.(?:nightMode|night_mode|night-mode)\b",
+    flags=re.I,
+)
+_CSS_BASIC_ROOT_SEL_RE = re.compile(
+    r"^(?:html|body|:root|\.card|body\.card|div\.card|html\s+body(?:\.card)?|html\s*>\s*body(?:\.card)?)$",
+    flags=re.I,
+)
+_CSS_CLOZE_ONLY_SEL_RE = re.compile(
+    r"^(?:span|div)?\.(?:cloze|cloze-inactive)(?:\[[^\]]*\])?$",
+    flags=re.I,
+)
+_CSS_BASIC_AUX_SEL_RE = re.compile(
+    r"^(?:hr|(?:span|div)?\.(?:cloze|cloze-inactive)|\.typeGood|\.typeBad|\.typeMissed|#typeans)$",
+    flags=re.I,
+)
+_CSS_BASIC_LIGHT_BG_VALUES = frozenset(
+    {
+        "white",
+        "#fff",
+        "#ffffff",
+        "#fafafa",
+        "#f9f9f9",
+        "#f8f8f8",
+        "#f8f9fa",
+        "#f8fafc",
+        "rgb(255,255,255)",
+        "rgba(255,255,255,1)",
+        "transparent",
+        "inherit",
+        "initial",
+        "unset",
+        "none",
+    }
+)
+_CSS_BASIC_DARK_FG_VALUES = frozenset(
+    {
+        "black",
+        "#000",
+        "#000000",
+        "#111",
+        "#111111",
+        "#1a1a1a",
+        "#1d1d1f",
+        "#222",
+        "#222222",
+        "#333",
+        "#333333",
+        "rgb(0,0,0)",
+        "rgba(0,0,0,1)",
+        "inherit",
+        "initial",
+        "unset",
+        "currentcolor",
+    }
+)
+_CSS_NEUTRAL_PROP_VALUES = frozenset(
+    {"transparent", "inherit", "initial", "unset", "none", "currentcolor"}
+)
+_CSS_LEADING_AT_STATEMENT_RE = re.compile(
+    r"^\s*@(?:charset|namespace)\b[^;]*;\s*",
+    flags=re.I,
+)
+
 
 _HTML_COMMENT_OR_SCRIPT_RE = re.compile(
     r"<!--[\s\S]*?-->|(<script\b[^>]*>[\s\S]*?</script\s*>)",
@@ -1636,20 +1705,268 @@ def _split_top_level(text: str, sep: str = ",") -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-def _scope_selector_list(selectors: str, scope: str) -> str:
-    scoped: list[str] = []
-    for sel in _split_top_level(selectors):
-        root = CSS_ROOT_SELECTOR_RE.match(sel)
-        if root:
-            rest = sel[root.end():].strip()
-            scoped.append(f"{scope} {rest}" if rest else scope)
+def _iter_css_style_rules(css_text: str):
+    """遍历 CSS 中的常规样式规则 ``(prelude, body)``（递归展开容器 at-rule，跳过 print/@keyframes/@font-face）。"""
+    buf: list[str] = []
+    i, n = 0, len(css_text)
+    while i < n:
+        ch = css_text[i]
+        if ch == "{":
+            prelude = "".join(buf).strip()
+            buf = []
+            depth = 1
+            i += 1
+            start = i
+            while i < n and depth:
+                if css_text[i] == "{":
+                    depth += 1
+                elif css_text[i] == "}":
+                    depth -= 1
+                i += 1
+            body = css_text[start : i - 1] if depth == 0 else css_text[start:]
+            if not prelude:
+                continue
+            if prelude.startswith("@"):
+                low = prelude.lower()
+                if low.startswith(CSS_AT_SCOPED) and not re.match(
+                    r"^@media\s+(?:only\s+)?print\b", low
+                ):
+                    yield from _iter_css_style_rules(body)
+            else:
+                yield (prelude, body)
+            continue
+        if ch == "}":
+            buf = []
+            i += 1
+            continue
+        if ch == ";":
+            buf.append(ch)
+            if "".join(buf).strip().startswith("@"):
+                buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+
+
+def _parse_css_declarations(body: str) -> list[tuple[str, str]]:
+    decls: list[tuple[str, str]] = []
+    for chunk in _split_top_level(body, ";"):
+        if ":" not in chunk:
+            continue
+        prop, val = chunk.split(":", 1)
+        prop_clean = prop.strip().lower()
+        val_clean = val.strip()
+        if prop_clean and val_clean:
+            decls.append((prop_clean, val_clean))
+    return decls
+
+
+def _strip_leading_root_selectors(sel: str) -> str:
+    rest = sel.strip()
+    while True:
+        m = CSS_ROOT_SELECTOR_RE.match(rest)
+        if not m:
+            break
+        after = rest[m.end() :].strip()
+        if after.startswith(">") and CSS_ROOT_SELECTOR_RE.match(after[1:].strip()):
+            rest = after[1:].strip()
         else:
-            scoped.append(f"{scope} {sel}")
+            rest = after
+    return rest
+
+
+def classify_card_css_dark_mode(css_text: str) -> str:
+    """判定模板 CSS 在非兼容模式（Track A）深色主题下的适配级别。
+
+    返回值：
+    - ``"dark-aware"``：模板显式声明了有效的 ``.nightMode`` / ``.night_mode`` / ``.night-mode``
+      深色样式（排除仅遗留一条 ``.nightMode .cloze`` 却对正文硬编码浅色/深字的老模板）；
+      深色下撤掉白纸兜底，并把夜色选择器接入宿主 ``.dark``。
+    - ``"basic"``：仅包含 Anki 默认 Basic / 极简排版规则（仅根 ``.card`` 设默认白底黑字，
+      子元素无硬编码颜色或背景）；深色下撤掉白纸兜底并切换为透明底 + 宿主文字色。
+    - ``"light-only"``：第三方浅色硬编码模板；深色下保留白纸兜底保护可读性。
+    """
+    if not css_text or not css_text.strip():
+        return "light-only"
+    clean_css = CSS_COMMENT_RE.sub("", css_text)
+    has_any_rule = False
+    has_any_night_rule = False
+    has_broad_night_rule = False
+    basic_safe = True
+    has_cloze_color_without_night = False
+
+    for prelude, body in _iter_css_style_rules(clean_css):
+        decls = _parse_css_declarations(body)
+        if not decls:
+            continue
+        has_any_rule = True
+        for sel in _split_top_level(prelude):
+            without_not = _CSS_NOT_NIGHT_RE.sub("", sel)
+            is_pos_night = bool(_CSS_NIGHT_COMPOUND_TOKEN_RE.search(without_not))
+            if is_pos_night:
+                has_any_night_rule = True
+                rem = _CSS_NIGHT_COMPOUND_TOKEN_RE.sub("", without_not).strip()
+                rem = _strip_leading_root_selectors(rem)
+                rem = re.sub(
+                    r"^(?:div)?\.card(?:\s*>\s*|\s+)", "", rem, flags=re.I
+                ).strip()
+                rem = rem.lstrip(">").strip()
+                if not _CSS_CLOZE_ONLY_SEL_RE.match(rem):
+                    has_broad_night_rule = True
+                continue
+
+            norm_sel = without_not.strip()
+            if _CSS_BASIC_ROOT_SEL_RE.match(norm_sel):
+                for prop, val in decls:
+                    val_low = re.sub(r"\s+", "", val.lower())
+                    if prop in ("color", "background", "background-color"):
+                        if "!important" in val_low:
+                            basic_safe = False
+                            break
+                        if prop in ("background", "background-color"):
+                            if (
+                                "url(" in val_low
+                                or "gradient(" in val_low
+                                or val_low not in _CSS_BASIC_LIGHT_BG_VALUES
+                            ):
+                                basic_safe = False
+                                break
+                        elif prop == "color":
+                            if val_low not in _CSS_BASIC_DARK_FG_VALUES:
+                                basic_safe = False
+                                break
+                    elif (
+                        prop == "background-image"
+                        and val_low not in _CSS_NEUTRAL_PROP_VALUES
+                    ):
+                        basic_safe = False
+                        break
+            elif _CSS_CLOZE_ONLY_SEL_RE.match(norm_sel):
+                for prop, val in decls:
+                    val_low = re.sub(r"\s+", "", val.lower())
+                    if prop in (
+                        "color",
+                        "background",
+                        "background-color",
+                        "background-image",
+                    ):
+                        if val_low not in _CSS_NEUTRAL_PROP_VALUES:
+                            has_cloze_color_without_night = True
+            elif _CSS_BASIC_AUX_SEL_RE.match(norm_sel):
+                continue
+            else:
+                for prop, val in decls:
+                    val_low = re.sub(r"\s+", "", val.lower())
+                    if prop in (
+                        "color",
+                        "background",
+                        "background-color",
+                        "background-image",
+                    ):
+                        if val_low not in _CSS_NEUTRAL_PROP_VALUES:
+                            basic_safe = False
+                            break
+
+    if has_broad_night_rule:
+        return "dark-aware"
+    if has_any_night_rule and basic_safe:
+        return "dark-aware"
+    if has_any_rule and basic_safe and not has_cloze_color_without_night:
+        return "basic"
+    return "light-only"
+
+
+def _build_dark_card_preamble(scope: str) -> str:
+    """为适配深色模式的 Track A 卡片生成暗色基座规则。
+
+    - 外层 ``scope`` 撤掉默认 ``#ffffff`` 白纸兜底，并把 ``.anki-cloze-*`` 配色变量还原为
+      Studio 深色主题语义 Token；
+    - 内层 ``> .card`` 以 ``(0,3,0)`` 特指度压过模板浅色 ``.card``（``(0,2,0)``）的默认白底黑字，
+      同时位于模板 ``.nightMode`` 规则（同为 ``(0,3,0)``）之前，因此模板显式定义的夜色
+      背景/前景色会自动胜出，行为与 Anki 桌面端及 Track B 沙盒保持一致。
+    """
+    return (
+        f".dark {scope}{{background:transparent;color:var(--text-primary);"
+        "--anki-native-cloze-q-bg:var(--brand-soft-strong);"
+        "--anki-native-cloze-q-fg:var(--brand-text);"
+        "--anki-native-cloze-q-border:var(--brand-border);"
+        "--anki-native-cloze-a-bg:var(--status-success-soft);"
+        "--anki-native-cloze-a-fg:var(--status-success);"
+        "--anki-native-cloze-lib-fg:var(--brand-text);}\n"
+        f".dark {scope} > .card{{background:transparent;color:var(--text-primary);}}"
+    )
+
+
+def _insert_after_leading_at_statements(scoped_css: str, preamble: str) -> str:
+    """把暗色前导规则插在头部 ``@charset`` / ``@namespace`` 语句之后，保持 CSS 语法合法。"""
+    if not preamble:
+        return scoped_css
+    pos = 0
+    while True:
+        m = _CSS_LEADING_AT_STATEMENT_RE.match(scoped_css, pos)
+        if not m:
+            break
+        pos = m.end()
+    if pos == 0:
+        return f"{preamble}\n{scoped_css}"
+    return f"{scoped_css[:pos]}{preamble}\n{scoped_css[pos:]}"
+
+
+def _scope_single_selector(
+    sel: str, scope: str, enable_dark_mode: bool = False
+) -> str:
+    if enable_dark_mode:
+        has_not_night = bool(_CSS_NOT_NIGHT_RE.search(sel))
+        cleaned = _CSS_NOT_NIGHT_RE.sub("", sel) if has_not_night else sel
+        has_pos_night = bool(_CSS_NIGHT_COMPOUND_TOKEN_RE.search(cleaned))
+        if has_pos_night != has_not_night:
+            if has_pos_night:
+                theme_prefix = ".dark"
+                rest = _CSS_NIGHT_COMPOUND_TOKEN_RE.sub("", cleaned).strip()
+            else:
+                theme_prefix = "html:not(.dark)"
+                rest = cleaned.strip()
+            rest = _strip_leading_root_selectors(rest)
+            rest = re.sub(r"\s{2,}", " ", rest).strip()
+            if not rest:
+                return f"{theme_prefix} {scope} > .card"
+            if rest.startswith(">"):
+                after_gt = rest[1:].strip()
+                if re.match(r"^(?:div)?\.card\b", after_gt, flags=re.I):
+                    return f"{theme_prefix} {scope} > {after_gt}"
+                return f"{theme_prefix} {scope} > .card > {after_gt}"
+            if rest.startswith("::"):
+                return f"{theme_prefix} {scope} > .card{rest}"
+            if rest.startswith(":"):
+                return f"{theme_prefix} {scope}{rest}"
+            return f"{theme_prefix} {scope} {rest}"
+
+    root = CSS_ROOT_SELECTOR_RE.match(sel)
+    if root:
+        rest = sel[root.end() :].strip()
+        return f"{scope} {rest}" if rest else scope
+    return f"{scope} {sel}"
+
+
+def _scope_selector_list(
+    selectors: str, scope: str, enable_dark_mode: bool = False
+) -> str:
+    scoped: list[str] = []
+    seen: set[str] = set()
+    for sel in _split_top_level(selectors):
+        mapped = _scope_single_selector(sel, scope, enable_dark_mode=enable_dark_mode)
+        if mapped not in seen:
+            seen.add(mapped)
+            scoped.append(mapped)
     return ", ".join(scoped) if scoped else scope
 
 
 def scope_card_css(
-    css_text: str, scope: str = f".{CARD_ROOT_CLASS}", reveal_hidden: bool = True
+    css_text: str,
+    scope: str = f".{CARD_ROOT_CLASS}",
+    reveal_hidden: bool = True,
+    enable_dark_mode: bool = False,
 ) -> str:
     """把模板 CSS 的每条选择器都收进 ``scope`` 之下，避免污染整个插件界面。
 
@@ -1660,6 +1977,10 @@ def scope_card_css(
     段落（``#ext_collins{{display:none}}`` 这种）本来靠 ``onclick="toggle('collins')"``
     点开，而脚本在本插件的 WebView 里不执行、内联事件也已清掉——留着这条规则，用户
     就永远看不到柯林斯解释。宁可比原生界面长一点，也不能让内容锁死在不可达状态。
+
+    ``enable_dark_mode=True`` 时，将模板中的 ``.nightMode`` / ``.night_mode`` /
+    ``.night-mode``（以及 ``:not(.nightMode)``）改写为依托宿主 ``.dark`` 的作用域选择器，
+    让声明了深色样式的模板在非兼容模式下也能随 Studio 明暗主题实时切换。
     """
     if not css_text:
         return ""
@@ -1687,7 +2008,7 @@ def scope_card_css(
             if prelude.startswith("@"):
                 if prelude.lower().startswith(CSS_AT_SCOPED):
                     out.append(
-                        f"{prelude}{{{scope_card_css(body, scope, reveal_hidden)}}}"
+                        f"{prelude}{{{scope_card_css(body, scope, reveal_hidden, enable_dark_mode=enable_dark_mode)}}}"
                     )
                 else:
                     out.append(f"{prelude}{{{body}}}")
@@ -1698,7 +2019,9 @@ def scope_card_css(
                 body = CSS_TALL_MIN_HEIGHT_RE.sub("", body)
                 if not body.strip():
                     continue
-                out.append(f"{_scope_selector_list(prelude, scope)}{{{body}}}")
+                out.append(
+                    f"{_scope_selector_list(prelude, scope, enable_dark_mode=enable_dark_mode)}{{{body}}}"
+                )
             continue
         if ch == "}":
             buf = []
@@ -1756,7 +2079,18 @@ def build_card_css(
     merged = "\n".join(p for p in parts if p and p.strip())
     if not merged.strip():
         return ""
-    return scope_card_css(merged, scope, reveal_hidden=reveal_hidden)
+    dark_mode_tier = classify_card_css_dark_mode(merged)
+    scoped = scope_card_css(
+        merged,
+        scope,
+        reveal_hidden=reveal_hidden,
+        enable_dark_mode=(dark_mode_tier == "dark-aware"),
+    )
+    if scoped and dark_mode_tier in ("dark-aware", "basic"):
+        scoped = _insert_after_leading_at_statements(
+            scoped, _build_dark_card_preamble(scope)
+        )
+    return scoped
 
 
 _FONT_FACE_BLOCK_RE = re.compile(r"@font-face\s*\{([^}]*)\}", flags=re.I)

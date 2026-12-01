@@ -907,3 +907,147 @@ class TestResizeFilterGeometryGuard(unittest.TestCase):
         AnkiModernHost._sync_webview_rect(webview, self._FakeTarget(1024, 768))
         self.assertEqual(webview.calls, [(0, 0, 1024, 768)])
 
+
+class TestTrackASmartDarkModeCss(unittest.TestCase):
+    """非兼容模式（Track A）深色主题智能分级与 `.nightMode` 选择器改写回归。"""
+
+    def test_dark_aware_css_variables_template_drops_white_paper_and_rewrites_night_selectors(self):
+        from anki_modern_os.bridge.media_utils import (
+            build_card_css,
+            classify_card_css_dark_mode,
+        )
+
+        css = """
+        .card {
+          --paper-bg: #fff;
+          --paper-fg: #1a1a1a;
+          background-color: var(--paper-bg);
+          color: var(--paper-fg);
+          font-size: 17px;
+        }
+        .qa[data-deck="错题"] {
+          color: var(--paper-fg);
+        }
+        .card.nightMode,
+        .card.night_mode,
+        .nightMode .card,
+        .night_mode .card {
+          --paper-bg: #1c1c1e;
+          --paper-fg: #e8e6e3;
+        }
+        """
+        self.assertEqual(classify_card_css_dark_mode(css), "dark-aware")
+
+        back_css = build_card_css(css, "", scope=".anki-native-card", reveal_hidden=True)
+        front_css = build_card_css(css, "", scope=".anki-native-card-front", reveal_hidden=False)
+
+        self.assertIn(".dark .anki-native-card{background:transparent;", back_css)
+        self.assertIn(".dark .anki-native-card > .card{background:transparent;color:var(--text-primary);}", back_css)
+        self.assertIn(".dark .anki-native-card .card{", back_css)
+        self.assertIn("--paper-bg: #1c1c1e;", back_css)
+        # 4 条等价夜色选择器去重折叠，且不混入正面作用域
+        self.assertEqual(back_css.count(".dark .anki-native-card .card{"), 1)
+        self.assertNotIn(".anki-native-card-front", back_css)
+        # 正面独立作用域同样具备暗色基座与夜色规则
+        self.assertIn(".dark .anki-native-card-front{background:transparent;", front_css)
+        self.assertIn(".dark .anki-native-card-front .card{", front_css)
+
+    def test_dark_aware_explicit_subelements_and_selector_variants(self):
+        from anki_modern_os.bridge.media_utils import (
+            build_card_css,
+            classify_card_css_dark_mode,
+        )
+
+        css = """
+        @charset "UTF-8";
+        .card { color: #1f2937; background-color: #f8fafc; }
+        .nightMode .card, .night_mode .card { color: #f1f5f9; background-color: #0f172a; }
+        .wrap { background: #fff; }
+        .nightMode .wrap { background: #1e293b; }
+        body.nightMode { border-color: #334155; }
+        :is(.nightMode, .night_mode) .badge { color: #93c5fd; }
+        .nightMode > .title { color: #f8fafc; }
+        .card:not(.nightMode) { box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
+        """
+        self.assertEqual(classify_card_css_dark_mode(css), "dark-aware")
+        scoped = build_card_css(css, "")
+        # @charset 必须仍位于样式表开头
+        self.assertTrue(scoped.startswith('@charset "UTF-8";'))
+        preamble_idx = scoped.index(".dark .anki-native-card > .card{background:transparent;")
+        template_dark_card_idx = scoped.index(".dark .anki-native-card .card{")
+        self.assertLess(
+            preamble_idx,
+            template_dark_card_idx,
+            "暗色基座必须排在模板夜色规则之前，确保模板显式定义的 #0f172a 胜出",
+        )
+        self.assertIn(".dark .anki-native-card .wrap{", scoped)
+        self.assertIn(".dark .anki-native-card > .card{ border-color: #334155; }", scoped)
+        self.assertIn(".dark .anki-native-card .badge{", scoped)
+        self.assertIn(".dark .anki-native-card > .card > .title{", scoped)
+        self.assertIn("html:not(.dark) .anki-native-card .card{", scoped)
+
+    def test_default_basic_and_builtin_cloze_adapt_to_dark_mode(self):
+        from anki_modern_os.bridge.media_utils import (
+            build_card_css,
+            classify_card_css_dark_mode,
+        )
+
+        basic_css = """
+        .card {
+          font-family: arial;
+          font-size: 20px;
+          text-align: center;
+          color: black;
+          background-color: white;
+        }
+        .minnan { font-size: 30px; font-weight: bold; }
+        """
+        self.assertEqual(classify_card_css_dark_mode(basic_css), "basic")
+        basic_scoped = build_card_css(basic_css, "")
+        self.assertIn(".dark .anki-native-card{background:transparent;", basic_scoped)
+        self.assertIn(".dark .anki-native-card > .card{background:transparent;color:var(--text-primary);}", basic_scoped)
+
+        builtin_cloze_css = """
+        .card { font-family: arial; font-size: 20px; color: black; background-color: white; }
+        .cloze { font-weight: bold; color: blue; }
+        .nightMode .cloze { color: lightblue; }
+        """
+        self.assertEqual(classify_card_css_dark_mode(builtin_cloze_css), "dark-aware")
+        cloze_scoped = build_card_css(builtin_cloze_css, "")
+        self.assertIn(".dark .anki-native-card > .card{background:transparent;", cloze_scoped)
+        self.assertIn(".dark .anki-native-card .cloze{", cloze_scoped)
+
+    def test_legacy_light_only_templates_keep_white_paper_protection(self):
+        from anki_modern_os.bridge.media_utils import (
+            build_card_css,
+            classify_card_css_dark_mode,
+        )
+
+        # 1. 第三方浅色词典模板（无 nightMode）
+        collins_css = ".card { color: #686868; } .section { background: #fff; } .word { color: #222; }"
+        self.assertEqual(classify_card_css_dark_mode(collins_css), "light-only")
+        self.assertNotIn(".dark .anki-native-card", build_card_css(collins_css, ""))
+
+        # 2. 克隆 Cloze 改出来的第三方浅色模板：仅遗留 .nightMode .cloze，但正文硬编码黑字浅底
+        cloned_cloze_legacy = """
+        .card { color: black; background-color: white; }
+        .cloze { color: blue; }
+        .nightMode .cloze { color: lightblue; }
+        .meaning { color: #222; background: #f5f5f5; }
+        """
+        self.assertEqual(classify_card_css_dark_mode(cloned_cloze_legacy), "light-only")
+        cloned_scoped = build_card_css(cloned_cloze_legacy, "")
+        self.assertNotIn(".dark .anki-native-card", cloned_scoped)
+
+        # 3. 仅在注释或空块中提到 .nightMode，不误判为深色已适配
+        commented_css = "/* .nightMode .card { background: #111; } */ .card { color: #333; } .box { color: #111; } .nightMode { }"
+        self.assertEqual(classify_card_css_dark_mode(commented_css), "light-only")
+        self.assertNotIn(".dark .anki-native-card", build_card_css(commented_css, ""))
+
+        # 4. .card 使用 !important 或背景图时保守保留白纸兜底
+        important_bg = ".card { color: black; background-color: white !important; }"
+        self.assertEqual(classify_card_css_dark_mode(important_bg), "light-only")
+        bg_image = ".card { color: black; background: url('_paper.png'); }"
+        self.assertEqual(classify_card_css_dark_mode(bg_image), "light-only")
+
+

@@ -1178,6 +1178,15 @@ export const CardEditorModal: React.FC = () => {
     }
   };
 
+  const handleOpenInNativeEditor = async () => {
+    if (!isEditMode || !editingCardData || submitting) return;
+    const targetCard = { id: editingCardData.id, noteId: editingCardData.noteId };
+    if (!readOnlyImageOcclusion && hasChanges && canSubmit) {
+      await handleSubmit();
+    }
+    await appActions.openNativeCardEditor(targetCard);
+  };
+
   const handleJumpToDuplicateInLibrary = () => {
     const queryStr = duplicateSearchTerm;
     setAppState({
@@ -2417,17 +2426,47 @@ export const CardEditorModal: React.FC = () => {
                 </button>
               </Tooltip>
             )}
+            {isEditMode && editingCardData && isAnkiNativeEnv() && (
+              <Tooltip variant="compact" content={t('openInNativeEditorTip')} side="top">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void handleOpenInNativeEditor()}
+                  className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
+                    isDark
+                      ? 'border-[#343644] bg-[#1C1D27] hover:border-[var(--brand-border)] text-[#C8CAD6] hover:text-white'
+                      : 'border-[#E0E0E6] bg-white hover:border-[var(--brand-border)] text-[#4A4A52] hover:text-[#1D1D1F]'
+                  } ${submitting ? 'opacity-50 cursor-wait' : ''}`}
+                >
+                  <svg
+                    className="w-3.5 h-3.5 opacity-75 shrink-0"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M15 3h6v6" />
+                    <path d="M10 14 21 3" />
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                  </svg>
+                  <span className="whitespace-nowrap">{t('openInNativeEditorBtn')}</span>
+                </button>
+              </Tooltip>
+            )}
             {isEditMode && needsClozeSaveConversion ? (
-              <span className="text-[var(--status-warning)] font-medium flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--status-warning)]" />
-                <span>{t('pendingClozeConvertHint', { count: clozeOrdinals.length })}</span>
+              <span className="text-[var(--status-warning)] font-medium flex items-center gap-1.5 truncate">
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--status-warning)] shrink-0" />
+                <span className="truncate">{t('pendingClozeConvertHint', { count: clozeOrdinals.length })}</span>
               </span>
             ) : (
               isEditMode &&
               hasChanges && (
-                <span className="text-[var(--status-warning)] font-medium flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--status-warning)]" />
-                  <span>{t('unsavedChangesBadge')}</span>
+                <span className="text-[var(--status-warning)] font-medium flex items-center gap-1.5 truncate">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--status-warning)] shrink-0" />
+                  <span className="truncate">{t('unsavedChangesBadge')}</span>
                 </span>
               )
             )}

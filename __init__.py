@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .bridge.compat import collect_health, format_health_summary
 from .bridge.day_rollover import read_day_timing, refresh_scheduler_if_needed
+from .bridge.native_editor import NativeEditorController
 from .bridge.profile_config import (
     read_profile_scoped_config,
     resolve_profile_key,
@@ -495,11 +496,16 @@ class AnkiModernHost:
         # Populated once by `refresh_patch_health()` at the end of `initialize()`;
         # exposed to the frontend through `action_get_patch_health`.
         self.patch_health: Dict[str, Any] = {}
+        self._native_editor = NativeEditorController(
+            mw_getter=self._get_active_mw,
+            on_closed=self._on_native_editor_closed,
+        )
         self.router = BridgeRouter(
             toggle_native_callback=self.toggle_modern_ui,
             config_getter=self.get_config,
             config_writer=self.write_config,
             health_getter=lambda: self.patch_health,
+            open_native_editor_callback=self.open_native_note_editor,
         )
 
     @staticmethod
@@ -1095,8 +1101,49 @@ class AnkiModernHost:
         """Triggered when background operations mutate collection."""
         if handler is self.webview:
             return
+        if self._native_editor.is_open:
+            # Closing the native single-card editor emits a surgical `anki:native-editor-closed`
+            # payload; defer full collection refresh so active review queues never hitch mid-edit.
+            return
         self._emit_js_event("anki:collection-updated", {"source": "operation"})
         self._check_day_rollover(source="operation", force_reschedule=True)
+
+    def open_native_note_editor(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens a standalone native Anki Editor dialog for the target card/note."""
+        payload = data if isinstance(data, dict) else {}
+        return self._native_editor.open_note(
+            card_id=payload.get("cardId"),
+            note_id=payload.get("noteId"),
+            queued_sibling_card_ids=payload.get("queuedSiblingCardIds"),
+            lang=self._resolve_host_language(),
+        )
+
+    def _on_native_editor_closed(
+        self,
+        card_id: int,
+        note_id: int,
+        queued_sibling_card_ids: List[str],
+    ) -> None:
+        """Refreshes the edited card in place and restores keyboard focus to Anki Studio."""
+        if self.is_modern_visible:
+            try:
+                refresh_payload = self.router.build_card_refresh_payload(
+                    card_id=card_id,
+                    note_id=note_id,
+                    queued_sibling_card_ids=queued_sibling_card_ids,
+                    lang=self._resolve_host_language(),
+                )
+                self._emit_js_event("anki:native-editor-closed", refresh_payload)
+            except Exception:
+                self._emit_js_event(
+                    "anki:native-editor-closed",
+                    {"cardId": str(card_id or ""), "noteId": str(note_id or "")},
+                )
+            try:
+                from aqt.qt import QTimer
+                QTimer.singleShot(0, lambda: self._sync_webview_geometry_and_focus(grab_focus=True))
+            except Exception:
+                self._sync_webview_geometry_and_focus(grab_focus=True)
 
     def _hide_native_webviews(self, mw: Any) -> None:
         """Hides Anki's native toolbar, main webview, and bottom webview so they never overlap or steal input."""
@@ -1289,6 +1336,7 @@ class AnkiModernHost:
         self._check_day_rollover(source="app_active")
 
     def _on_profile_will_close(self, *args: Any) -> None:
+        self._native_editor.close_if_open()
         self._webview_needs_profile_reset = True
         if self._rollover_shot_timer is not None:
             try:

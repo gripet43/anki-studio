@@ -410,7 +410,16 @@ export function stepSwipeWheel(
     if (input.isCardFlipped) {
       const side: 'left' | 'right' = state.rawX < 0 ? 'left' : 'right';
       const absRaw = Math.abs(state.rawX);
-      if (absRaw >= SWIPE_COMMIT_THRESHOLD_PX) {
+      const sameDirVelocity =
+        Math.sign(state.rawX) !== 0 && Math.sign(state.rawX) === Math.sign(state.velocityX);
+      const reachedCommit = absRaw >= SWIPE_COMMIT_THRESHOLD_PX;
+      // Fire early while fingers are still contacting the trackpad on a fast flick so macOS
+      // Taptic Engine delivers all pulses before finger-lift suppression kicks in.
+      const reachedFastFlick =
+        absRaw >= SWIPE_FLICK_MIN_DISTANCE_PX &&
+        sameDirVelocity &&
+        Math.abs(state.velocityX) >= SWIPE_FLICK_MIN_VELOCITY_PX_MS;
+      if (reachedCommit || reachedFastFlick) {
         if (state.hapticFiredForSide !== side) {
           state.hapticFiredForSide = side;
           hapticPattern = 'strong';
@@ -428,7 +437,11 @@ export function stepSwipeWheel(
       state.velocityY = 0;
     }
     state.lastEventTs = input.timestampMs;
-    if (state.rawY >= PULL_FLIP_THRESHOLD_PX) {
+    const reachedPullCommit = state.rawY >= PULL_FLIP_THRESHOLD_PX;
+    const reachedPullFlick =
+      state.rawY >= PULL_FLIP_FLICK_MIN_DISTANCE_PX &&
+      state.velocityY >= PULL_FLIP_FLICK_MIN_VELOCITY_PX_MS;
+    if (reachedPullCommit || reachedPullFlick) {
       if (state.hapticFiredForSide !== 'pull') {
         state.hapticFiredForSide = 'pull';
         hapticPattern = 'firm';
@@ -505,7 +518,7 @@ export function stepSwipeRelease(
         state.cooldownUntilTs = timestampMs + 180;
       }
       state.commitGuardUntilTs = Math.max(state.commitGuardUntilTs, timestampMs + 140);
-      return { kind: 'flip', pose, hapticPattern: prevHapticSide === 'pull' ? null : 'firm' };
+      return { kind: 'flip', pose, hapticPattern: prevHapticSide === 'pull' ? null : 'generic' };
     }
     return { kind: 'spring', pose };
   }
@@ -542,7 +555,7 @@ export function stepSwipeRelease(
       dir,
       pose,
       velocityX: vx,
-      hapticPattern: prevHapticSide === dir ? null : 'strong',
+      hapticPattern: prevHapticSide === dir ? null : 'generic',
     };
   }
 

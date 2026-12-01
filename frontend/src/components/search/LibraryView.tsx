@@ -32,6 +32,11 @@ import { Tooltip } from '../common/Tooltip';
 import { getClosestFromTarget, isTypingTarget } from '../../utils/domTarget';
 import { buildLibraryCustomStudyContext } from '../../utils/libraryCustomStudy';
 import { computeLibrarySelectionState } from '../../utils/librarySelection';
+import {
+  extractSearchHighlightTerms,
+  highlightHtmlSearchTerms,
+  highlightPlainTextSegments,
+} from '../../utils/searchHighlight';
 import { resolveThemeMode } from '../../utils/themeTokens';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 
@@ -381,6 +386,29 @@ export const LibraryView: React.FC = () => {
     : 'bg-white border-[#E5E5EA] text-[#1D1D1F]';
 
   const subText = 'text-[#636366] dark:text-[#8E8E93]';
+
+  const highlightTerms = useMemo(
+    () => extractSearchHighlightTerms(librarySearchQuery),
+    [librarySearchQuery]
+  );
+
+  const renderHighlightedText = useCallback(
+    (text: string): React.ReactNode => {
+      if (highlightTerms.length === 0 || !text) return text;
+      const segments = highlightPlainTextSegments(text, highlightTerms);
+      if (segments.length === 1 && !segments[0].match) return text;
+      return segments.map((seg, idx) =>
+        seg.match ? (
+          <mark key={idx} className="library-search-mark">
+            {seg.text}
+          </mark>
+        ) : (
+          <React.Fragment key={idx}>{seg.text}</React.Fragment>
+        )
+      );
+    },
+    [highlightTerms]
+  );
 
   // Prefer authoritative collection-wide facet counts from backend search_cards;
   // fall back to in-memory libraryCards only in non-native preview mode.
@@ -2104,6 +2132,14 @@ export const LibraryView: React.FC = () => {
                 const frontPreviewHtml = formatCardPreviewHtml(card.frontHtml || card.front);
                 const backPreviewHtml = formatCardPreviewHtml(card.backHtml || card.back);
                 const hasBackPreview = backPreviewHtml.trim().length > 0;
+                const highlightedFrontHtml =
+                  highlightTerms.length > 0
+                    ? highlightHtmlSearchTerms(frontPreviewHtml, highlightTerms)
+                    : frontPreviewHtml;
+                const highlightedBackHtml =
+                  highlightTerms.length > 0 && hasBackPreview
+                    ? highlightHtmlSearchTerms(backPreviewHtml, highlightTerms)
+                    : backPreviewHtml;
                 const faceSurface = `rounded-2xl border transition-[background-color,border-color,box-shadow] duration-200 ${
                   isSelected
                     ? 'bg-[var(--brand-surface)] border-[var(--brand)] ring-2 ring-[var(--brand)]/35 shadow-md'
@@ -2121,17 +2157,17 @@ export const LibraryView: React.FC = () => {
                 return (
                   <article
                     key={card.id}
-                    onClick={() => {
+                    onClick={(e) => {
                       if (window.getSelection()?.toString().trim()) return;
-                      if (librarySelectionMode) {
+                      if (librarySelectionMode || e.metaKey || e.ctrlKey) {
                         appActions.toggleCardSelection(card.id);
+                        return;
                       }
+                      appActions.openCardEditor(card);
                     }}
                     onMouseLeave={() => setCardMenuId(null)}
                     style={{ animationDelay: `${Math.min(cardIndex % LIBRARY_VISIBLE_STEP, 8) * 24}ms` }}
-                    className={`library-card library-card-enter group relative transition-transform duration-200 select-none ${
-                      librarySelectionMode ? 'cursor-pointer' : 'cursor-default'
-                    } ${
+                    className={`library-card library-card-enter group relative transition-transform duration-200 select-none cursor-pointer ${
                       isSelected ? 'library-card--selected' : ''
                     } ${librarySelectionMode ? 'library-card--no-flip' : ''} ${
                       hasFrontMedia ? 'library-card--media' : ''
@@ -2154,7 +2190,7 @@ export const LibraryView: React.FC = () => {
                                     className="library-card-deck-dot"
                                     style={{ backgroundColor: topBarColor }}
                                   />
-                                  <span className="truncate">{card.deckName}</span>
+                                  <span className="truncate">{renderHighlightedText(card.deckName)}</span>
                                 </span>
                               </Tooltip>
 
@@ -2209,7 +2245,7 @@ export const LibraryView: React.FC = () => {
                               )}
                             </div>
 
-                            {librarySelectionMode && (
+                            {librarySelectionMode ? (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -2243,6 +2279,34 @@ export const LibraryView: React.FC = () => {
                                   )}
                                 </span>
                               </button>
+                            ) : (
+                              <Tooltip variant="compact" content={t('editCardTitle')} side="top">
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => e.preventDefault()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    appActions.openCardEditor(card);
+                                  }}
+                                  aria-label={t('editCardTitle')}
+                                  className="library-card-quick-edit"
+                                >
+                                  <svg
+                                    width="13"
+                                    height="13"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    aria-hidden="true"
+                                  >
+                                    <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z" />
+                                    <path d="m13.5 6.5 4 4" />
+                                  </svg>
+                                </button>
+                              </Tooltip>
                             )}
                           </header>
 
@@ -2256,7 +2320,7 @@ export const LibraryView: React.FC = () => {
                               <h3
                                 className="library-card-title text-[#1D1D1F] dark:text-[#F2F3F7] select-text cursor-text"
                                 dangerouslySetInnerHTML={{
-                                  __html: frontPreviewHtml,
+                                  __html: highlightedFrontHtml,
                                 }}
                               />
                             </Tooltip>
@@ -2339,7 +2403,7 @@ export const LibraryView: React.FC = () => {
                             <div
                               className="library-card-answer select-text cursor-text"
                               dangerouslySetInnerHTML={{
-                                __html: backPreviewHtml,
+                                __html: highlightedBackHtml,
                               }}
                             />
                           ) : (
@@ -2365,7 +2429,7 @@ export const LibraryView: React.FC = () => {
                                     }}
                                     className="library-card-tag"
                                   >
-                                    #{tg}
+                                    #{renderHighlightedText(tg)}
                                   </button>
                                 </Tooltip>
                               ))}
@@ -2724,9 +2788,12 @@ export const LibraryView: React.FC = () => {
                                 tabIndex={0}
                                 className="library-table-preview select-text cursor-text flex-1 min-w-0 rounded focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
                                 dangerouslySetInnerHTML={{
-                                  __html: formatCardPreviewHtml(card.frontHtml || card.front, {
-                                    singleLine: true,
-                                  }),
+                                  __html: highlightHtmlSearchTerms(
+                                    formatCardPreviewHtml(card.frontHtml || card.front, {
+                                      singleLine: true,
+                                    }),
+                                    highlightTerms
+                                  ),
                                 }}
                               />
                             </Tooltip>
@@ -2754,9 +2821,12 @@ export const LibraryView: React.FC = () => {
                           <div
                             className="library-table-preview select-text cursor-text"
                             dangerouslySetInnerHTML={{
-                              __html: formatCardPreviewHtml(card.backHtml || card.back, {
-                                singleLine: true,
-                              }),
+                              __html: highlightHtmlSearchTerms(
+                                formatCardPreviewHtml(card.backHtml || card.back, {
+                                  singleLine: true,
+                                }),
+                                highlightTerms
+                              ),
                             }}
                           />
                         </td>
@@ -2771,7 +2841,7 @@ export const LibraryView: React.FC = () => {
                               className="flex items-center gap-1.5 min-w-0 max-w-full rounded focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
                             >
                               <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: topBarColor }} />
-                              <span className="truncate">{card.deckName}</span>
+                              <span className="truncate">{renderHighlightedText(card.deckName)}</span>
                             </span>
                           </Tooltip>
                         </td>
@@ -2794,7 +2864,7 @@ export const LibraryView: React.FC = () => {
                             )}
                             {card.tags.slice(0, 2).map((tItem) => (
                               <span key={tItem} className="px-1.5 py-0.5 rounded-md bg-[var(--brand-soft)] text-[var(--brand-text)]">
-                                #{tItem}
+                                #{renderHighlightedText(tItem)}
                               </span>
                             ))}
                             {card.tags.length > 2 && (

@@ -30,9 +30,10 @@ test('sanitizeClientCardHtml blocks slash handlers, > inside attrs, iframe srcdo
   ok(clean.includes('src="data:image/png;base64,iVBORw0KGgo="'), 'keeps safe raster data URI');
 
   const mathPreserved = renderMathAndRichHtml(
-    '<style>.anki-native-card .x{color:red}</style>\\( a < b \\)<img src="x"/onerror="alert(1)">'
+    '<style>.dark .anki-native-card{background:transparent}.anki-native-card .x{color:red}</style>\\( a < b \\)<img src="x"/onerror="alert(1)">'
   );
   doesNotMatch(mathPreserved.toLowerCase(), /onerror/);
+  ok(mathPreserved.includes('.dark .anki-native-card{background:transparent}'), 'preserves dark-aware card preamble');
   ok(mathPreserved.includes('.anki-native-card .x{color:red}'), 'preserves scoped card styles');
   ok(mathPreserved.includes('&lt;'), 'preserves LaTeX inequality inside math span');
 });

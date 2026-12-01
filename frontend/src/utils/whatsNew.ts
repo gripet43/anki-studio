@@ -1,11 +1,11 @@
 import type { TranslationKey } from '../i18n/translations';
 import type { WhatsNewIllustrationVariant } from '../components/common/ThemeIllustrations';
 
-export const CURRENT_WHATS_NEW_ID = '1.8-highlights';
-export const WHATS_NEW_DISPLAY_VERSION = '1.8';
+export const CURRENT_WHATS_NEW_ID = '1.9-highlights';
+export const WHATS_NEW_DISPLAY_VERSION = '1.9';
 export const WHATS_NEW_SETTLE_MS = 650;
 
-export type WhatsNewSlideId = 'countdown' | 'custom_study' | 'zen' | 'study_flow';
+export type WhatsNewSlideId = 'stats_upgrade' | 'share_card' | 'scratchpad' | 'native_editor';
 
 export interface WhatsNewSlide {
   id: WhatsNewSlideId;
@@ -18,35 +18,32 @@ export interface WhatsNewSlide {
 
 export const WHATS_NEW_SLIDES: readonly WhatsNewSlide[] = [
   {
-    id: 'countdown',
-    illustration: 'countdown',
+    id: 'stats_upgrade',
+    illustration: 'stats_upgrade',
     titleKey: 'whatsNewSlide1Title',
     descKey: 'whatsNewSlide1Desc',
     whereKey: 'whatsNewSlide1Where',
   },
   {
-    id: 'custom_study',
-    illustration: 'custom_study',
+    id: 'share_card',
+    illustration: 'share_card',
     titleKey: 'whatsNewSlide2Title',
     descKey: 'whatsNewSlide2Desc',
     whereKey: 'whatsNewSlide2Where',
   },
   {
-    id: 'zen',
-    illustration: 'zen',
+    id: 'scratchpad',
+    illustration: 'scratchpad',
     titleKey: 'whatsNewSlide3Title',
     descKey: 'whatsNewSlide3Desc',
     whereKey: 'whatsNewSlide3Where',
   },
   {
-    id: 'study_flow',
-    illustration: 'study_flow',
+    id: 'native_editor',
+    illustration: 'native_editor',
     titleKey: 'whatsNewSlide4Title',
     descKey: 'whatsNewSlide4Desc',
-    chipKeys: [
-      'whatsNewSlide4Chip1',
-      'whatsNewSlide4Chip3',
-    ],
+    whereKey: 'whatsNewSlide4Where',
   },
 ] as const;
 

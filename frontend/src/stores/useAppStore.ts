@@ -40,6 +40,7 @@ import {
   StudyGoalDraft,
   StudyGoalItem,
   StudyGoalPacing,
+  StatsPeriod,
   StudyGoalPacingStatus,
   StudyGoalsSnapshot,
   SupportPromptState,
@@ -297,6 +298,8 @@ export interface AppState {
   syncing: boolean;
   isInitialSyncing: boolean;
   syncJustFinished: boolean;
+  /** Only true after an explicit manual sync finishes, so passive startup auto-sync never replays card entrance animations. */
+  syncRevealCards: boolean;
   lastSyncedTimestamp: number;
   lastSyncedText: string;
 
@@ -352,6 +355,9 @@ export interface AppState {
   reviewSessionDayKey: number | null;
   decks: DeckItem[];
   advancedStats: AdvancedStatsData;
+  statsDeckId: string;
+  statsPeriod: StatsPeriod;
+  statsLoading: boolean;
   showAllDashboardDecks: boolean;
   collapsedDeckIds: string[];
   /** 用户在牌组管理页自定义的牌组同级排序 ID 列表（按 Profile 隔离持久化）。 */
@@ -536,6 +542,7 @@ const initialState: AppState = {
   syncing: false,
   isInitialSyncing: true,
   syncJustFinished: false,
+  syncRevealCards: false,
   lastSyncedTimestamp: Date.now(),
   lastSyncedText: translate(initialLang, 'syncing'),
 
@@ -577,6 +584,9 @@ const initialState: AppState = {
   reviewSessionDayKey: null,
   decks: [],
   advancedStats: EMPTY_ADVANCED_STATS,
+  statsDeckId: 'all',
+  statsPeriod: '30d',
+  statsLoading: false,
   showAllDashboardDecks: false,
   collapsedDeckIds: [],
   deckOrderIds: [],
@@ -645,6 +655,7 @@ const EMPTY_CMDK_STATE: Pick<
 
 let libraryDebounceTimer: any = null;
 let libraryRequestSeq = 0;
+let statsRequestSeq = 0;
 let librarySelectAllSeq = 0;
 let cmdKDebounceTimer: any = null;
 let cmdKRequestSeq = 0;
@@ -1101,6 +1112,27 @@ function trackAnalytics(
   callAnki('analytics_track', { event, ...payload }).catch(() => {});
 }
 
+let lastCardReviewTrackedDay = '';
+
+function trackCardReviewOncePerDay() {
+  const todayKey = new Date().toDateString();
+  if (lastCardReviewTrackedDay === todayKey) return;
+  lastCardReviewTrackedDay = todayKey;
+  trackAnalytics('feature_use', { feature: 'card_review' });
+}
+
+function flushPartialReviewSessionAnalytics() {
+  if (
+    !state.inReviewMode ||
+    state.isSessionComplete ||
+    state.isPreviewSession ||
+    state.sessionStudiedCount <= 0
+  ) {
+    return;
+  }
+  trackAnalytics('review_session', { cards: state.sessionStudiedCount });
+}
+
 interface NativeSyncFinishResult {
   ok: boolean;
   syncedAt?: number;
@@ -1116,7 +1148,7 @@ function scheduleSyncJustFinishedClear(durationMs = 2600) {
   if (syncJustFinishedTimer) clearTimeout(syncJustFinishedTimer);
   syncJustFinishedTimer = setTimeout(() => {
     syncJustFinishedTimer = null;
-    setAppState({ syncJustFinished: false });
+    setAppState({ syncJustFinished: false, syncRevealCards: false });
   }, durationMs);
 }
 
@@ -1128,6 +1160,7 @@ function resetSyncIndicatorToSnapshot() {
   setAppState({
     syncing: false,
     syncJustFinished: false,
+    syncRevealCards: false,
     lastSyncedText:
       state.lastSyncedTimestamp > 0
         ? formatRelativeSyncLabel(state.lastSyncedTimestamp, state.resolvedLang)
@@ -1385,7 +1418,7 @@ export const appActions = {
     if (!silent) {
       coldStartInProgress = true;
       coldStartStartTs = Date.now();
-      setAppState({ isLoading: true, isInitialSyncing: true, syncJustFinished: false });
+      setAppState({ isLoading: true, isInitialSyncing: true, syncJustFinished: false, syncRevealCards: false });
     }
 
     const startTs = coldStartStartTs || Date.now();
@@ -1505,6 +1538,7 @@ export const appActions = {
         isLoading: false,
         isInitialSyncing: false,
         syncJustFinished: silent ? state.syncJustFinished : false,
+        syncRevealCards: silent ? state.syncRevealCards : false,
         decks: orderedDecks,
         activeDeckId: nextActiveDeckId,
         ...(nativeDeckChangedInReview
@@ -1821,30 +1855,81 @@ export const appActions = {
     } catch {
       if (reqGen !== state.profileGeneration) return;
       coldStartInProgress = false;
-      setAppState({ isLoading: false, isInitialSyncing: false, syncJustFinished: false });
+      setAppState({ isLoading: false, isInitialSyncing: false, syncJustFinished: false, syncRevealCards: false });
     }
   },
 
-  async refreshStatistics(langOverride?: string) {
-    if (!isAnkiNativeEnv()) return;
+  async refreshStatistics(
+    langOverride?: string,
+    deckIdOverride?: string,
+    periodOverride?: StatsPeriod
+  ) {
+    const targetDeckId = deckIdOverride !== undefined ? deckIdOverride : state.statsDeckId || 'all';
+    const targetPeriod: StatsPeriod =
+      periodOverride !== undefined ? periodOverride : state.statsPeriod || '30d';
+    if (!isAnkiNativeEnv()) {
+      setAppState({ statsDeckId: targetDeckId, statsPeriod: targetPeriod, statsLoading: false });
+      return;
+    }
     const reqGen = state.profileGeneration;
+    const reqSeq = ++statsRequestSeq;
+    setAppState({ statsLoading: true });
     try {
       const stats = await callAnki<AdvancedStatsData>('get_statistics', {
         language:
           langOverride ||
           (state.languagePref === 'auto' ? state.resolvedLang : state.languagePref),
+        deckId: targetDeckId,
+        period: targetPeriod,
       });
-      if (reqGen !== state.profileGeneration) return;
+      if (reqGen !== state.profileGeneration || reqSeq !== statsRequestSeq) return;
       if (stats && stats.maturityBreakdown) {
         setAppState((prev) => ({
           advancedStats: stats,
-          dashboard: {
-            ...prev.dashboard,
-            advancedStats: stats,
-          },
+          statsLoading: false,
+          dashboard:
+            targetDeckId === 'all'
+              ? {
+                  ...prev.dashboard,
+                  advancedStats: stats,
+                }
+              : prev.dashboard,
         }));
+      } else {
+        setAppState({ statsLoading: false });
       }
-    } catch {}
+    } catch {
+      if (reqGen === state.profileGeneration && reqSeq === statsRequestSeq) {
+        setAppState({ statsLoading: false });
+      }
+    }
+  },
+
+  setStatsDeckFilter(deckId: string) {
+    const normalized = deckId && deckId.trim() ? deckId.trim() : 'all';
+    if (
+      normalized === state.statsDeckId &&
+      state.advancedStats.summary?.deckId === normalized &&
+      (state.advancedStats.summary?.period || '30d') === state.statsPeriod
+    ) {
+      return;
+    }
+    setAppState({ statsDeckId: normalized });
+    void appActions.refreshStatistics(undefined, normalized, state.statsPeriod);
+  },
+
+  setStatsPeriod(period: StatsPeriod) {
+    const normalized: StatsPeriod =
+      period === '7d' || period === '30d' || period === '90d' || period === 'all' ? period : '30d';
+    if (
+      normalized === state.statsPeriod &&
+      state.advancedStats.summary?.period === normalized &&
+      (state.advancedStats.summary?.deckId || 'all') === state.statsDeckId
+    ) {
+      return;
+    }
+    setAppState({ statsPeriod: normalized });
+    void appActions.refreshStatistics(undefined, state.statsDeckId, normalized);
   },
 
   async refreshDashboard(silent = true) {
@@ -2586,6 +2671,7 @@ export const appActions = {
     setAppState({
       syncing: false,
       syncJustFinished: true,
+      syncRevealCards: false,
       lastSyncedTimestamp: verifiedTs,
       lastSyncedText: formatRelativeSyncLabel(verifiedTs, state.resolvedLang, verifiedTs),
       dashboard: { ...state.dashboard, synced: true, syncedAt: verifiedTs },
@@ -2606,6 +2692,7 @@ export const appActions = {
     setAppState({
       syncing: true,
       syncJustFinished: false,
+      syncRevealCards: false,
       lastSyncedText: tState('syncing'),
     });
 
@@ -2700,6 +2787,7 @@ export const appActions = {
       setAppState({
         syncing: false,
         syncJustFinished: true,
+        syncRevealCards: true,
         lastSyncedTimestamp: verifiedTs,
         lastSyncedText: formatRelativeSyncLabel(verifiedTs, state.resolvedLang, verifiedTs),
         dashboard: { ...state.dashboard, synced: true, syncedAt: verifiedTs },
@@ -2720,6 +2808,7 @@ export const appActions = {
       setAppState({
         syncing: false,
         syncJustFinished: false,
+        syncRevealCards: false,
         lastSyncedText: tState('notSyncedShort'),
       });
       showToast(`${err?.message || tState('notSyncedShort')}`);
@@ -3149,6 +3238,7 @@ export const appActions = {
     reviewTransitionEpoch += 1;
     resetReviewQueueHydration();
     if (state.inReviewMode) {
+      flushPartialReviewSessionAnalytics();
       appActions.stopAudio();
     }
     const normalizedDeckId = deckId && deckId !== 'all' ? deckId : null;
@@ -3697,6 +3787,7 @@ export const appActions = {
       librarySelectAllSeq += 1;
     }
     if (state.inReviewMode) {
+      flushPartialReviewSessionAnalytics();
       appActions.stopAudio();
     }
     setAppState({
@@ -4418,6 +4509,7 @@ export const appActions = {
   },
 
   exitReview() {
+    flushPartialReviewSessionAnalytics();
     const wasComplete = state.isSessionComplete;
     const studied = state.sessionStudiedCount;
     const correct = state.sessionCorrectCount;
@@ -4936,6 +5028,7 @@ export const appActions = {
       inlineEditing: false,
       editingField: null,
       slashMenuOpen: false,
+      inspectorOpen: false,
       cardShownAtMs: Date.now(),
       revealedHintsCount: 2,
     }));
@@ -5111,6 +5204,10 @@ export const appActions = {
         showToast(err?.message || tState('operationFailedToast'));
         return;
       }
+    }
+
+    if (!isPreview) {
+      trackCardReviewOncePerDay();
     }
 
     const isCorrect = ease > 1;
@@ -5965,6 +6062,60 @@ export const appActions = {
     });
   },
 
+  async openNativeCardEditor(card: { id: string; noteId?: string }): Promise<boolean> {
+    if (!card?.id && !card?.noteId) return false;
+    if (!isAnkiNativeEnv()) {
+      showToast(tState('openInNativeEditorBtn'));
+      return false;
+    }
+    try {
+      const res = await callAnki<{ opened?: boolean; error?: string }>('open_native_editor', {
+        cardId: card.id,
+        noteId: card.noteId,
+        queuedSiblingCardIds: collectQueuedSiblingCardIds(card.id, card.noteId),
+      });
+      if (res?.opened) {
+        setAppState({
+          quickAddOpen: false,
+          editingCardData: null,
+        });
+        trackAnalytics('feature_use', { feature: 'native_editor_open' });
+        return true;
+      }
+      showToast(res?.error || tState('nativeEditorOpenFailedToast'));
+      return false;
+    } catch (err: any) {
+      showToast(err?.message || tState('nativeEditorOpenFailedToast'));
+      return false;
+    }
+  },
+
+  handleNativeEditorClosed(detail?: Record<string, any>) {
+    if (!detail || typeof detail !== 'object') return;
+    const cardId = String(
+      detail.cardId || detail.reviewCard?.id || detail.libraryCard?.id || ''
+    ).trim();
+    if (cardId) {
+      applyInlineUpdateResponse(cardId, detail);
+    }
+    if (state.inReviewMode && state.undoStack.length > 0) {
+      setAppState({ undoStack: [] });
+    }
+    if (isAnkiNativeEnv()) {
+      const deferredGen = state.profileGeneration;
+      const deferTimer = setTimeout(() => {
+        if (deferredGen !== state.profileGeneration) return;
+        void appActions.initFromAnki(true, {
+          skipReviewQueueRefresh: state.inReviewMode,
+          skipLibraryRefresh: true,
+        });
+      }, 220);
+      if (typeof (deferTimer as { unref?: () => void })?.unref === 'function') {
+        (deferTimer as { unref?: () => void }).unref!();
+      }
+    }
+  },
+
   async saveCardEdits(payload: {
     cardId: string;
     noteId: string;
@@ -6694,6 +6845,7 @@ export const appActions = {
       zenThresholdVisible: false,
       syncing: false,
       syncJustFinished: false,
+      syncRevealCards: false,
       lastSyncedTimestamp: 0,
       lastSyncedText: translate(prev.resolvedLang, 'notSyncedShort'),
       customNickname: '',
@@ -6704,6 +6856,9 @@ export const appActions = {
       reviewSessionDayKey: null,
       decks: [],
       advancedStats: EMPTY_ADVANCED_STATS,
+      statsDeckId: 'all',
+      statsPeriod: '30d',
+      statsLoading: false,
       showAllDashboardDecks: false,
       collapsedDeckIds: [],
       deckOrderIds: [],

@@ -888,18 +888,253 @@ class DeckService:
             fallback["bridgeWarning"] = str(e)
             return fallback
 
+    @staticmethod
+    def _normalize_stats_period(raw_period: Any) -> Tuple[str, Optional[int]]:
+        """Normalizes requested stats period to ('7d'|'30d'|'90d'|'all', days_or_none)."""
+        text = str(raw_period or "30d").strip().lower()
+        mapping: Dict[str, Optional[int]] = {
+            "7d": 7,
+            "30d": 30,
+            "90d": 90,
+            "all": None,
+        }
+        if text in mapping:
+            return text, mapping[text]
+        return "30d", 30
+
+    def _build_deck_comparison(
+        self,
+        col,
+        today_sched: int,
+        today_start_sec: int,
+        period_start_ms: Optional[int],
+    ) -> List[Dict[str, Any]]:
+        """Aggregates per-root-deck health metrics in O(1) SQL queries for the All-Decks stats view."""
+        decks_mgr = getattr(col, "decks", None)
+        if decks_mgr is None or not hasattr(decks_mgr, "all"):
+            return []
+        try:
+            raw_decks = decks_mgr.all() or []
+        except Exception:
+            return []
+
+        root_by_name: Dict[str, Tuple[int, str]] = {}
+        deck_rows_clean: List[Tuple[int, str]] = []
+        for d in raw_decks:
+            if not isinstance(d, dict):
+                continue
+            if int(d.get("dyn", 0) or 0) == 1:
+                continue
+            did_val = d.get("id")
+            name_val = str(d.get("name") or "").strip()
+            if did_val is None or not name_val:
+                continue
+            did_int = int(did_val)
+            deck_rows_clean.append((did_int, name_val))
+            if "::" not in name_val:
+                root_by_name[name_val] = (did_int, name_val)
+
+        if not deck_rows_clean:
+            return []
+
+        did_to_root: Dict[int, int] = {}
+        root_names: Dict[int, str] = {}
+        for did_int, name_val in deck_rows_clean:
+            top_name = name_val.split("::", 1)[0]
+            root_info = root_by_name.get(top_name)
+            if root_info is not None:
+                r_id, r_name = root_info
+            else:
+                r_id, r_name = did_int, top_name
+                root_by_name[top_name] = (r_id, r_name)
+            did_to_root[did_int] = r_id
+            root_names[r_id] = r_name
+
+        card_agg: Dict[int, List[int]] = {}
+        try:
+            c_rows = col.db.all(
+                "SELECT did, count(*), "
+                "coalesce(sum(case when queue >= 0 and type = 2 and ivl >= 21 then 1 else 0 end), 0), "
+                "coalesce(sum(case when queue in (2, 3) and due >= ? and due < ? then 1 else 0 end), 0) "
+                "FROM cards GROUP BY did",
+                today_sched,
+                today_sched + 7,
+            )
+            for r in c_rows or []:
+                if r[0] is None:
+                    continue
+                r_id = did_to_root.get(int(r[0]))
+                if r_id is None:
+                    continue
+                bucket = card_agg.setdefault(r_id, [0, 0, 0])
+                bucket[0] += int(r[1] or 0)
+                bucket[1] += int(r[2] or 0)
+                bucket[2] += int(r[3] or 0)
+        except Exception:
+            return []
+
+        rev_agg: Dict[int, List[int]] = {}
+        tr_agg: Dict[int, List[int]] = {}
+        try:
+            if period_start_ms is not None:
+                r_rows = col.db.all(
+                    "SELECT c.did, count(*), "
+                    "coalesce(sum(case when r.ease = 1 then 1 else 0 end), 0) "
+                    "FROM revlog r JOIN cards c ON r.cid = c.id "
+                    "WHERE r.type < 4 AND r.ease > 0 AND r.id >= ? GROUP BY c.did",
+                    period_start_ms,
+                )
+            else:
+                r_rows = col.db.all(
+                    "SELECT c.did, count(*), "
+                    "coalesce(sum(case when r.ease = 1 then 1 else 0 end), 0) "
+                    "FROM revlog r JOIN cards c ON r.cid = c.id "
+                    "WHERE r.type < 4 AND r.ease > 0 GROUP BY c.did"
+                )
+            for r in r_rows or []:
+                if r[0] is None:
+                    continue
+                r_id = did_to_root.get(int(r[0]))
+                if r_id is None:
+                    continue
+                bucket = rev_agg.setdefault(r_id, [0, 0])
+                bucket[0] += int(r[1] or 0)
+                bucket[1] += int(r[2] or 0)
+        except Exception:
+            pass
+
+        try:
+            if period_start_ms is not None:
+                tr_rows = col.db.all(
+                    "WITH first_daily AS ("
+                    " SELECT r.cid, c.did, r.ease, MIN(r.id) AS id"
+                    " FROM revlog r JOIN cards c ON r.cid = c.id"
+                    " WHERE r.type < 4 AND r.ease > 0 AND r.id >= ?"
+                    " GROUP BY r.cid, CAST((r.id / 1000 - ?) / 86400 AS INT)"
+                    ") SELECT did, count(*), "
+                    "coalesce(sum(case when ease > 1 then 1 else 0 end), 0) "
+                    "FROM first_daily GROUP BY did",
+                    period_start_ms,
+                    today_start_sec,
+                )
+            else:
+                tr_rows = col.db.all(
+                    "WITH first_daily AS ("
+                    " SELECT r.cid, c.did, r.ease, MIN(r.id) AS id"
+                    " FROM revlog r JOIN cards c ON r.cid = c.id"
+                    " WHERE r.type < 4 AND r.ease > 0"
+                    " GROUP BY r.cid, CAST((r.id / 1000 - ?) / 86400 AS INT)"
+                    ") SELECT did, count(*), "
+                    "coalesce(sum(case when ease > 1 then 1 else 0 end), 0) "
+                    "FROM first_daily GROUP BY did",
+                    today_start_sec,
+                )
+            for r in tr_rows or []:
+                if r[0] is None:
+                    continue
+                r_id = did_to_root.get(int(r[0]))
+                if r_id is None:
+                    continue
+                bucket = tr_agg.setdefault(r_id, [0, 0])
+                bucket[0] += int(r[1] or 0)
+                bucket[1] += int(r[2] or 0)
+        except Exception:
+            pass
+
+        rows_out: List[Dict[str, Any]] = []
+        for r_id, r_name in root_names.items():
+            c_tot, c_mat, c_due7 = card_agg.get(r_id, [0, 0, 0])
+            r_cnt, r_again = rev_agg.get(r_id, [0, 0])
+            if c_tot <= 0 and r_cnt <= 0:
+                continue
+            tr_tot, tr_pass = tr_agg.get(r_id, [0, 0])
+            tr_rate = round((tr_pass / tr_tot) * 100, 1) if tr_tot > 0 else 0.0
+            again_rate = round((r_again / r_cnt) * 100, 1) if r_cnt > 0 else 0.0
+            mature_pct = round((c_mat / c_tot) * 100) if c_tot > 0 else 0
+
+            desired_ret: Optional[float] = None
+            if hasattr(decks_mgr, "config_dict_for_deck_id"):
+                try:
+                    conf = decks_mgr.config_dict_for_deck_id(r_id)
+                    if isinstance(conf, dict) and conf.get("desiredRetention") is not None:
+                        dr_f = float(conf["desiredRetention"])
+                        if 0.5 <= dr_f <= 0.999:
+                            desired_ret = round(dr_f * 100, 1)
+                except Exception:
+                    pass
+
+            rows_out.append({
+                "deckId": str(r_id),
+                "deckName": r_name,
+                "totalCards": c_tot,
+                "matureCards": c_mat,
+                "maturePct": mature_pct,
+                "periodReviews": r_cnt,
+                "trueRetention": {
+                    "pass": tr_pass,
+                    "total": tr_tot,
+                    "rate": tr_rate,
+                },
+                "desiredRetention": desired_ret,
+                "againRate": again_rate,
+                "dueNext7d": c_due7,
+            })
+
+        rows_out.sort(key=lambda item: (-item["periodReviews"], -item["totalCards"], item["deckName"]))
+        return rows_out
+
     def get_statistics(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Computes comprehensive analytics for the standalone Stats View."""
+        """Computes comprehensive analytics for the standalone Stats View (optionally scoped to a deck + period)."""
         data = data or {}
         lang = self._resolve_language(data.get("language"))
+        raw_deck_id = str(data.get("deckId") or "all").strip()
+        period_key, period_days = self._normalize_stats_period(data.get("period"))
         col = self.col
         if col is None:
-            return self._empty_advanced_stats(lang)
+            return self._empty_advanced_stats(lang, deck_id=raw_deck_id or "all", period=period_key)
 
         try:
             today_sched = getattr(col.sched, "today", 0)
             cutoff = getattr(col.sched, "day_cutoff", int(time.time()) + 86400)
             today_start_sec = cutoff - 86400
+            cutoff_ms = cutoff * 1000
+            period_start_ms = (
+                (cutoff - period_days * 86400) * 1000 if period_days is not None else None
+            )
+
+            # Optional deck scoping (aggregates deck + all subdecks when numeric deckId is supplied)
+            scoped_deck_id = "all"
+            did_list: List[int] = []
+            desired_retention_pct: Optional[float] = None
+            if raw_deck_id and raw_deck_id != "all" and raw_deck_id.isdigit():
+                did_int = int(raw_deck_id)
+                scoped_deck_id = str(did_int)
+                decks_mgr = getattr(col, "decks", None)
+                if decks_mgr is not None and hasattr(decks_mgr, "deck_and_child_ids"):
+                    try:
+                        did_list = [int(x) for x in decks_mgr.deck_and_child_ids(did_int)]
+                    except Exception:
+                        did_list = [did_int]
+                else:
+                    did_list = [did_int]
+                if not did_list:
+                    did_list = [did_int]
+                if decks_mgr is not None and hasattr(decks_mgr, "config_dict_for_deck_id"):
+                    try:
+                        conf = decks_mgr.config_dict_for_deck_id(did_int)
+                        if isinstance(conf, dict):
+                            raw_dr = conf.get("desiredRetention")
+                            if raw_dr is not None:
+                                dr_f = float(raw_dr)
+                                if 0.5 <= dr_f <= 0.999:
+                                    desired_retention_pct = round(dr_f * 100, 1)
+                    except Exception:
+                        pass
+
+            did_csv = ",".join(str(d) for d in did_list) if did_list else ""
+            cards_where = f" WHERE did IN ({did_csv})" if did_csv else ""
+            cards_and = f" AND did IN ({did_csv})" if did_csv else ""
+            revlog_and = f" AND cid IN (SELECT id FROM cards WHERE did IN ({did_csv}))" if did_csv else ""
 
             # 1. Card Maturity Breakdown + 7. Daily Load in a SINGLE `cards` table scan!
             m_row = col.db.first(
@@ -911,7 +1146,7 @@ class DeckService:
                 "coalesce(sum(case when queue >= 0 and type = 2 and ivl < 21 then 1 else 0 end), 0), "
                 "coalesce(sum(case when queue >= 0 and type = 2 and ivl >= 21 then 1 else 0 end), 0), "
                 "coalesce(sum(case when queue = 2 then (case when ivl >= 1 then 1.0 / ivl else 1.0 end) else 0 end), 0) "
-                "FROM cards"
+                f"FROM cards{cards_where}"
             )
             suspended_cnt = int(m_row[0] or 0) if m_row else 0
             buried_cnt = int(m_row[1] or 0) if m_row else 0
@@ -921,11 +1156,11 @@ class DeckService:
             mature_cnt = int(m_row[5] or 0) if m_row else 0
             daily_load = round(float(m_row[6] or 0), 1) if m_row else 0.0
 
-            # 2. Next 30 Days Forecast
+            # 2. Next 30 Days Forecast (always forward-looking, independent of historical period)
             due_rows = col.db.all(
                 "SELECT (due - ?) as day_offset, count(*), "
                 "sum(case when ivl >= 21 then 1 else 0 end) "
-                "FROM cards WHERE queue in (2, 3) AND due >= ? AND due < ? "
+                f"FROM cards WHERE queue in (2, 3) AND due >= ? AND due < ?{cards_and} "
                 "GROUP BY day_offset ORDER BY day_offset ASC",
                 today_sched,
                 today_sched,
@@ -947,50 +1182,82 @@ class DeckService:
                     "young": young_d,
                 })
 
-            # 3. 12-Week Historical Retention & Lapse Rate Curve (SINGLE GROUP BY query instead of 12 scans)
-            start_12w_sec = cutoff - (12 * 7 * 86400)
-            start_12w_ms = start_12w_sec * 1000
-            cutoff_ms = cutoff * 1000
-            week_ms = 7 * 86400 * 1000
+            # 3. Adaptive Historical Retention & Lapse Rate Curve (7-13 buckets based on selected period)
+            if period_key == "7d":
+                ret_granularity = "day"
+                bucket_count = 7
+                bucket_days = 1
+            elif period_key == "30d":
+                ret_granularity = "3day"
+                bucket_count = 10
+                bucket_days = 3
+            elif period_key == "90d":
+                ret_granularity = "week"
+                bucket_count = 13
+                bucket_days = 7
+            else:
+                ret_granularity = "month"
+                bucket_count = 12
+                bucket_days = 30
+
+            bucket_ms = bucket_days * 86400 * 1000
+            curve_start_sec = cutoff - (bucket_count * bucket_days * 86400)
+            curve_start_ms = curve_start_sec * 1000
             w_rows = col.db.all(
-                "SELECT CAST((id - ?) / ? AS INT) as w_idx, "
+                "SELECT CAST((id - ?) / ? AS INT) as b_idx, "
                 "count(*), sum(case when ease > 1 then 1 else 0 end) "
-                "FROM revlog WHERE id >= ? AND id < ? AND type < 4 AND ease > 0 "
-                "GROUP BY w_idx",
-                start_12w_ms,
-                week_ms,
-                start_12w_ms,
+                f"FROM revlog WHERE id >= ? AND id < ? AND type < 4 AND ease > 0{revlog_and} "
+                "GROUP BY b_idx",
+                curve_start_ms,
+                bucket_ms,
+                curve_start_ms,
                 cutoff_ms,
             )
             w_map = {int(r[0]): (int(r[1] or 0), int(r[2] or 0)) for r in w_rows if r[0] is not None}
             retention_curve = []
-            for idx_w in range(12):
-                w = 11 - idx_w
-                w_total, w_pass = w_map.get(idx_w, (0, 0))
-                ret_pct = round((w_pass / w_total) * 100, 1) if w_total > 0 else 0.0
-                lapse_pct = round(100.0 - ret_pct, 1) if w_total > 0 else 0.0
-                if lang == "zh-CN":
-                    period_label = "本周" if w == 0 else f"{w}周前"
+            for idx_b in range(bucket_count):
+                steps_ago = bucket_count - 1 - idx_b
+                b_total, b_pass = w_map.get(idx_b, (0, 0))
+                ret_pct = round((b_pass / b_total) * 100, 1) if b_total > 0 else 0.0
+                lapse_pct = round(100.0 - ret_pct, 1) if b_total > 0 else 0.0
+                bucket_end_date = base_date - datetime.timedelta(days=steps_ago * bucket_days)
+                if ret_granularity in ("day", "3day"):
+                    period_label = today_label if steps_ago == 0 else f"{bucket_end_date.month}/{bucket_end_date.day}"
+                elif ret_granularity == "week":
+                    if lang == "zh-CN":
+                        period_label = "本周" if steps_ago == 0 else f"{steps_ago}周前"
+                    else:
+                        period_label = "Now" if steps_ago == 0 else f"-{steps_ago}w"
                 else:
-                    period_label = "Now" if w == 0 else f"-{w}w"
+                    period_label = f"{bucket_end_date.year % 100:02d}/{bucket_end_date.month:02d}"
                 retention_curve.append({
                     "period": period_label,
                     "retentionRate": ret_pct,
                     "lapseRate": lapse_pct,
-                    "reviews": w_total,
+                    "reviews": b_total,
+                    "bucketDate": bucket_end_date.isoformat(),
                 })
 
-            # 4. 24-Hour Study Time Distribution (pure integer math with local UTC offset instead of per-row strftime('localtime'))
+            # 4. 24-Hour Study Time Distribution (scoped to selected period)
             try:
                 local_offset_sec = int(datetime.datetime.now().astimezone().utcoffset().total_seconds())
             except Exception:
                 local_offset_sec = 0
-            hour_rows = col.db.all(
-                "SELECT CAST((((CAST(id / 1000 AS INT) + ?) % 86400 + 86400) % 86400) / 3600 AS INT) as hr, "
-                "count(*), sum(case when ease > 1 then 1 else 0 end) "
-                "FROM revlog WHERE type < 4 AND ease > 0 GROUP BY hr",
-                local_offset_sec,
-            )
+            if period_start_ms is not None:
+                hour_rows = col.db.all(
+                    "SELECT CAST((((CAST(id / 1000 AS INT) + ?) % 86400 + 86400) % 86400) / 3600 AS INT) as hr, "
+                    "count(*), sum(case when ease > 1 then 1 else 0 end) "
+                    f"FROM revlog WHERE type < 4 AND ease > 0 AND id >= ?{revlog_and} GROUP BY hr",
+                    local_offset_sec,
+                    period_start_ms,
+                )
+            else:
+                hour_rows = col.db.all(
+                    "SELECT CAST((((CAST(id / 1000 AS INT) + ?) % 86400 + 86400) % 86400) / 3600 AS INT) as hr, "
+                    "count(*), sum(case when ease > 1 then 1 else 0 end) "
+                    f"FROM revlog WHERE type < 4 AND ease > 0{revlog_and} GROUP BY hr",
+                    local_offset_sec,
+                )
             hour_map = {int(r[0]): (int(r[1] or 0), int(r[2] or 0)) for r in hour_rows if r[0] is not None}
             hourly_dist = []
             for h in range(24):
@@ -1004,21 +1271,34 @@ class DeckService:
             def _pct(passed: int, total: int) -> float:
                 return round((passed / total) * 100, 1) if total > 0 else 0.0
 
-            # 5. Anki "Answer Buttons" graph, last 365 days.
-            year_start_ms = (cutoff - 365 * 86400) * 1000
-            btn_row = col.db.first(
-                "SELECT "
-                "coalesce(sum(case when ease = 1 then 1 else 0 end), 0), "
-                "coalesce(sum(case when ease = 2 then 1 else 0 end), 0), "
-                "coalesce(sum(case when ease = 3 then 1 else 0 end), 0), "
-                "coalesce(sum(case when ease = 4 then 1 else 0 end), 0), "
-                "coalesce(sum(case when lastIvl < 21 and ease > 1 then 1 else 0 end), 0), "
-                "coalesce(sum(case when lastIvl < 21 then 1 else 0 end), 0), "
-                "coalesce(sum(case when lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
-                "coalesce(sum(case when lastIvl >= 21 then 1 else 0 end), 0) "
-                "FROM revlog WHERE type < 4 AND ease > 0 AND id >= ?",
-                year_start_ms,
-            )
+            # 5. Anki "Answer Buttons" graph (scoped to selected period; all-time when period == 'all')
+            if period_start_ms is not None:
+                btn_row = col.db.first(
+                    "SELECT "
+                    "coalesce(sum(case when ease = 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 2 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 3 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 4 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl < 21 and ease > 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl < 21 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl >= 21 then 1 else 0 end), 0) "
+                    f"FROM revlog WHERE type < 4 AND ease > 0 AND id >= ?{revlog_and}",
+                    period_start_ms,
+                )
+            else:
+                btn_row = col.db.first(
+                    "SELECT "
+                    "coalesce(sum(case when ease = 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 2 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 3 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 4 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl < 21 and ease > 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl < 21 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl >= 21 then 1 else 0 end), 0) "
+                    f"FROM revlog WHERE type < 4 AND ease > 0{revlog_and}"
+                )
             b = [int(x or 0) for x in (btn_row or (0,) * 8)]
             answer_buttons = {
                 "again": b[0],
@@ -1030,14 +1310,14 @@ class DeckService:
                 "mature": {"pass": b[6], "total": b[7], "rate": _pct(b[6], b[7])},
             }
 
-            # 6. Anki "True Retention": only the first review of each card per day (MIN(id) per cid+day).
-            #    Using GROUP BY cid, day_bucket with MIN(id) avoids sorting the entire revlog table via ROW_NUMBER() OVER.
+            # 6. Anki "True Retention": first review of each card per day (allTime + last30d + selectedPeriod in 1 CTE)
             last30_ms = (cutoff - 30 * 86400) * 1000
+            sel_tr_ms = period_start_ms if period_start_ms is not None else 0
             try:
                 tr_row = col.db.first(
                     "WITH first_daily AS ("
                     " SELECT cid, ease, lastIvl, MIN(id) AS id"
-                    " FROM revlog WHERE type < 4 AND ease > 0"
+                    f" FROM revlog WHERE type < 4 AND ease > 0{revlog_and}"
                     " GROUP BY cid, CAST((id / 1000 - ?) / 86400 AS INT)"
                     ") SELECT "
                     " coalesce(sum(case when lastIvl >= 21 then 1 else 0 end), 0), "
@@ -1047,14 +1327,19 @@ class DeckService:
                     " coalesce(sum(case when id >= ? and lastIvl >= 21 then 1 else 0 end), 0), "
                     " coalesce(sum(case when id >= ? and lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
                     " coalesce(sum(case when id >= ? and lastIvl < 21 then 1 else 0 end), 0), "
+                    " coalesce(sum(case when id >= ? and lastIvl < 21 and ease > 1 then 1 else 0 end), 0), "
+                    " coalesce(sum(case when id >= ? and lastIvl >= 21 then 1 else 0 end), 0), "
+                    " coalesce(sum(case when id >= ? and lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
+                    " coalesce(sum(case when id >= ? and lastIvl < 21 then 1 else 0 end), 0), "
                     " coalesce(sum(case when id >= ? and lastIvl < 21 and ease > 1 then 1 else 0 end), 0) "
                     "FROM first_daily",
                     today_start_sec,
                     last30_ms, last30_ms, last30_ms, last30_ms,
+                    sel_tr_ms, sel_tr_ms, sel_tr_ms, sel_tr_ms,
                 )
-                t = [int(x or 0) for x in (tr_row or (0,) * 8)]
+                t = [int(x or 0) for x in (tr_row or (0,) * 12)]
             except Exception:
-                t = [0] * 8
+                t = [0] * 12
 
             def _tr_block(m_total: int, m_pass: int, y_total: int, y_pass: int) -> Dict[str, Any]:
                 total = m_total + y_total
@@ -1065,10 +1350,115 @@ class DeckService:
                     "overall": {"pass": passed, "total": total, "rate": _pct(passed, total)},
                 }
 
+            all_time_tr = _tr_block(t[0], t[1], t[2], t[3])
+            last30d_tr = _tr_block(t[4], t[5], t[6], t[7])
+            selected_tr = all_time_tr if period_start_ms is None else _tr_block(t[8], t[9], t[10], t[11])
             true_retention = {
-                "allTime": _tr_block(t[0], t[1], t[2], t[3]),
-                "last30d": _tr_block(t[4], t[5], t[6], t[7]),
+                "allTime": all_time_tr,
+                "last30d": last30d_tr,
+                "selectedPeriod": selected_tr,
             }
+
+            # 7. Actionable Summary: preserve legacy 7d/30d fields AND compute period-scoped KPI fields
+            start_7d_ms = (cutoff - 7 * 86400) * 1000
+            start_14d_ms = (cutoff - 14 * 86400) * 1000
+            try:
+                sum_row = col.db.first(
+                    "SELECT "
+                    "coalesce(sum(case when id >= ? then 1 else 0 end), 0), "
+                    "coalesce(sum(case when id >= ? and id < ? then 1 else 0 end), 0), "
+                    "coalesce(sum(case when id >= ? then (case when time > 60000 then 60000 when time > 0 then time else 0 end) else 0 end), 0), "
+                    "count(distinct case when id >= ? and ease > 1 and lastIvl < 21 and ivl >= 21 then cid end), "
+                    "count(distinct case when id >= ? and ease > 1 and lastIvl < 21 and ivl >= 21 then cid end) "
+                    f"FROM revlog WHERE type < 4 AND ease > 0 AND id >= ?{revlog_and}",
+                    start_7d_ms,
+                    start_14d_ms,
+                    start_7d_ms,
+                    start_7d_ms,
+                    start_7d_ms,
+                    last30_ms,
+                    last30_ms,
+                )
+                reviews_this_week = int(sum_row[0] or 0) if sum_row else 0
+                reviews_last_week = int(sum_row[1] or 0) if sum_row else 0
+                focus_ms_this_week = int(sum_row[2] or 0) if sum_row else 0
+                newly_matured_7d = int(sum_row[3] or 0) if sum_row else 0
+                newly_matured_30d = int(sum_row[4] or 0) if sum_row else 0
+            except Exception:
+                reviews_this_week = 0
+                reviews_last_week = 0
+                focus_ms_this_week = 0
+                newly_matured_7d = 0
+                newly_matured_30d = 0
+
+            if period_key == "7d":
+                reviews_in_period = reviews_this_week
+                reviews_prev_period: Optional[int] = reviews_last_week
+                focus_ms_in_period = focus_ms_this_week
+                newly_matured_in_period = newly_matured_7d
+            elif period_start_ms is not None and period_days is not None:
+                prev_start_ms = (cutoff - (period_days * 2) * 86400) * 1000
+                try:
+                    p_row = col.db.first(
+                        "SELECT "
+                        "coalesce(sum(case when id >= ? then 1 else 0 end), 0), "
+                        "coalesce(sum(case when id >= ? and id < ? then 1 else 0 end), 0), "
+                        "coalesce(sum(case when id >= ? then (case when time > 60000 then 60000 when time > 0 then time else 0 end) else 0 end), 0), "
+                        "count(distinct case when id >= ? and ease > 1 and lastIvl < 21 and ivl >= 21 then cid end) "
+                        f"FROM revlog WHERE type < 4 AND ease > 0 AND id >= ?{revlog_and}",
+                        period_start_ms,
+                        prev_start_ms,
+                        period_start_ms,
+                        period_start_ms,
+                        period_start_ms,
+                        prev_start_ms,
+                    )
+                    reviews_in_period = int(p_row[0] or 0) if p_row else 0
+                    reviews_prev_period = int(p_row[1] or 0) if p_row else 0
+                    focus_ms_in_period = int(p_row[2] or 0) if p_row else 0
+                    newly_matured_in_period = int(p_row[3] or 0) if p_row else 0
+                except Exception:
+                    reviews_in_period = 0
+                    reviews_prev_period = 0
+                    focus_ms_in_period = 0
+                    newly_matured_in_period = 0
+            else:
+                try:
+                    p_row = col.db.first(
+                        "SELECT "
+                        "count(*), "
+                        "coalesce(sum(case when time > 60000 then 60000 when time > 0 then time else 0 end), 0), "
+                        "count(distinct case when ease > 1 and lastIvl < 21 and ivl >= 21 then cid end) "
+                        f"FROM revlog WHERE type < 4 AND ease > 0{revlog_and}"
+                    )
+                    reviews_in_period = int(p_row[0] or 0) if p_row else 0
+                    reviews_prev_period = None
+                    focus_ms_in_period = int(p_row[1] or 0) if p_row else 0
+                    newly_matured_in_period = int(p_row[2] or 0) if p_row else 0
+                except Exception:
+                    reviews_in_period = 0
+                    reviews_prev_period = None
+                    focus_ms_in_period = 0
+                    newly_matured_in_period = 0
+
+            max_hr_cnt = max((item["count"] for item in hourly_dist), default=0)
+            min_hr_sample = max(10, int(max_hr_cnt * 0.15)) if max_hr_cnt > 0 else 10
+            best_hour_item = None
+            eligible_hours = [item for item in hourly_dist if item["count"] >= min_hr_sample]
+            if eligible_hours:
+                best = max(eligible_hours, key=lambda x: (x["accuracy"], x["count"]))
+                best_hour_item = {
+                    "hour": best["hour"],
+                    "hourNum": int(best["hour"].split(":")[0]),
+                    "count": best["count"],
+                    "accuracy": best["accuracy"],
+                }
+
+            deck_comparison = (
+                self._build_deck_comparison(col, today_sched, today_start_sec, period_start_ms)
+                if scoped_deck_id == "all"
+                else []
+            )
 
             return {
                 "maturityBreakdown": {
@@ -1082,13 +1472,31 @@ class DeckService:
                 },
                 "forecast30d": forecast_30d,
                 "retentionCurve": retention_curve,
+                "retentionGranularity": ret_granularity,
                 "hourlyDistribution": hourly_dist,
                 "answerButtons": answer_buttons,
                 "trueRetention": true_retention,
                 "dailyLoad": daily_load,
+                "deckComparison": deck_comparison,
+                "summary": {
+                    "deckId": scoped_deck_id,
+                    "period": period_key,
+                    "periodDays": period_days,
+                    "reviewsInPeriod": reviews_in_period,
+                    "reviewsPrevPeriod": reviews_prev_period,
+                    "focusMinutesInPeriod": round(focus_ms_in_period / 60000.0),
+                    "newlyMaturedInPeriod": newly_matured_in_period,
+                    "newlyMatured7d": newly_matured_7d,
+                    "newlyMatured30d": newly_matured_30d,
+                    "reviewsThisWeek": reviews_this_week,
+                    "reviewsLastWeek": reviews_last_week,
+                    "focusMinutesThisWeek": round(focus_ms_this_week / 60000.0),
+                    "desiredRetention": desired_retention_pct,
+                    "bestHour": best_hour_item,
+                },
             }
         except Exception:
-            return self._empty_advanced_stats(lang)
+            return self._empty_advanced_stats(lang, deck_id=raw_deck_id or "all", period=period_key)
 
     def _build_decks_list(self, col) -> List[Dict[str, Any]]:
         """Collects all decks with due counts, total cards, parentId, and mastery percentage in O(1) SQL queries."""
@@ -3050,8 +3458,12 @@ class DeckService:
         return f"{dt.day:02d}/{dt.month:02d} · {short_wd}"
 
     @staticmethod
-    def _empty_advanced_stats(lang: str = "zh-CN") -> Dict[str, Any]:
+    def _empty_advanced_stats(lang: str = "zh-CN", deck_id: str = "all", period: str = "30d") -> Dict[str, Any]:
         today_label = "今天" if lang == "zh-CN" else "Today"
+        period_days_map: Dict[str, Optional[int]] = {"7d": 7, "30d": 30, "90d": 90, "all": None}
+        p_key = period if period in period_days_map else "30d"
+        p_days = period_days_map[p_key]
+        gran_map = {"7d": "day", "30d": "3day", "90d": "week", "all": "month"}
 
         def empty_tr():
             return {
@@ -3082,13 +3494,14 @@ class DeckService:
             ],
             "retentionCurve": [
                 {
-                    "period": ("本周" if i == 11 else f"{11 - i}周前") if lang == "zh-CN" else ("Now" if i == 11 else f"-{11 - i}w"),
+                    "period": today_label if i == 9 else f"-{(9 - i) * 3}d",
                     "retentionRate": 0.0,
                     "lapseRate": 0.0,
                     "reviews": 0,
                 }
-                for i in range(12)
+                for i in range(10)
             ],
+            "retentionGranularity": gran_map[p_key],
             "hourlyDistribution": [
                 {"hour": f"{h:02d}:00", "count": 0, "accuracy": 0}
                 for h in range(24)
@@ -3102,8 +3515,29 @@ class DeckService:
                 "young": {"pass": 0, "total": 0, "rate": 0.0},
                 "mature": {"pass": 0, "total": 0, "rate": 0.0},
             },
-            "trueRetention": {"last30d": empty_tr(), "allTime": empty_tr()},
+            "trueRetention": {
+                "last30d": empty_tr(),
+                "allTime": empty_tr(),
+                "selectedPeriod": empty_tr(),
+            },
             "dailyLoad": 0.0,
+            "deckComparison": [],
+            "summary": {
+                "deckId": deck_id,
+                "period": p_key,
+                "periodDays": p_days,
+                "reviewsInPeriod": 0,
+                "reviewsPrevPeriod": None if p_days is None else 0,
+                "focusMinutesInPeriod": 0,
+                "newlyMaturedInPeriod": 0,
+                "newlyMatured7d": 0,
+                "newlyMatured30d": 0,
+                "reviewsThisWeek": 0,
+                "reviewsLastWeek": 0,
+                "focusMinutesThisWeek": 0,
+                "desiredRetention": None,
+                "bestHour": None,
+            },
         }
 
     @classmethod

@@ -36,6 +36,7 @@ export const DecksView: React.FC = () => {
     isInitialSyncing,
     syncing,
     syncJustFinished,
+    syncRevealCards,
   } = useAppStore();
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
@@ -580,7 +581,7 @@ export const DecksView: React.FC = () => {
                   data-deck-row-id={deck.id}
                   className={`group relative px-6 py-4 grid grid-cols-12 items-center transition-colors ${
                     isDark ? 'hover:bg-white/[0.03]' : 'hover:bg-[#F9F9FC]'
-                  } ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''} ${
+                  } ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''} ${
                     isDraggedSubtree ? 'deck-row-dragging' : ''
                   } ${isDropBefore ? 'deck-drop-before' : ''} ${isDropAfter ? 'deck-drop-after' : ''}`}
                 >

@@ -193,6 +193,7 @@ export const App: React.FC = () => {
       setAppState({
         syncing: true,
         syncJustFinished: false,
+        syncRevealCards: false,
         lastSyncedText: translate(lang, 'syncing'),
       });
     };
@@ -214,6 +215,12 @@ export const App: React.FC = () => {
 
     const onProfileChanged = () => {
       appActions.handleProfileChanged();
+    };
+
+    const onNativeEditorClosed = (e: Event) => {
+      if (getAppState().isInitialSyncing) return;
+      const detail = (e as CustomEvent)?.detail;
+      appActions.handleNativeEditorClosed(detail);
     };
 
     let lastWakeCheckMs = 0;
@@ -246,6 +253,7 @@ export const App: React.FC = () => {
 
     window.addEventListener('anki:collection-updated', onCollectionUpdated);
     window.addEventListener('anki:profile-changed', onProfileChanged);
+    window.addEventListener('anki:native-editor-closed', onNativeEditorClosed);
     window.addEventListener('anki:sync-started', onSyncStarted);
     window.addEventListener('anki:sync-finished', onSyncFinished);
     window.addEventListener('anki:toast', onAnkiToast);
@@ -263,6 +271,7 @@ export const App: React.FC = () => {
       }
       window.removeEventListener('anki:collection-updated', onCollectionUpdated);
       window.removeEventListener('anki:profile-changed', onProfileChanged);
+      window.removeEventListener('anki:native-editor-closed', onNativeEditorClosed);
       window.removeEventListener('anki:sync-started', onSyncStarted);
       window.removeEventListener('anki:sync-finished', onSyncFinished);
       window.removeEventListener('anki:toast', onAnkiToast);

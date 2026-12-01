@@ -1180,10 +1180,104 @@ test('StatsView renders minimal headers, SVG retention spline, proportional bars
     ok(html.includes('<table') && html.includes('scope="col"') && html.includes('scope="row"'), 'True Retention breakdown must use an accessible semantic table');
     ok(html.includes('dashboard-surface') && html.includes('max-w-[1440px]'), 'StatsView must share Dashboard surface & max-width shell');
     ok(
+      html.includes('stats-overview-shell') &&
+        html.includes('stats-kpi-grid') &&
+        (html.match(/<article[^>]*stats-kpi-card/g) || []).length === 4,
+      'StatsView overview must render 4 semantic <article> KPI cards for all-decks scope inside container-queried bento grid'
+    );
+    ok(
+      html.includes('stats-kpi-meter') && html.includes('group/tip'),
+      'StatsView overview must render micro meters and inline header insight tip when suspended backlog exists'
+    );
+    ok(
+      html.includes('opacity-55 hover:opacity-100') && html.includes('aria-label="关闭"'),
+      'StatsView inline insight tip dismiss button must stay subtly visible and keep accessible label'
+    );
+    doesNotMatch(html, /\btitle="/, 'StatsView must never emit native HTML title= attributes');
+    doesNotMatch(html, /#8E8E93/i, 'StatsView must use semantic --text-secondary rather than hardcoded #8E8E93');
+    ok(
       html.includes('>5天后<') && html.includes('>11周前<') && html.includes('>本周<'),
       'X-axis day/week ticks must be localized to active language',
     );
     doesNotMatch(html, />\+\d+d<|>-\d+w</, 'X-axis ticks must not hardcode English d/w units in zh-CN');
+    ok(
+      html.includes('stats-period-fieldset') &&
+        html.includes('settings-segmented-bar stats-period-bar') &&
+        html.includes('type="radio"') &&
+        html.includes('近 7 天') &&
+        html.includes('近 30 天') &&
+        html.includes('近 90 天') &&
+        html.includes('>全部<'),
+      'StatsView header must render semantic fieldset radio segmented control for the 4 period options',
+    );
+    ok(
+      html.includes('<figure') &&
+        html.includes('<figcaption class="sr-only">') &&
+        html.includes('tabindex="0"') &&
+        html.includes('tabindex="-1"') &&
+        html.includes('stats-chart-card') &&
+        html.includes('selectable-text') &&
+        html.includes('stats-maturity-unseen') &&
+        html.includes('stats-golden-dot') &&
+        html.includes('stats-kpi-pill--neutral') &&
+        html.includes('stats-kpi-pill--warning'),
+      'StatsView must include audit upgrades: figure/sr-only captions, roving tabindex, container query cards, selectable-text, diagonal unseen segment, golden hour dot, and semantic retention/scope pills',
+    );
+    ok(
+      !html.includes('牌组健康度对比'),
+      'Deck Health Comparison Table must stay hidden when fewer than 2 decks are returned',
+    );
+
+    // Verify Deck Health Comparison Table renders in all-decks scope when >= 2 decks exist, and hides in single-deck scope
+    setAppState({
+      statsDeckId: 'all',
+      statsPeriod: '30d',
+      advancedStats: {
+        ...getAppState().advancedStats,
+        deckComparison: [
+          {
+            deckId: '10',
+            deckName: 'English',
+            totalCards: 420,
+            matureCards: 210,
+            maturePct: 50,
+            periodReviews: 320,
+            trueRetention: { pass: 270, total: 300, rate: 90.0 },
+            desiredRetention: 90,
+            againRate: 8.5,
+            dueNext7d: 45,
+          },
+          {
+            deckId: '20',
+            deckName: 'Math',
+            totalCards: 180,
+            matureCards: 60,
+            maturePct: 33.3,
+            periodReviews: 120,
+            trueRetention: { pass: 78, total: 100, rate: 78.0 },
+            desiredRetention: 90,
+            againRate: 21.5,
+            dueNext7d: 28,
+          },
+        ],
+      },
+    });
+    const compareHtml = render(React.createElement(StatsView));
+    ok(
+      compareHtml.includes('牌组健康度对比') &&
+        compareHtml.includes('English') &&
+        compareHtml.includes('Math') &&
+        compareHtml.includes('90.0%') &&
+        compareHtml.includes('78.0%'),
+      'Deck Health Comparison Table must render top-level decks and retention metrics in all-decks scope',
+    );
+
+    setAppState({ statsDeckId: '10' });
+    const singleDeckHtml = render(React.createElement(StatsView));
+    ok(
+      !singleDeckHtml.includes('牌组健康度对比'),
+      'Deck Health Comparison Table must hide in single-deck scope',
+    );
   } finally {
     setAppState({
       resolvedLang: prev.resolvedLang,
@@ -1192,6 +1286,8 @@ test('StatsView renders minimal headers, SVG retention spline, proportional bars
       isInitialSyncing: prev.isInitialSyncing,
       syncing: prev.syncing,
       syncJustFinished: prev.syncJustFinished,
+      statsDeckId: prev.statsDeckId,
+      statsPeriod: prev.statsPeriod,
       dashboard: prev.dashboard,
       advancedStats: prev.advancedStats,
     });

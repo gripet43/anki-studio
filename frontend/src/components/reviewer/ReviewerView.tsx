@@ -72,6 +72,17 @@ import {
 } from '../../utils/windowDrag';
 import { LightboxTarget, ReviewerImageLightbox } from './ReviewerImageLightbox';
 import {
+  loadScratchpadPrefs,
+  ReviewerScratchpadOverlay,
+  saveScratchpadPrefs,
+  ScratchpadColorId,
+  ScratchpadIcon,
+  ScratchpadSizeId,
+  ScratchpadStroke,
+  ScratchpadTool,
+  ScratchpadToolbar,
+} from './ReviewerScratchpad';
+import {
   prefetchSandboxFonts,
   prefetchSandboxKatexFontCss,
   SandboxCardFrame,
@@ -296,6 +307,16 @@ export const ReviewerView: React.FC = () => {
   const cardInstanceKey = currentCard
     ? `${currentCard.id}:${sessionStudiedCount}:${currentCardIndex}`
     : '';
+  const cardInstanceKeyRef = useRef<string>(cardInstanceKey);
+  cardInstanceKeyRef.current = cardInstanceKey;
+  const [cardEnterSettledKey, setCardEnterSettledKey] = useState<string>('');
+  const cardEnterSettledRef = useRef<string>('');
+  const settleCardEnterAnimation = useCallback(() => {
+    const activeKey = cardInstanceKeyRef.current;
+    if (!activeKey || cardEnterSettledRef.current === activeKey) return;
+    cardEnterSettledRef.current = activeKey;
+    setCardEnterSettledKey(activeKey);
+  }, []);
   const cardEnterTrackerRef = useRef<{ key: string; alt: boolean }>({
     key: cardInstanceKey,
     alt: false,
@@ -306,9 +327,12 @@ export const ReviewerView: React.FC = () => {
       alt: !cardEnterTrackerRef.current.alt,
     };
   }
-  const cardEnterClass = cardEnterTrackerRef.current.alt
-    ? 'ui-card-enter-alt'
-    : 'ui-card-enter';
+  const cardEnterClass =
+    cardEnterSettledKey === cardInstanceKey
+      ? ''
+      : cardEnterTrackerRef.current.alt
+      ? 'ui-card-enter-alt'
+      : 'ui-card-enter';
 
   useEffect(() => {
     if (!currentCard || (!compatMode && !currentCard.needsSandbox)) return;
@@ -351,7 +375,14 @@ export const ReviewerView: React.FC = () => {
   const swipeAttemptSeqRef = useRef<number>(0);
   const answerInFlightRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
-  const springTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const springCleanupRef = useRef<(() => void) | null>(null);
+  const cancelPendingSpringCleanup = useCallback(() => {
+    if (springCleanupRef.current) {
+      const cleanup = springCleanupRef.current;
+      springCleanupRef.current = null;
+      cleanup();
+    }
+  }, []);
   const wheelSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nativeWatchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragRafRef = useRef<number | null>(null);
@@ -376,6 +407,112 @@ export const ReviewerView: React.FC = () => {
     lastLightboxTargetRef.current = lightboxTarget;
   }
   const lightboxPresence = usePresence(Boolean(lightboxTarget), 140);
+
+  // Full-stage translucent scratchpad state (persists pen prefs across sessions; auto-clears & exits on next card)
+  const initialScratchpadPrefsRef = useRef<ReturnType<typeof loadScratchpadPrefs> | null>(null);
+  if (initialScratchpadPrefsRef.current === null) {
+    initialScratchpadPrefsRef.current = loadScratchpadPrefs();
+  }
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const [scratchpadTool, setScratchpadTool] = useState<ScratchpadTool>(
+    initialScratchpadPrefsRef.current.tool
+  );
+  const [scratchpadColor, setScratchpadColor] = useState<ScratchpadColorId>(
+    initialScratchpadPrefsRef.current.colorId
+  );
+  const [scratchpadSize, setScratchpadSize] = useState<ScratchpadSizeId>(
+    initialScratchpadPrefsRef.current.sizeId
+  );
+  const lastDrawToolRef = useRef<'pen' | 'highlighter'>(initialScratchpadPrefsRef.current.tool);
+
+  useEffect(() => {
+    if (scratchpadTool === 'pen' || scratchpadTool === 'highlighter') {
+      lastDrawToolRef.current = scratchpadTool;
+    }
+    saveScratchpadPrefs({
+      tool: lastDrawToolRef.current,
+      colorId: scratchpadColor,
+      sizeId: scratchpadSize,
+    });
+  }, [scratchpadTool, scratchpadColor, scratchpadSize]);
+  const [scratchpadHistory, setScratchpadHistory] = useState<{
+    past: ScratchpadStroke[][];
+    present: ScratchpadStroke[];
+    future: ScratchpadStroke[][];
+  }>({ past: [], present: [], future: [] });
+
+  const handleScratchpadCommitStroke = useCallback((stroke: ScratchpadStroke) => {
+    setScratchpadHistory((prev) => ({
+      past: [...prev.past.slice(-39), prev.present],
+      present: [...prev.present, stroke],
+      future: [],
+    }));
+  }, []);
+
+  const handleScratchpadEraseStrokeIds = useCallback((ids: number[]) => {
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    setScratchpadHistory((prev) => {
+      const nextPresent = prev.present.filter((s) => !idSet.has(s.id));
+      if (nextPresent.length === prev.present.length) return prev;
+      return {
+        past: [...prev.past.slice(-39), prev.present],
+        present: nextPresent,
+        future: [],
+      };
+    });
+  }, []);
+
+  const handleScratchpadUndo = useCallback(() => {
+    setScratchpadHistory((prev) => {
+      if (prev.past.length === 0) return prev;
+      const previous = prev.past[prev.past.length - 1];
+      return {
+        past: prev.past.slice(0, -1),
+        present: previous,
+        future: [prev.present, ...prev.future.slice(0, 39)],
+      };
+    });
+  }, []);
+
+  const handleScratchpadRedo = useCallback(() => {
+    setScratchpadHistory((prev) => {
+      if (prev.future.length === 0) return prev;
+      const next = prev.future[0];
+      return {
+        past: [...prev.past.slice(-39), prev.present],
+        present: next,
+        future: prev.future.slice(1),
+      };
+    });
+  }, []);
+
+  const handleScratchpadClear = useCallback(() => {
+    setScratchpadHistory((prev) => {
+      if (prev.present.length === 0) return prev;
+      return {
+        past: [...prev.past.slice(-39), prev.present],
+        present: [],
+        future: [],
+      };
+    });
+  }, []);
+
+  const toggleScratchpad = useCallback(() => {
+    setScratchpadOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setAppState({ inspectorOpen: false });
+      }
+      return next;
+    });
+  }, []);
+
+  // Auto-exit scratchpad and clear strokes whenever advancing to a different card
+  useEffect(() => {
+    setScratchpadOpen(false);
+    setScratchpadHistory({ past: [], present: [], future: [] });
+  }, [currentCard?.id]);
 
   const audioPopoverId = useId();
   const autoFrontSwitchId = useId();
@@ -484,10 +621,7 @@ export const ReviewerView: React.FC = () => {
       clearTimeout(swipeTimerRef.current);
       swipeTimerRef.current = null;
     }
-    if (springTimerRef.current) {
-      clearTimeout(springTimerRef.current);
-      springTimerRef.current = null;
-    }
+    cancelPendingSpringCleanup();
     if (wheelSilenceTimerRef.current) {
       clearTimeout(wheelSilenceTimerRef.current);
       wheelSilenceTimerRef.current = null;
@@ -617,10 +751,7 @@ export const ReviewerView: React.FC = () => {
       dragRafRef.current = null;
     }
     pendingPoseRef.current = null;
-    if (springTimerRef.current) {
-      clearTimeout(springTimerRef.current);
-      springTimerRef.current = null;
-    }
+    cancelPendingSpringCleanup();
     const shell = cardShellRef.current;
     if (shell) {
       shell.classList.remove('reviewer-card-dragging', 'reviewer-card-spring-back');
@@ -630,7 +761,7 @@ export const ReviewerView: React.FC = () => {
       shell.dataset.swipeThreshold = 'false';
     }
     clearDragOverlaysDom(false);
-  }, [clearDragOverlaysDom]);
+  }, [cancelPendingSpringCleanup, clearDragOverlaysDom]);
 
   const applyPoseToDom = useCallback(
     (pose: SwipeVisualPose, flipped: boolean) => {
@@ -641,7 +772,8 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
-      shell.classList.remove('ui-card-enter', 'reviewer-card-spring-back');
+      settleCardEnterAnimation();
+      shell.classList.remove('ui-card-enter', 'ui-card-enter-alt', 'reviewer-card-spring-back');
       shell.classList.add('reviewer-card-dragging');
       shell.dataset.swipeAxis = pose.axis;
       shell.dataset.swipeDir = pose.direction || 'none';
@@ -734,7 +866,7 @@ export const ReviewerView: React.FC = () => {
         clearDragOverlaysDom(false);
       }
     },
-    [clearDragOverlaysDom, resetDragDomImmediate]
+    [clearDragOverlaysDom, resetDragDomImmediate, settleCardEnterAnimation]
   );
 
   const startSpringBackDom = useCallback(() => {
@@ -743,9 +875,11 @@ export const ReviewerView: React.FC = () => {
       dragRafRef.current = null;
     }
     pendingPoseRef.current = null;
+    settleCardEnterAnimation();
+    cancelPendingSpringCleanup();
     const shell = cardShellRef.current;
     if (shell) {
-      shell.classList.remove('reviewer-card-dragging', 'ui-card-enter');
+      shell.classList.remove('reviewer-card-dragging', 'ui-card-enter', 'ui-card-enter-alt');
       shell.classList.add('reviewer-card-spring-back');
       shell.dataset.swipeAxis = 'idle';
       shell.dataset.swipeDir = 'none';
@@ -769,12 +903,10 @@ export const ReviewerView: React.FC = () => {
       pill.dataset.visible = 'false';
       pill.dataset.ready = 'false';
     }
-    if (springTimerRef.current) clearTimeout(springTimerRef.current);
-    springTimerRef.current = setTimeout(() => {
-      springTimerRef.current = null;
+    const finishSpringBack = () => {
       const s = cardShellRef.current;
       if (s) {
-        s.classList.remove('reviewer-card-spring-back');
+        s.classList.remove('reviewer-card-spring-back', 'ui-card-enter', 'ui-card-enter-alt');
         s.style.transform = '';
       }
       if (stampGoodRef.current) {
@@ -785,8 +917,33 @@ export const ReviewerView: React.FC = () => {
         stampAgainRef.current.style.visibility = 'hidden';
         stampAgainRef.current.dataset.visible = 'false';
       }
-    }, SPRING_BACK_DURATION_MS);
-  }, []);
+    };
+    if (!shell || reducedMotionRef.current) {
+      finishSpringBack();
+      return;
+    }
+    let settled = false;
+    const onTransitionEnd = (ev: TransitionEvent) => {
+      if (ev.target !== shell || ev.propertyName !== 'transform') return;
+      complete();
+    };
+    const detach = () => {
+      shell.removeEventListener('transitionend', onTransitionEnd);
+      clearTimeout(fallbackTimer);
+    };
+    const complete = () => {
+      if (settled) return;
+      settled = true;
+      detach();
+      if (springCleanupRef.current === detach) {
+        springCleanupRef.current = null;
+      }
+      finishSpringBack();
+    };
+    const fallbackTimer = setTimeout(complete, SPRING_BACK_DURATION_MS + 60);
+    shell.addEventListener('transitionend', onTransitionEnd);
+    springCleanupRef.current = detach;
+  }, [cancelPendingSpringCleanup, settleCardEnterAnimation]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -876,10 +1033,7 @@ export const ReviewerView: React.FC = () => {
         })();
         return;
       }
-      if (springTimerRef.current) {
-        clearTimeout(springTimerRef.current);
-        springTimerRef.current = null;
-      }
+      cancelPendingSpringCleanup();
       if (!fromGesture) {
         resetDragDomImmediate();
       } else if (dockFooterRef.current) {
@@ -1178,10 +1332,7 @@ export const ReviewerView: React.FC = () => {
       });
       if (!res.handled) return;
       preventDefault?.();
-      if (springTimerRef.current) {
-        clearTimeout(springTimerRef.current);
-        springTimerRef.current = null;
-      }
+      cancelPendingSpringCleanup();
       pendingPoseRef.current = res.pose;
       if (dragRafRef.current === null) {
         dragRafRef.current = requestAnimationFrame(flushDragFrame);
@@ -1365,10 +1516,7 @@ export const ReviewerView: React.FC = () => {
         clearTimeout(nativeWatchdogTimerRef.current);
         nativeWatchdogTimerRef.current = null;
       }
-      if (springTimerRef.current) {
-        clearTimeout(springTimerRef.current);
-        springTimerRef.current = null;
-      }
+      cancelPendingSpringCleanup();
       if (dragRafRef.current !== null) {
         cancelAnimationFrame(dragRafRef.current);
         dragRafRef.current = null;
@@ -1640,6 +1788,18 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        closePopoverEl(audioPopoverRef.current);
+        closePopoverEl(displayPopoverRef.current);
+        closePopoverEl(flagPopoverRef.current);
+        setAudioPopoverOpen(false);
+        setDisplayPopoverOpen(false);
+        setFlagPopoverOpen(false);
+        toggleScratchpad();
+        return;
+      }
+
       if (e.key === 'Escape') {
         e.preventDefault();
         const audioNativeOpen = Boolean(audioPopoverRef.current?.matches?.(':popover-open'));
@@ -1647,6 +1807,8 @@ export const ReviewerView: React.FC = () => {
         const flagNativeOpen = Boolean(flagPopoverRef.current?.matches?.(':popover-open'));
         if (lightboxTarget) {
           setLightboxTarget(null);
+        } else if (scratchpadOpen) {
+          setScratchpadOpen(false);
         } else if (audioPopoverOpen || audioNativeOpen) {
           closePopoverEl(audioPopoverRef.current);
           setAudioPopoverOpen(false);
@@ -1691,9 +1853,21 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+        if (scratchpadOpen) {
+          e.preventDefault();
+          handleScratchpadRedo();
+          return;
+        }
+      }
+
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        appActions.undoLastReview();
+        if (scratchpadOpen) {
+          handleScratchpadUndo();
+        } else {
+          appActions.undoLastReview();
+        }
         return;
       }
 
@@ -1705,6 +1879,7 @@ export const ReviewerView: React.FC = () => {
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
         e.preventDefault();
+        setScratchpadOpen(false);
         setAppState((prev) => ({ inspectorOpen: !prev.inspectorOpen }));
         return;
       }
@@ -1815,6 +1990,10 @@ export const ReviewerView: React.FC = () => {
     reviewStageWidth,
     triggerRateWithSwipe,
     zenMode,
+    scratchpadOpen,
+    toggleScratchpad,
+    handleScratchpadUndo,
+    handleScratchpadRedo,
   ]);
 
   useEffect(() => {
@@ -2197,7 +2376,7 @@ export const ReviewerView: React.FC = () => {
         <main className="reviewer-complete-main">
           <article className={`reviewer-card-shell reviewer-complete-card ui-card-enter rounded-[24px] border ${cardContainerSurface}`}>
             {hasIllustrationPack(accentColor, showIllustrations) ? (
-              <CelebrationIllustration accentColor={accentColor} isDark={isDark} />
+              <CelebrationIllustration accentColor={accentColor} isDark={isDark} animated />
             ) : (
               <div
                 aria-hidden="true"
@@ -3283,7 +3462,13 @@ export const ReviewerView: React.FC = () => {
           <div className="min-w-0">
             <div className="text-[14px] font-semibold tracking-tight flex items-center gap-2 flex-wrap">
               <span className="truncate">{inlineEditing ? t('editCardTitle') : currentCard.deckName}</span>
-              {renderSessionBadges()}
+              {!inlineEditing && scratchpadOpen ? (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--brand-soft)] text-[var(--brand-text)] shrink-0">
+                  {t('scratchpadBadge')}
+                </span>
+              ) : (
+                renderSessionBadges()
+              )}
             </div>
             <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 tabular-nums truncate">
               {inlineEditing
@@ -3330,6 +3515,25 @@ export const ReviewerView: React.FC = () => {
                 {t('saveChangesBtn')}
               </button>
             </div>
+          ) : scratchpadOpen ? (
+            <ScratchpadToolbar
+              tool={scratchpadTool}
+              colorId={scratchpadColor}
+              sizeId={scratchpadSize}
+              canUndo={scratchpadHistory.past.length > 0}
+              canRedo={scratchpadHistory.future.length > 0}
+              hasStrokes={scratchpadHistory.present.length > 0}
+              isDark={isDark}
+              brandHex={brandHex}
+              onSelectTool={setScratchpadTool}
+              onSelectColor={setScratchpadColor}
+              onSelectSize={setScratchpadSize}
+              onUndo={handleScratchpadUndo}
+              onRedo={handleScratchpadRedo}
+              onClear={handleScratchpadClear}
+              onClose={() => setScratchpadOpen(false)}
+              t={t}
+            />
           ) : (
             <>
               <div
@@ -3586,6 +3790,26 @@ export const ReviewerView: React.FC = () => {
                     </button>
                   </Tooltip>
 
+                  <Tooltip variant="compact" content={t('scratchpadTitle')} shortcut="Cmd D" side="bottom">
+                    <button
+                      type="button"
+                      data-toolbar-item="true"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={toggleScratchpad}
+                      aria-label={t('scratchpadTitle')}
+                      aria-pressed={scratchpadOpen}
+                      className={`reviewer-toolbar-btn w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer transition-colors relative ${headerBtnSurface}`}
+                    >
+                      <ScratchpadIcon />
+                      {scratchpadHistory.present.length > 0 && (
+                        <span
+                          className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-[var(--brand)]"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  </Tooltip>
+
                   <Tooltip variant="compact" content={t('editCardTitle')} shortcut="E" side="bottom">
                     <button
                       type="button"
@@ -3746,6 +3970,15 @@ export const ReviewerView: React.FC = () => {
                 data-swipe-axis="idle"
                 data-swipe-dir="none"
                 data-swipe-threshold="false"
+                onAnimationEnd={(e) => {
+                  if (
+                    e.target === e.currentTarget &&
+                    (e.animationName === 'reviewer-card-stack-rise' ||
+                      e.animationName === 'reviewer-card-stack-rise-alt')
+                  ) {
+                    settleCardEnterAnimation();
+                  }
+                }}
                 onClick={handleCardMediaClick}
                 onDoubleClick={(e) => {
                   if (inlineEditing || isTypingTarget(e.target)) {
@@ -4532,6 +4765,30 @@ export const ReviewerView: React.FC = () => {
                 </button>
               </Tooltip>
 
+              <Tooltip variant="compact" content={t('scratchpadTitle')} shortcut="Cmd D" side="bottom">
+                <button
+                  type="button"
+                  data-toolbar-item="true"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={toggleScratchpad}
+                  aria-label={t('scratchpadTitle')}
+                  aria-pressed={scratchpadOpen}
+                  className={`reviewer-toolbar-btn h-8 w-full rounded-lg border flex items-center justify-center cursor-pointer transition-colors relative ${
+                    scratchpadOpen
+                      ? 'bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--brand-text)]'
+                      : headerBtnSurface
+                  }`}
+                >
+                  <ScratchpadIcon />
+                  {!scratchpadOpen && scratchpadHistory.present.length > 0 && (
+                    <span
+                      className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-[var(--brand)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              </Tooltip>
+
               <Tooltip variant="compact" content={t('editCardTitle')} shortcut="E" side="bottom">
                 <button
                   type="button"
@@ -4883,6 +5140,7 @@ export const ReviewerView: React.FC = () => {
                     onClick={() => {
                       setConfirmingForget(false);
                       setConfirmingDelete(false);
+                      setAppState({ inspectorOpen: false });
                       appActions.snoozeCurrentReviewCard();
                     }}
                     aria-label={t('skipCard30mBtn')}
@@ -5177,6 +5435,29 @@ export const ReviewerView: React.FC = () => {
         {cardStageMainNode}
         {!isSideDock && bottomFooterNode}
         {!isSideDock && inspectorDrawerNode}
+        <ReviewerScratchpadOverlay
+          open={scratchpadOpen && !inlineEditing}
+          strokes={scratchpadHistory.present}
+          tool={scratchpadTool}
+          colorId={scratchpadColor}
+          sizeId={scratchpadSize}
+          isDark={isDark}
+          brandHex={brandHex}
+          showInlineToolbar={isSideDock}
+          canUndo={scratchpadHistory.past.length > 0}
+          canRedo={scratchpadHistory.future.length > 0}
+          scrollContainerRef={stageScrollRef}
+          onCommitStroke={handleScratchpadCommitStroke}
+          onEraseStrokeIds={handleScratchpadEraseStrokeIds}
+          onSelectTool={setScratchpadTool}
+          onSelectColor={setScratchpadColor}
+          onSelectSize={setScratchpadSize}
+          onUndo={handleScratchpadUndo}
+          onRedo={handleScratchpadRedo}
+          onClear={handleScratchpadClear}
+          onClose={() => setScratchpadOpen(false)}
+          t={t}
+        />
       </div>
 
       {isSideDock && sideControlRailNode}
