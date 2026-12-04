@@ -766,6 +766,9 @@ class DeckService:
                     "tipsHiddenOn": str(cfg.get("dashboard_tips_hidden_on") or "").strip(),
                     "analyticsEnabled": bool(cfg.get("analytics_enabled", True)),
                     "answerButtonMode": str(cfg.get("answer_button_mode") or "binary"),
+                    "showReviewRatingToast": self._coerce_bool(
+                        cfg.get("show_review_rating_toast", True), True
+                    ),
                     "autoPlayFrontAudio": auto_play_front_audio,
                     "autoPlayBackAudio": auto_play_back_audio,
                     "reviewStageWidth": review_stage_width,

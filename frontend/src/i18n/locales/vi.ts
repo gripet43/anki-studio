@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "Hiển thị nguyên tắc học tập cạnh tiêu đề bộ thẻ; tắt sẽ ẩn vĩnh viễn cho đến khi bạn bật lại tại đây.",
   settingsAnswerButtonsTitle: "Nút trả lời",
   settingsAnswerButtonsSub: "Chế độ đơn giản (Lại + Tốt) giảm quyết định mỗi thẻ. Người quen Anki có thể dùng lại 4 nút gốc.",
+  settingsReviewRatingToastTitle: "Hiện phản hồi sau khi chấm điểm",
+  settingsReviewRatingToastSub: "Hiển thị mức đánh giá và khoảng thời gian dự kiến sau khi trả lời; tắt để ẩn thông báo.",
   answerButtonsBinary: "Đơn giản (2 nút)",
   answerButtonsFour: "Gốc (4 nút)",
   tipShuffle: "Mẹo khác",

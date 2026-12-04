@@ -1917,6 +1917,22 @@ assert(
   'Item #69: Minimalist Zen Mode must expose its entry in the hero action bar (with low-energy entry hidden), include Roji threshold, Ensō ritual, SSR-safe Zen audio, isolate ZenHomeView/ZenReviewView without FSRS intervals or raw .closest(), guard Cmd+Z against Shift, avoid backdrop-filter on Zen overlays/popovers for Windows ANGLE stability, and emit compiled CSS'
 );
 
+// Item #70: 答题设置「评分后显示提示」开关与前后端偏好持久化、Toast 门控联查守卫
+assert(
+  pycmdSrc.includes('showReviewRatingToast?: boolean') &&
+    storeSrc.includes('showReviewRatingToast: true') &&
+    storeSrc.includes('state.showReviewRatingToast') &&
+    settingsSrc.includes('showReviewRatingToast: e.target.checked') &&
+    settingsSrc.includes("t('settingsReviewRatingToastTitle')") &&
+    routerPySrc.includes('"showReviewRatingToast"') &&
+    routerPySrc.includes('show_review_rating_toast') &&
+    deckSrc.includes('show_review_rating_toast') &&
+    translationsSrc.includes('settingsReviewRatingToastTitle: "评分后显示提示"') &&
+    jsBundle.includes('showReviewRatingToast') &&
+    jsBundle.includes('settingsReviewRatingToastTitle'),
+  'Item #70: Post-rating toast preference must wire through store default/gate, SettingsModal switch, bridge get/save, Python persistence, i18n, and built web/ bundle (rebuild with `cd frontend && npm run build`)'
+);
+
 assert(
   librarySrc.includes('libraryLoadingMore') &&
     librarySrc.includes('aria-busy={libraryLoadingMore}') &&

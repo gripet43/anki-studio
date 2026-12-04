@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "在「我的牌組」標題旁輪播學習原則；關閉後將永久隱藏，直到在此重新開啟。",
   settingsAnswerButtonsTitle: "答題按鈕",
   settingsAnswerButtonsSub: "預設的簡潔模式是「重來 + 良好」，減少每次答題的決策負擔；習慣原生 1–4 鍵的使用者可切回四按鈕。",
+  settingsReviewRatingToastTitle: "評分後顯示提示",
+  settingsReviewRatingToastSub: "選擇「遺忘」「困難」「良好」「簡單」後顯示評分名稱與預計間隔；關閉後不再顯示提示。",
   answerButtonsBinary: "簡潔雙按鈕",
   answerButtonsFour: "原生四按鈕",
   tipShuffle: "換一條",

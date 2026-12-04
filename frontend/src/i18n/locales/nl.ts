@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "Toont leerprincipes naast de set-titel; uitschakelen verbergt ze permanent tot je ze hier weer inschakelt.",
   settingsAnswerButtonsTitle: "Antwoordknoppen",
   settingsAnswerButtonsSub: "De eenvoudige modus (Opnieuw + Goed) vermindert beslissingen per kaart. Wie van Anki komt, kan de vier native knoppen kiezen.",
+  settingsReviewRatingToastTitle: "Beoordelingsfeedback tonen",
+  settingsReviewRatingToastSub: "Toont na het beoordelen de beoordeling en het verwachte interval; schakel uit om de melding te verbergen.",
   answerButtonsBinary: "Eenvoudig (2 knoppen)",
   answerButtonsFour: "Native (4 knoppen)",
   tipShuffle: "Andere tip",

@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "Показывает принципы учёбы рядом с заголовком колод; при выключении советы скрываются навсегда, пока не включите их здесь снова.",
   settingsAnswerButtonsTitle: "Кнопки ответа",
   settingsAnswerButtonsSub: "Простой режим (Снова + Хорошо) уменьшает число решений на карточку. Привыкшие к Anki могут вернуть нативные четыре кнопки.",
+  settingsReviewRatingToastTitle: "Показывать отзыв после оценки",
+  settingsReviewRatingToastSub: "Показывает оценку и ожидаемый интервал после ответа; отключите, чтобы скрыть уведомление.",
   answerButtonsBinary: "Простой (2 кнопки)",
   answerButtonsFour: "Нативный (4 кнопки)",
   tipShuffle: "Другой совет",

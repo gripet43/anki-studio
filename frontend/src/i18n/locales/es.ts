@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "Muestra principios de estudio junto al título de mazos; al desactivarlo permanecerán ocultos hasta que vuelvas a activarlo aquí.",
   settingsAnswerButtonsTitle: "Botones de respuesta",
   settingsAnswerButtonsSub: "El modo simple (Otra vez + Bien) reduce las decisiones por tarjeta. Quien viene de Anki puede usar los cuatro botones nativos.",
+  settingsReviewRatingToastTitle: "Mostrar comentarios de valoración",
+  settingsReviewRatingToastSub: "Muestra la valoración y el intervalo previsto tras calificar; desactívalo para ocultar el aviso.",
   answerButtonsBinary: "Simple (2 botones)",
   answerButtonsFour: "Nativo (4 botones)",
   tipShuffle: "Otro consejo",

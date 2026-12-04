@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "「マイデッキ」見出しの横で学習原則を表示します。オフにするとここで再びオンにするまで非表示になります。",
   settingsAnswerButtonsTitle: "回答ボタン",
   settingsAnswerButtonsSub: "既定のシンプル表示は「もう一度 + 良い」で、毎回の判断を減らします。Anki から来た方はネイティブの4ボタンに切り替えられます。",
+  settingsReviewRatingToastTitle: "評価後の通知を表示",
+  settingsReviewRatingToastSub: "回答後に評価名と予測間隔を表示します。オフにすると通知が表示されません。",
   answerButtonsBinary: "シンプル（2つ）",
   answerButtonsFour: "ネイティブ（4つ）",
   tipShuffle: "別のヒント",

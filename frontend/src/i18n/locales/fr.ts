@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "Affiche des principes d’étude à côté du titre des paquets ; la désactivation les masque définitivement jusqu’à réactivation ici.",
   settingsAnswerButtonsTitle: "Boutons de réponse",
   settingsAnswerButtonsSub: "Le mode simple (Encore + Bien) réduit les décisions à chaque carte. Les habitués d’Anki peuvent revenir aux quatre boutons natifs.",
+  settingsReviewRatingToastTitle: "Afficher le retour d’évaluation",
+  settingsReviewRatingToastSub: "Affiche l’évaluation et l’intervalle prévu après la notation ; désactivez pour masquer la notification.",
   answerButtonsBinary: "Simple (2 boutons)",
   answerButtonsFour: "Natif (4 boutons)",
   tipShuffle: "Autre astuce",

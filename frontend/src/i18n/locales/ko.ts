@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "「내 덱」제목 옆에서 학습 원칙을 순환 표시합니다. 끄면 여기서 다시 켤 때까지 표시되지 않습니다.",
   settingsAnswerButtonsTitle: "답변 버튼",
   settingsAnswerButtonsSub: "기본은 「다시 + 좋음」 두 버튼으로 카드마다 결정 부담을 줄입니다. Anki에서 오신 분은 네이티브 4버튼으로 바꿀 수 있습니다.",
+  settingsReviewRatingToastTitle: "평가 후 알림 표시",
+  settingsReviewRatingToastSub: "답변 후 평가 이름과 예상 간격을 표시합니다. 끄면 알림이 표시되지 않습니다.",
   answerButtonsBinary: "간단 2버튼",
   answerButtonsFour: "네이티브 4버튼",
   tipShuffle: "다른 팁",
