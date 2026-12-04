@@ -8,6 +8,7 @@ import {
   Tooltip,
 } from '../common/Tooltip';
 import { useCountUp } from '../../hooks/useCountUp';
+import { useShortcutLabel } from '../../hooks/useShortcutLabel';
 import {
   formatFullDateWithWeekday,
   formatMonthDayWithWeekday,
@@ -94,6 +95,7 @@ export const DashboardView: React.FC = () => {
 
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
+  const zenShortcut = useShortcutLabel('workspace.toggle_zen');
 
   // Item #3: Interactive Floating Tooltips for Heatmap & Weekly Rhythm
   const [hoveredHeatmapCell, setHoveredHeatmapCell] = useState<{
@@ -321,7 +323,7 @@ export const DashboardView: React.FC = () => {
   }, [dashboard.vacation?.startDate, dashboard.vacation?.endDate, resolvedLang]);
 
   const renderZenModeIconBtn = (extraClass = '') => (
-    <Tooltip variant="compact" content={t('zenModeTooltip')} shortcut="Cmd Shift Z">
+    <Tooltip variant="compact" content={t('zenModeTooltip')} shortcut={zenShortcut}>
       <button
         type="button"
         aria-label={t('zenModeBtn')}

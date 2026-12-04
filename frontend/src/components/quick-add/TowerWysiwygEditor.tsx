@@ -7,7 +7,7 @@ import {
   AlignRightIcon,
   CheckIcon,
 } from '../common/Icons';
-import { useAppStore } from '../../stores/useAppStore';
+import { getAppState, useAppStore } from '../../stores/useAppStore';
 import { resolveMediaInHtml } from '../../utils/mediaUrl';
 import {
   tableBodyCellStyle,
@@ -16,6 +16,8 @@ import {
 } from '../../utils/editorTable';
 import { serializeFromWysiwyg } from '../../utils/wysiwygField';
 import type { ClozeGroupingMode } from '../../utils/clozeMode';
+import { matchesActionShortcut } from '../../utils/shortcuts';
+import { useShortcutLabel } from '../../hooks/useShortcutLabel';
 
 export interface TowerWysiwygEditorProps {
   label: string;
@@ -1961,19 +1963,30 @@ export const TowerWysiwygEditor: React.FC<TowerWysiwygEditorProps> = ({
       return;
     }
 
-    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
+    const state = getAppState();
+    const matches = (actionId: 'editor.cloze' | 'editor.bold' | 'editor.italic') =>
+      matchesActionShortcut(
+        e.nativeEvent,
+        actionId,
+        state.shortcuts,
+        state.followNativeShortcuts,
+        state.nativeShortcuts,
+        state.envInfo.platform
+      );
+
+    if (matches('editor.cloze')) {
       e.preventDefault();
       insertClozeBadge(e.altKey);
       return;
     }
 
-    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'b') {
+    if (matches('editor.bold')) {
       e.preventDefault();
       execCmd('bold');
       return;
     }
 
-    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'i') {
+    if (matches('editor.italic')) {
       e.preventDefault();
       execCmd('italic');
       return;
@@ -2193,10 +2206,10 @@ export const TowerWysiwygEditor: React.FC<TowerWysiwygEditorProps> = ({
   const iconBtnClass = `h-7 w-7 rounded flex items-center justify-center transition-colors cursor-pointer text-[#6E6E73] hover:text-[#1D1D1F] dark:text-[#8E8E93] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10`;
   const activeIconBtnClass = `bg-[var(--brand-soft)] !text-[var(--brand-text)]`;
 
-  const boldShortcutStr = formatShortcut('Cmd+B', envInfo.platform);
-  const italicShortcutStr = formatShortcut('Cmd+I', envInfo.platform);
-  const clozeShortcutStr = formatShortcut('Cmd+Shift+C', envInfo.platform);
-  const saveShortcutStr = formatShortcut('Cmd+Enter', envInfo.platform);
+  const boldShortcutStr = useShortcutLabel('editor.bold');
+  const italicShortcutStr = useShortcutLabel('editor.italic');
+  const clozeShortcutStr = useShortcutLabel('editor.cloze');
+  const saveShortcutStr = useShortcutLabel('editor.save');
   const pasteShortcutStr = formatShortcut('Cmd+V', envInfo.platform);
 
   return (
@@ -2362,7 +2375,7 @@ export const TowerWysiwygEditor: React.FC<TowerWysiwygEditorProps> = ({
             <span className="w-[1px] h-3.5 bg-black/10 dark:bg-white/10 mx-1" />
 
             {/* Bold */}
-            <Tooltip variant="compact" content={t('editorToolBoldLabel')} shortcut="Cmd+B">
+            <Tooltip variant="compact" content={t('editorToolBoldLabel')} shortcut={boldShortcutStr}>
               <button
                 type="button"
                 tabIndex={-1}
@@ -2377,7 +2390,7 @@ export const TowerWysiwygEditor: React.FC<TowerWysiwygEditorProps> = ({
             </Tooltip>
 
             {/* Italic */}
-            <Tooltip variant="compact" content={t('editorToolItalicLabel')} shortcut="Cmd+I">
+            <Tooltip variant="compact" content={t('editorToolItalicLabel')} shortcut={italicShortcutStr}>
               <button
                 type="button"
                 tabIndex={-1}
@@ -2691,7 +2704,7 @@ export const TowerWysiwygEditor: React.FC<TowerWysiwygEditorProps> = ({
 
             {/* Anki Cloze Pill Button */}
             {showCloze && (
-              <Tooltip variant="compact" content={t('clozeShortcutLabel')} shortcut="Cmd+Shift+C">
+              <Tooltip variant="compact" content={t('clozeShortcutLabel')} shortcut={clozeShortcutStr}>
                 <button
                   type="button"
                   tabIndex={-1}

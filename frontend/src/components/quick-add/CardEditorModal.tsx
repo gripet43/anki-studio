@@ -11,10 +11,12 @@ import {
 } from '../common/Icons';
 import { usePresence } from '../../hooks/usePresence';
 import { formatShortcut, translate } from '../../i18n/translations';
-import { appActions, LibraryCardItem, ReviewCardItem, setAppState, showToast, useAppStore } from '../../stores/useAppStore';
+import { appActions, getAppState, LibraryCardItem, ReviewCardItem, setAppState, showToast, useAppStore } from '../../stores/useAppStore';
 import { renderMathAndRichHtml } from '../../utils/mathRenderer';
 import { extractMediaBaseUrlFromHtml, resolveMediaInHtml } from '../../utils/mediaUrl';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
+import { useShortcutLabel } from '../../hooks/useShortcutLabel';
+import { matchesActionShortcut } from '../../utils/shortcuts';
 import {
   IMAGE_OCCLUSION_AUTHORING_ENABLED,
   isImageOcclusionNote,
@@ -191,7 +193,7 @@ export const CardEditorModal: React.FC = () => {
     translate(resolvedLang, key, params);
   // 正面输入框的占位提示里带挖空快捷键，必须随平台走（macOS `Cmd` / Windows·Linux `Ctrl`）。
   // 16 个语言包里该文案统一写成 `{shortcut}`，由这里注入，避免任何一端再写死 Cmd。
-  const clozeShortcutStr = formatShortcut('Cmd+Shift+C', envInfo.platform);
+  const clozeShortcutStr = useShortcutLabel('editor.cloze');
 
   const isEditMode = Boolean(editingCardData);
 
@@ -996,7 +998,15 @@ export const CardEditorModal: React.FC = () => {
   };
 
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    const state = getAppState();
+    if (matchesActionShortcut(
+      e.nativeEvent,
+      'editor.save',
+      state.shortcuts,
+      state.followNativeShortcuts,
+      state.nativeShortcuts,
+      state.envInfo.platform
+    )) {
       e.preventDefault();
       handleSubmit();
       return;

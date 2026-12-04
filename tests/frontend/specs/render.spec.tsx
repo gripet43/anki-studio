@@ -940,7 +940,8 @@ test('SettingsModal enforces ARIA tablist semantics, de-noised tabs, schematics,
     // 3. Shortcuts tab
     setAppState({ settingsInitialTab: 'shortcuts' });
     const scHtml = render(React.createElement(SettingsModal));
-    ok(scHtml.includes('<dl'), 'expected semantic description list for shortcuts');
+    ok(scHtml.includes('录制快捷键'), 'expected shortcut recorder controls');
+    ok(scHtml.includes('跟随 Anki 原生快捷键'), 'expected native shortcut synchronization controls');
     ok(scHtml.includes('settings-keycap'), 'expected optically trimmed .settings-keycap keycaps');
     doesNotMatch(scHtml, /<kbd[^>]*>[^<]*遗忘/, 'rating prose must never be wrapped inside <kbd>');
     ok(scHtml.includes('卡片信息') && scHtml.includes('旗标') && scHtml.includes('展开下一条提示'), 'expected complete reviewer shortcut entries');

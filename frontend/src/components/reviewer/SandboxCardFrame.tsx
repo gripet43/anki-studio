@@ -1,9 +1,14 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { callAnki, isAnkiNativeEnv, type SandboxFontSpec } from '../../bridge/pycmd';
-import { appActions } from '../../stores/useAppStore';
+import { appActions, useAppStore } from '../../stores/useAppStore';
 import { KATEX_SANDBOX_LAYOUT_CSS } from '../../utils/katexSandboxCss';
 import { renderLatexForSandboxWithMeta, renderLatexInSandboxHtml } from '../../utils/mathRenderer';
 import { getSandboxPlayAudioFile } from '../../utils/reviewAudio';
+import {
+  getEffectiveShortcuts,
+  normalizeShortcut,
+  SHORTCUT_DEFINITIONS,
+} from '../../utils/shortcuts';
 
 let cachedSandboxKatexFontCss: string | null = null;
 let katexFontCssPromise: Promise<string> | null = null;
@@ -227,6 +232,7 @@ export interface BuildSandboxSrcDocParams {
   dir?: 'ltr' | 'rtl';
   variant?: 'review' | 'preview';
   needsMathJaxFallback?: boolean;
+  forwardedShortcuts?: string[];
 }
 
 export function buildSandboxSrcDoc({
@@ -247,6 +253,7 @@ export function buildSandboxSrcDoc({
   dir,
   variant = 'review',
   needsMathJaxFallback = false,
+  forwardedShortcuts = [],
 }: BuildSandboxSrcDocParams): string {
   const safeCardOrd =
     typeof cardOrd === 'number' && Number.isFinite(cardOrd) && cardOrd >= 1
@@ -1507,31 +1514,48 @@ ${preloadScriptTags}
     }
     var k = e.key;
     var c = e.code || '';
+    var forwardedShortcuts = ${JSON.stringify([...new Set(forwardedShortcuts)])};
+    var keyAliases = {
+      ' ': 'Space', spacebar: 'Space', esc: 'Escape', escape: 'Escape',
+      enter: 'Enter', return: 'Enter', tab: 'Tab', backspace: 'Backspace',
+      delete: 'Delete', plus: 'Plus', '+': 'Plus', equals: 'Equals', '=': 'Equals',
+      minus: 'Minus', '-': 'Minus', _: 'Minus', ')': '0', comma: 'Comma',
+      ',': 'Comma', backslash: 'Backslash', '\\\\': 'Backslash'
+    };
+    function sandboxKeyToken(token) {
+      var rawValue = String(token || '');
+      if (rawValue === ' ') return 'Space';
+      var value = rawValue.trim();
+      var alias = keyAliases[value.toLowerCase()];
+      if (alias) return alias;
+      return value.length === 1 ? value.toUpperCase() : value;
+    }
+    function sandboxEventShortcut(event) {
+      var parts = [];
+      if (event.metaKey) parts.push('Meta');
+      if (event.ctrlKey) parts.push('Ctrl');
+      if (event.altKey) parts.push('Alt');
+      if (event.shiftKey) parts.push('Shift');
+      var codeKey = event.code && event.code.indexOf('Key') === 0
+        ? event.code.slice(3)
+        : event.code && event.code.indexOf('Digit') === 0
+          ? event.code.slice(5)
+          : '';
+      var rawKey = event.key === 'Dead' && codeKey ? codeKey : event.key;
+      parts.push(sandboxKeyToken(rawKey));
+      return parts.join('+');
+    }
+    var shortcutMatch = forwardedShortcuts.indexOf(sandboxEventShortcut(e)) !== -1;
     var isRatingDigit =
       sandboxIsFlipped &&
       !e.metaKey &&
       !e.ctrlKey &&
       (k === '1' || k === '2' || k === '3' || k === '4');
     if (
-      k === ' ' ||
-      k === 'Enter' ||
+      shortcutMatch ||
       k === 'Escape' ||
       k === 'Tab' ||
-      isRatingDigit ||
-      k.toLowerCase() === 'r' ||
-      k.toLowerCase() === 'e' ||
-      (!e.metaKey && !e.ctrlKey && !e.altKey && k.toLowerCase() === 's') ||
-      ((e.metaKey || e.ctrlKey) && (
-        k.toLowerCase() === 'z' ||
-        k.toLowerCase() === 'i' ||
-        /^[0-7]$/.test(k) ||
-        k === '=' ||
-        k === '+' ||
-        k === '-' ||
-        k === '_' ||
-        k === ')' ||
-        c === 'Digit0'
-      ))
+      isRatingDigit
     ) {
       e.preventDefault();
       parent.postMessage({
@@ -1696,6 +1720,21 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   minHeightPx = 280,
   onImageZoom,
 }) => {
+  const { shortcuts, followNativeShortcuts, nativeShortcuts } = useAppStore();
+  const forwardedShortcuts = useMemo(() => {
+    const effectivePlatform = platform || 'mac';
+    return SHORTCUT_DEFINITIONS
+      .filter((definition) => definition.group === 'workspace' || definition.group === 'review')
+      .flatMap((definition) => getEffectiveShortcuts(
+        definition.id,
+        shortcuts,
+        followNativeShortcuts,
+        nativeShortcuts,
+        effectivePlatform
+      ))
+      .map((shortcut) => normalizeShortcut(shortcut, effectivePlatform))
+      .filter(Boolean);
+  }, [shortcuts, followNativeShortcuts, nativeShortcuts, platform]);
   const frameInstanceId = useId();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [frameHeight, setFrameHeight] = useState<number>(minHeightPx);
@@ -1764,6 +1803,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
       dir,
       variant,
       needsMathJaxFallback,
+      forwardedShortcuts,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -1778,6 +1818,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
     dir,
     variant,
     frameInstanceId,
+    forwardedShortcuts,
   ]);
 
   // Smooth height preservation & typed answer reset when advancing to a different card

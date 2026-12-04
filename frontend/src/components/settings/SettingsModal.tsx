@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AnkiStudioLogo } from '../common/AnkiStudioLogo';
 import { Tooltip } from '../common/Tooltip';
 import { SyncStateIcon, SyncVisualState } from '../common/SyncStateIcon';
@@ -49,6 +49,18 @@ import {
   getAccentScale,
   resolveThemeMode,
 } from '../../utils/themeTokens';
+import { useShortcutLabel } from '../../hooks/useShortcutLabel';
+import {
+  eventToShortcut,
+  findNativeShortcutConflicts,
+  findShortcutConflicts,
+  getEffectiveShortcuts,
+  getShortcutDefinition,
+  normalizeShortcut,
+  SHORTCUT_DEFINITIONS,
+  type ShortcutActionId,
+  type ShortcutGroup,
+} from '../../utils/shortcuts';
 import {
   ANKIWEB_ADDON_URL,
   applySupportPromptOutcome,
@@ -62,6 +74,174 @@ type SettingsTab = 'appearance' | 'answer' | 'shortcuts' | 'sync' | 'maintenance
 const Keycap: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <kbd className="settings-keycap">{children}</kbd>
 );
+
+const ShortcutSettingsPanel: React.FC = () => {
+  const {
+    resolvedLang,
+    envInfo,
+    shortcuts,
+    followNativeShortcuts,
+    nativeShortcuts,
+  } = useAppStore();
+  const [recordingAction, setRecordingAction] = useState<ShortcutActionId | null>(null);
+  const t = (key: any, params?: Record<string, string | number>) =>
+    translate(resolvedLang, key, params);
+  const platform = envInfo.platform;
+  const conflicts = useMemo(
+    () => findShortcutConflicts(shortcuts, followNativeShortcuts, nativeShortcuts, platform),
+    [shortcuts, followNativeShortcuts, nativeShortcuts, platform]
+  );
+
+  const saveBinding = (actionId: ShortcutActionId, nextKeys: string[] | null) => {
+    const nextShortcuts = { ...shortcuts };
+    if (nextKeys === null) delete nextShortcuts[actionId];
+    else nextShortcuts[actionId] = nextKeys;
+    void appActions.updatePreferences({
+      shortcuts: nextShortcuts,
+      followNativeShortcuts: followNativeShortcuts.filter((id) => id !== actionId),
+    });
+  };
+
+  const restoreDefault = (actionId: ShortcutActionId) => {
+    const nextShortcuts = { ...shortcuts };
+    delete nextShortcuts[actionId];
+    void appActions.updatePreferences({
+      shortcuts: nextShortcuts,
+      followNativeShortcuts: followNativeShortcuts.filter((id) => id !== actionId),
+    });
+  };
+
+  const groups: Array<{ id: ShortcutGroup; label: string }> = [
+    { id: 'workspace', label: t('shortcutGroupWorkspace') },
+    { id: 'review', label: t('shortcutGroupReview') },
+    { id: 'editor', label: t('shortcutGroupEditor') },
+    { id: 'zen', label: t('shortcutGroupZen') },
+  ];
+
+  return (
+    <section className="space-y-4" aria-label={t('settingsTabShortcuts')}>
+      <p className="text-[12px] leading-relaxed text-[#636366] dark:text-[#A6A8B6]">
+        {t('shortcutSettingsDescription')}
+      </p>
+
+      {groups.map((group) => (
+        <article key={group.id} className="rounded-xl border border-[#E8E8ED] dark:border-[#2C2D36] overflow-hidden">
+          <h4 className="px-4 py-2.5 text-[11px] font-bold uppercase tracking-[0.12em] bg-black/[0.025] dark:bg-white/[0.03] text-[#636366] dark:text-[#A6A8B6]">
+            {group.label}
+          </h4>
+          <div className="divide-y divide-[#E8E8ED] dark:divide-[#2C2D36]">
+            {SHORTCUT_DEFINITIONS.filter((definition) => definition.group === group.id).map((definition) => {
+              const effectiveKeys = getEffectiveShortcuts(
+                definition.id,
+                shortcuts,
+                followNativeShortcuts,
+                nativeShortcuts,
+                platform
+              );
+              const isFollowing = followNativeShortcuts.includes(definition.id);
+              const isRecording = recordingAction === definition.id;
+              const actionConflicts = conflicts.filter((conflict) => conflict.actionId === definition.id);
+              const nativeConflicts = effectiveKeys.flatMap((shortcut) =>
+                findNativeShortcutConflicts(definition.id, shortcut, nativeShortcuts, platform)
+              );
+              return (
+                <div key={definition.id} className="p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-[13px] font-semibold min-w-[140px]">{t(definition.labelKey)}</span>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {effectiveKeys.length === 0 && (
+                        <span className="text-[11px] text-[#8E8E93] me-1">{t('shortcutUnassigned')}</span>
+                      )}
+                      {effectiveKeys.map((shortcut) => (
+                        <Keycap key={shortcut}>{formatShortcut(normalizeShortcut(shortcut, platform), platform)}</Keycap>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setRecordingAction(isRecording ? null : definition.id)}
+                        onKeyDown={(event) => {
+                          if (!isRecording) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+                            setRecordingAction(null);
+                            return;
+                          }
+                          if (['Meta', 'Control', 'Alt', 'Shift'].includes(event.key)) return;
+                          const shortcut = eventToShortcut(event, platform);
+                          if (!shortcut) return;
+                          saveBinding(definition.id, [shortcut]);
+                          setRecordingAction(null);
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors ${
+                          isRecording
+                            ? 'bg-[var(--brand-text)] text-white'
+                            : 'bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.09] dark:hover:bg-white/[0.12]'
+                        }`}
+                      >
+                        {isRecording ? t('shortcutRecording') : t('shortcutAddBinding')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => saveBinding(definition.id, null)}
+                        disabled={isFollowing}
+                        className="px-2 py-1.5 rounded-lg text-[11px] text-[#636366] dark:text-[#A6A8B6] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-40"
+                      >
+                        {t('shortcutClear')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => restoreDefault(definition.id)}
+                        className="px-2 py-1.5 rounded-lg text-[11px] text-[#636366] dark:text-[#A6A8B6] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                      >
+                        {t('shortcutResetDefault')}
+                      </button>
+                    </div>
+                  </div>
+
+                  {definition.nativeAction && (
+                    <label className="flex items-center gap-2 text-[11px] text-[#636366] dark:text-[#A6A8B6] cursor-pointer w-fit">
+                      <input
+                        type="checkbox"
+                        checked={isFollowing}
+                        onChange={(event) => {
+                          const next = event.target.checked
+                            ? [...new Set([...followNativeShortcuts, definition.id])]
+                            : followNativeShortcuts.filter((id) => id !== definition.id);
+                          void appActions.updatePreferences({ followNativeShortcuts: next });
+                        }}
+                        className="accent-[var(--brand-text)]"
+                      />
+                      {t('shortcutFollowNative')}
+                    </label>
+                  )}
+
+                  {actionConflicts.map((conflict) => (
+                    <p key={conflict.shortcut} className="text-[11px] text-amber-600 dark:text-amber-400">
+                      {t('shortcutConflict', {
+                        shortcut: formatShortcut(normalizeShortcut(conflict.shortcut, platform), platform),
+                        action: t(getShortcutDefinition(conflict.conflictsWith[0]).labelKey),
+                      })}
+                    </p>
+                  ))}
+                  {nativeConflicts.map((native, index) => (
+                    <p key={`${native.actionId}-${index}`} className="text-[11px] text-amber-600 dark:text-amber-400">
+                      {t('shortcutNativeConflict', { action: native.label || native.actionId })}
+                    </p>
+                  ))}
+                  {isRecording && (
+                    <p className="text-[11px] text-[var(--brand-text)]" role="status">
+                      {t('shortcutRecorderHint')}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </article>
+      ))}
+    </section>
+  );
+};
 
 const AnswerModeGlyph: React.FC<{ mode: 'binary' | 'four'; active: boolean }> = ({
   mode,
@@ -249,6 +429,7 @@ export const SettingsModal: React.FC = () => {
   const studioVersion = envInfo.studioVersion || '1.8.1';
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
+  const nativeToggleShortcut = useShortcutLabel('workspace.toggle_native_ui');
 
   useEffect(() => {
     if (settingsOpen && settingsInitialTab) {
@@ -309,7 +490,7 @@ export const SettingsModal: React.FC = () => {
     : 'bg-[#F5F5F7] border-[#E8E8ED]';
 
   const subText = 'text-[#636366] dark:text-[#A6A8B6]';
-  const shortcutHint = formatShortcut('Ctrl + Opt + M', envInfo.platform);
+  const shortcutHint = nativeToggleShortcut;
   const currentScale = getAccentScale(accentColor, resolvedTheme);
   const userDisplay = dashboard.userName || t('defaultUser');
   const normalizedAvatar = normalizeCustomAvatarConfig(customAvatar);
@@ -1605,155 +1786,7 @@ export const SettingsModal: React.FC = () => {
                 />
               </article>
 
-              {/* Cheatsheet Grid with Semantic <dl> and Separated Keycaps */}
-              <article className={`rounded-xl border p-4 space-y-4 ${cardSurface}`}>
-                <div className="text-[13px] font-semibold">
-                  {t('settingsCheatsheetTitle')}
-                </div>
-
-                <div className="space-y-3.5">
-                  <div>
-                    <div className="text-[11px] font-medium text-[var(--brand-text)] mb-1.5">
-                      {t('settingsGroupGlobal')}
-                    </div>
-                    <dl className="grid grid-cols-2 gap-2 text-[12px]">
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('cmdPaletteAriaLabel')}</dt>
-                        <dd className="shrink-0">
-                          <Keycap>{formatShortcut('Cmd + K', envInfo.platform)}</Keycap>
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('quickAddBtn')}</dt>
-                        <dd className="shrink-0"><Keycap>N</Keycap></dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('syncNowAction')}</dt>
-                        <dd className="shrink-0"><Keycap>Y</Keycap></dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('nativeSwitch')}</dt>
-                        <dd className="shrink-0"><Keycap>{shortcutHint}</Keycap></dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('zenShortcutLabel')}</dt>
-                        <dd className="shrink-0">
-                          <Keycap>{formatShortcut('Cmd + Shift + Z', envInfo.platform)}</Keycap>
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('sidebarToggleLabel')}</dt>
-                        <dd className="shrink-0">
-                          <Keycap>{formatShortcut('Cmd + \\', envInfo.platform)}</Keycap>
-                        </dd>
-                      </div>
-                    </dl>
-                  </div>
-
-                  <div>
-                    <div className="text-[11px] font-medium text-[var(--brand-text)] mb-1.5">
-                      {t('navStudy')}
-                    </div>
-                    <dl className="grid grid-cols-2 gap-2 text-[12px]">
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>
-                          {t('showAnswerBtn')} / {t('rateGood')}
-                        </dt>
-                        <dd className="shrink-0 flex items-center gap-1">
-                          <Keycap>Space</Keycap>
-                          <span className="opacity-50">/</span>
-                          <Keycap>Enter</Keycap>
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('tabRevealHint')}</dt>
-                        <dd className="shrink-0"><Keycap>Tab</Keycap></dd>
-                      </div>
-
-                      <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={subText}>{t('answerButtonsBinary')}</dt>
-                        <dd className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
-                          <span className="inline-flex items-center gap-1">
-                            <Keycap>1</Keycap>
-                            <span>{t('rateAgain')}</span>
-                          </span>
-                          <span className="inline-flex items-center gap-1">
-                            <Keycap>2</Keycap>
-                            <span className="opacity-50">/</span>
-                            <Keycap>3</Keycap>
-                            <span>{t('rateGood')}</span>
-                          </span>
-                          <span className="inline-flex items-center gap-1">
-                            <Keycap>4</Keycap>
-                            <span>{t('rateEasy')}</span>
-                          </span>
-                        </dd>
-                      </div>
-
-                      <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={subText}>{t('answerButtonsFour')}</dt>
-                        <dd className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
-                          <span className="inline-flex items-center gap-1">
-                            <Keycap>1</Keycap>
-                            <span>{t('rateAgain')}</span>
-                          </span>
-                          <span className="inline-flex items-center gap-1">
-                            <Keycap>2</Keycap>
-                            <span>{t('rateHard')}</span>
-                          </span>
-                          <span className="inline-flex items-center gap-1">
-                            <Keycap>3</Keycap>
-                            <span>{t('rateGood')}</span>
-                          </span>
-                          <span className="inline-flex items-center gap-1">
-                            <Keycap>4</Keycap>
-                            <span>{t('rateEasy')}</span>
-                          </span>
-                        </dd>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('undoBtnShort')}</dt>
-                        <dd className="shrink-0 flex items-center gap-1">
-                          <Keycap>Backspace</Keycap>
-                          <span className="opacity-50">/</span>
-                          <Keycap>{formatShortcut('Cmd + Z', envInfo.platform)}</Keycap>
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('pronounceBtn')}</dt>
-                        <dd className="shrink-0"><Keycap>R</Keycap></dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('editCardTitle')}</dt>
-                        <dd className="shrink-0"><Keycap>E</Keycap></dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('skipCard30mShortcutLabel')}</dt>
-                        <dd className="shrink-0"><Keycap>S</Keycap></dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('cardInfoTitle')}</dt>
-                        <dd className="shrink-0">
-                          <Keycap>{formatShortcut('Cmd + I', envInfo.platform)}</Keycap>
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('flagFilterLabel')}</dt>
-                        <dd className="shrink-0">
-                          <Keycap>{formatShortcut('Cmd + 1~7', envInfo.platform)}</Keycap>
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
-                        <dt className={`${subText} truncate`}>{t('reviewScaleTitle')}</dt>
-                        <dd className="shrink-0">
-                          <Keycap>{formatShortcut('Cmd + +/-', envInfo.platform)}</Keycap>
-                        </dd>
-                      </div>
-                    </dl>
-                  </div>
-                </div>
-              </article>
+              <ShortcutSettingsPanel />
             </div>
           )}
 

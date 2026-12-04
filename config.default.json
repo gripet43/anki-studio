@@ -3,6 +3,8 @@
   "dev_server_url": "http://localhost:5173",
   "auto_launch_modern_ui": true,
   "toggle_shortcut": "Ctrl+Alt+M",
+  "shortcuts": {},
+  "follow_native_shortcuts": [],
   "theme": "auto",
   "accent_color": "indigo",
   "language": "auto",

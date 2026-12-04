@@ -56,6 +56,11 @@ import {
   WHEEL_SILENCE_RELEASE_MS,
 } from '../../utils/reviewSwipeGesture';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
+import {
+  getEffectiveShortcuts,
+  matchesActionShortcut,
+  type ShortcutActionId,
+} from '../../utils/shortcuts';
 import { CopyDebugInfoButton } from '../common/CopyDebugInfoButton';
 import { StudioSelect } from '../common/StudioSelect';
 import {
@@ -64,6 +69,7 @@ import {
   ReviewerCornerDecor,
 } from '../common/ThemeIllustrations';
 import { Tooltip } from '../common/Tooltip';
+import { useShortcutLabel } from '../../hooks/useShortcutLabel';
 import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, CloseIcon } from '../common/Icons';
 import {
   handleWindowDoubleClick,
@@ -282,6 +288,26 @@ export const ReviewerView: React.FC = () => {
   const brandHex = getAccentScale(accentColor, resolvedTheme).brand;
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
+  const undoShortcut = useShortcutLabel('review.undo');
+  const editShortcut = useShortcutLabel('review.edit');
+  const infoShortcut = useShortcutLabel('review.inspector');
+  const audioShortcut = useShortcutLabel('review.replay_audio');
+  const skipShortcut = useShortcutLabel('review.skip');
+  const zoomInShortcut = useShortcutLabel('review.zoom_in');
+  const zoomOutShortcut = useShortcutLabel('review.zoom_out');
+  const zoomResetShortcut = useShortcutLabel('review.zoom_reset');
+  const clearFlagShortcut = useShortcutLabel('review.flag_clear');
+  const flagShortcuts: Record<number, string> = {
+    1: useShortcutLabel('review.flag_1'),
+    2: useShortcutLabel('review.flag_2'),
+    3: useShortcutLabel('review.flag_3'),
+    4: useShortcutLabel('review.flag_4'),
+    5: useShortcutLabel('review.flag_5'),
+    6: useShortcutLabel('review.flag_6'),
+    7: useShortcutLabel('review.flag_7'),
+  };
+  const inlineClozeShortcut = useShortcutLabel('review.inline_cloze');
+  const inlineSaveShortcut = useShortcutLabel('review.inline_save');
   const platform = envInfo.platform;
   const isMac = platform === 'mac' || envInfo.platform === 'mac';
   const isSideDock = reviewDockPosition === 'side';
@@ -1493,6 +1519,7 @@ export const ReviewerView: React.FC = () => {
         setAppState({ optionKeyHeld: true });
       }
 
+      const state = getAppState();
       const {
         settingsOpen,
         cmdKOpen,
@@ -1503,7 +1530,15 @@ export const ReviewerView: React.FC = () => {
         icuModalOpen,
         supportPromptModalOpen,
         studyGoalsModalOpen,
-      } = getAppState();
+      } = state;
+      const matches = (actionId: ShortcutActionId) => matchesActionShortcut(
+        e,
+        actionId,
+        state.shortcuts,
+        state.followNativeShortcuts,
+        state.nativeShortcuts,
+        state.envInfo.platform
+      );
       if (
         settingsOpen ||
         cmdKOpen ||
@@ -1519,14 +1554,13 @@ export const ReviewerView: React.FC = () => {
       }
 
       if (reviewLoading || reviewLoadError || isSessionComplete || !currentCard) {
-        if (e.key === 'Escape') {
+        if (matches('review.exit')) {
           e.preventDefault();
           appActions.exitReview();
         } else if (
           !reviewLoading &&
           !reviewLoadError &&
-          (e.metaKey || e.ctrlKey) &&
-          e.key.toLowerCase() === 'z'
+          matches('review.undo')
         ) {
           e.preventDefault();
           appActions.undoLastReview();
@@ -1535,11 +1569,11 @@ export const ReviewerView: React.FC = () => {
       }
 
       if (inlineEditing) {
-        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        if (matches('review.inline_save')) {
           e.preventDefault();
           commitInlineChanges();
           appActions.exitInlineEdit();
-        } else if (e.key === 'Escape') {
+        } else if (matches('review.exit')) {
           e.preventDefault();
           if (slashMenuOpen) {
             setAppState({ slashMenuOpen: false });
@@ -1547,7 +1581,7 @@ export const ReviewerView: React.FC = () => {
             setFieldsDraft({ ...originalFieldsDraft });
             appActions.exitInlineEdit();
           }
-        } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
+        } else if (matches('review.inline_cloze')) {
           e.preventDefault();
           setFieldsDraft((prev) => ({
             ...prev,
@@ -1566,16 +1600,25 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
-      // 7-Color Flag Shortcuts: Cmd+1..7 (or Ctrl+1..7) toggles flag 1..7, Cmd+0 clears flag
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && /^[0-7]$/.test(e.key)) {
+      const flagActions: Array<[ShortcutActionId, CardFlagColor]> = [
+        ['review.flag_clear', 0],
+        ['review.flag_1', 1],
+        ['review.flag_2', 2],
+        ['review.flag_3', 3],
+        ['review.flag_4', 4],
+        ['review.flag_5', 5],
+        ['review.flag_6', 6],
+        ['review.flag_7', 7],
+      ];
+      const matchedFlag = flagActions.find(([actionId]) => matches(actionId));
+      if (matchedFlag) {
         e.preventDefault();
-        const flagVal = parseInt(e.key, 10) as CardFlagColor;
-        appActions.setCurrentReviewCardFlag(flagVal, true);
+        appActions.setCurrentReviewCardFlag(matchedFlag[1], true);
         return;
       }
 
       // Scoped Card Content Scale Shortcuts: Cmd/Ctrl + =/+ (zoom in), -/_ (zoom out), Shift+0 (reset 100%)
-      if ((e.metaKey || e.ctrlKey) && (e.key === '=' || e.key === '+')) {
+      if (matches('review.zoom_in')) {
         e.preventDefault();
         const curIdx = REVIEW_CONTENT_SCALES.indexOf(reviewContentScale);
         const nextScale =
@@ -1586,7 +1629,7 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
-      if ((e.metaKey || e.ctrlKey) && (e.key === '-' || e.key === '_')) {
+      if (matches('review.zoom_out')) {
         e.preventDefault();
         const curIdx = REVIEW_CONTENT_SCALES.indexOf(reviewContentScale);
         const nextScale =
@@ -1597,11 +1640,7 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        e.shiftKey &&
-        (e.key === '0' || e.key === ')' || e.code === 'Digit0')
-      ) {
+      if (matches('review.zoom_reset')) {
         e.preventDefault();
         if (reviewContentScale !== 100 || reviewStageWidth !== 'auto') {
           appActions.updatePreferences({ reviewContentScale: 100, reviewStageWidth: 'auto' });
@@ -1609,7 +1648,7 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
-      if (e.key === 'Escape') {
+      if (matches('review.exit')) {
         e.preventDefault();
         const audioNativeOpen = Boolean(audioPopoverRef.current?.matches?.(':popover-open'));
         const displayNativeOpen = Boolean(displayPopoverRef.current?.matches?.(':popover-open'));
@@ -1643,9 +1682,8 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
-      if (e.key === ' ') {
+      if (matches('review.flip_or_good')) {
         e.preventDefault();
-        // 原生 Anki：空格在正面显示答案，在背面等于「良好」。
         if (isCardFlipped) {
           triggerRateWithSwipe(3);
         } else {
@@ -1654,31 +1692,25 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
-      if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey) {
+      if (matches('review.replay_audio')) {
         e.preventDefault();
         appActions.playAudio(manualAudioFiles);
         return;
       }
 
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+      if (matches('review.undo')) {
         e.preventDefault();
         appActions.undoLastReview();
         return;
       }
 
-      if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        appActions.undoLastReview();
-        return;
-      }
-
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+      if (matches('review.inspector')) {
         e.preventDefault();
         setAppState((prev) => ({ inspectorOpen: !prev.inspectorOpen }));
         return;
       }
 
-      if (e.key.toLowerCase() === 'e' && !e.metaKey && !e.ctrlKey) {
+      if (matches('review.edit')) {
         e.preventDefault();
         if (currentCard) {
           appActions.openCardEditor(currentCard);
@@ -1686,22 +1718,17 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
-      if (
-        e.key.toLowerCase() === 's' &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !zenMode &&
-        !lightboxTarget
-      ) {
-        e.preventDefault();
-        if (currentCard) {
-          appActions.snoozeCurrentReviewCard();
+      if (matches('review.skip')) {
+        if (!zenMode && !lightboxTarget) {
+          e.preventDefault();
+          if (currentCard) {
+            appActions.snoozeCurrentReviewCard();
+          }
         }
         return;
       }
 
-      if (e.key === 'Tab') {
+      if (matches('review.hint')) {
         e.preventDefault();
         if (!isCardFlipped) {
           appActions.flipCard();
@@ -1711,36 +1738,30 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
-      if (!isCardFlipped) {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          appActions.flipCard();
-        }
-        return;
-      }
+      if (!isCardFlipped) return;
 
       if (answerButtonMode === 'four' || optionKeyHeld || e.altKey) {
-        if (e.key === '1') {
+        if (matches('review.rate_again')) {
           e.preventDefault();
           triggerRateWithSwipe(1);
-        } else if (e.key === '2') {
+        } else if (matches('review.rate_hard')) {
           e.preventDefault();
           triggerRateWithSwipe(2);
-        } else if (e.key === '3' || e.key === 'Enter') {
+        } else if (matches('review.rate_good')) {
           e.preventDefault();
           triggerRateWithSwipe(3);
-        } else if (e.key === '4') {
+        } else if (matches('review.rate_easy')) {
           e.preventDefault();
           triggerRateWithSwipe(4);
         }
       } else {
-        if (e.key === '1') {
+        if (matches('review.rate_again')) {
           e.preventDefault();
           triggerRateWithSwipe(1);
-        } else if (e.key === '2' || e.key === '3' || e.key === 'Enter') {
+        } else if (matches('review.rate_hard') || matches('review.rate_good')) {
           e.preventDefault();
           triggerRateWithSwipe(3);
-        } else if (e.key === '4') {
+        } else if (matches('review.rate_easy')) {
           e.preventDefault();
           triggerRateWithSwipe(4);
         }
@@ -2135,7 +2156,7 @@ export const ReviewerView: React.FC = () => {
             onClick={() => appActions.undoLastReview()}
             className={`reviewer-toolbar-btn h-8 px-3 rounded-lg border text-[12px] cursor-pointer shrink-0 ${headerBtnSurface}`}
           >
-            {t('undoLastBtn', { key: formatShortcut('Cmd Z', platform) })}
+            {t('undoLastBtn', { key: undoShortcut })}
           </button>
 
           <progress
@@ -2303,7 +2324,7 @@ export const ReviewerView: React.FC = () => {
           <span>{isNewDayReady ? t('newDayReadySub', { n: newDayPendingCount }) : t('reviewCompletedSub')}</span>
           {showShortcutHints && (
             <span>
-              {`Esc · ${formatShortcut('Cmd Z', platform)}`}
+              {`Esc · ${undoShortcut}`}
             </span>
           )}
         </footer>
@@ -3002,7 +3023,7 @@ export const ReviewerView: React.FC = () => {
                           <Tooltip
                             variant="compact"
                             content={t('reviewResetDefaultBtn')}
-                            shortcut="Cmd Shift 0"
+                            shortcut={zoomResetShortcut}
                           >
                             <button
                               type="button"
@@ -3047,7 +3068,7 @@ export const ReviewerView: React.FC = () => {
                           <Tooltip
                             variant="compact"
                             content={t('decreaseFontSizeBtn')}
-                            shortcut="Cmd -"
+                            shortcut={zoomOutShortcut}
                             triggerClassName="flex w-full h-full"
                           >
                             <button
@@ -3063,7 +3084,7 @@ export const ReviewerView: React.FC = () => {
                           <Tooltip
                             variant="compact"
                             content={t('reviewResetDefaultBtn')}
-                            shortcut="Cmd Shift 0"
+                            shortcut={zoomResetShortcut}
                             disabled={reviewContentScale === 100}
                             triggerClassName="flex w-full h-full"
                           >
@@ -3089,7 +3110,7 @@ export const ReviewerView: React.FC = () => {
                           <Tooltip
                             variant="compact"
                             content={t('increaseFontSizeBtn')}
-                            shortcut="Cmd +"
+                            shortcut={zoomInShortcut}
                             triggerClassName="flex w-full h-full"
                           >
                             <button
@@ -3312,7 +3333,7 @@ export const ReviewerView: React.FC = () => {
                           : 'bg-[var(--bg-card)] border-[var(--border-subtle)] shadow-2xs'
                       }`}
                     >
-                      <Tooltip variant="compact" content={t('readAloud')} shortcut="R" side="bottom">
+                      <Tooltip variant="compact" content={t('readAloud')} shortcut={audioShortcut} side="bottom">
                         <button
                           type="button"
                           data-toolbar-item="true"
@@ -3543,7 +3564,7 @@ export const ReviewerView: React.FC = () => {
                     </button>
                   </Tooltip>
 
-                  <Tooltip variant="compact" content={t('editCardTitle')} shortcut="E" side="bottom">
+                  <Tooltip variant="compact" content={t('editCardTitle')} shortcut={editShortcut} side="bottom">
                     <button
                       type="button"
                       data-toolbar-item="true"
@@ -3561,7 +3582,7 @@ export const ReviewerView: React.FC = () => {
                     </button>
                   </Tooltip>
 
-                  <Tooltip variant="compact" content={t('cardInfoTitle')} shortcut="Cmd I" side="bottom">
+                  <Tooltip variant="compact" content={t('cardInfoTitle')} shortcut={infoShortcut} side="bottom">
                     <button
                       type="button"
                       data-toolbar-item="true"
@@ -3800,7 +3821,7 @@ export const ReviewerView: React.FC = () => {
                               className="text-[11px] text-[var(--brand-text)] hover:underline cursor-pointer"
                             >
                               {t('clozeShortcutBtn', {
-                                key: formatShortcut('Cmd+Shift+C', platform),
+                                key: inlineClozeShortcut,
                               })}
                             </button>
                             <button
@@ -3879,7 +3900,7 @@ export const ReviewerView: React.FC = () => {
                     {hasDraftChanges ? `● ${t('unsavedChangesBadge')}` : t('autoSaved')}
                   </span>
                   <span>
-                    {formatShortcut('Cmd Enter', platform)} {t('saveChangesBtn')} · Esc {t('cancel')}
+                    {inlineSaveShortcut} {t('saveChangesBtn')} · Esc {t('cancel')}
                   </span>
                 </div>
 
@@ -3935,7 +3956,7 @@ export const ReviewerView: React.FC = () => {
                     </span>
 
                     {activeFlagSpec && (
-                      <Tooltip variant="compact" content={t('clearFlagBtn')} shortcut="Cmd+0">
+                      <Tooltip variant="compact" content={t('clearFlagBtn')} shortcut={clearFlagShortcut}>
                         <button
                           type="button"
                           onClick={() => appActions.setCurrentReviewCardFlag(0, false)}
@@ -4363,7 +4384,7 @@ export const ReviewerView: React.FC = () => {
               <Tooltip
                 variant="compact"
                 content={t('reviewAudioQuickBtn')}
-                shortcut={manualAudioFiles.length > 0 ? 'R' : undefined}
+                shortcut={manualAudioFiles.length > 0 ? audioShortcut : undefined}
                 side="bottom"
                 disabled={audioPopoverOpen}
               >
@@ -4490,7 +4511,7 @@ export const ReviewerView: React.FC = () => {
                 </button>
               </Tooltip>
 
-              <Tooltip variant="compact" content={t('editCardTitle')} shortcut="E" side="bottom">
+              <Tooltip variant="compact" content={t('editCardTitle')} shortcut={editShortcut} side="bottom">
                 <button
                   type="button"
                   data-toolbar-item="true"
@@ -4508,7 +4529,7 @@ export const ReviewerView: React.FC = () => {
                 </button>
               </Tooltip>
 
-              <Tooltip variant="compact" content={t('cardInfoTitle')} shortcut="Cmd I" side="bottom">
+              <Tooltip variant="compact" content={t('cardInfoTitle')} shortcut={infoShortcut} side="bottom">
                 <button
                   type="button"
                   data-toolbar-item="true"
@@ -4682,7 +4703,7 @@ export const ReviewerView: React.FC = () => {
                         key={fNum}
                         variant="compact"
                         content={t(`flagLabel_${fNum}` as any)}
-                        shortcut={`Cmd+${fNum}`}
+                        shortcut={flagShortcuts[fNum]}
                       >
                         <button
                           type="button"
@@ -4706,7 +4727,7 @@ export const ReviewerView: React.FC = () => {
                       </Tooltip>
                     );
                   })}
-                  <Tooltip variant="compact" content={t('clearFlagBtn')} shortcut="Cmd+0">
+                  <Tooltip variant="compact" content={t('clearFlagBtn')} shortcut={clearFlagShortcut}>
                     <button
                       type="button"
                       onClick={() => appActions.setCurrentReviewCardFlag(0, false)}
@@ -4833,7 +4854,7 @@ export const ReviewerView: React.FC = () => {
                 <Tooltip
                   variant="compact"
                   content={t('skipCard30mTooltip')}
-                  shortcut="S"
+                  shortcut={skipShortcut}
                   triggerClassName="w-full col-span-2"
                 >
                   <button
@@ -4870,7 +4891,7 @@ export const ReviewerView: React.FC = () => {
                 <Tooltip
                   variant="compact"
                   content={t('undoBtnShort')}
-                  shortcut="Cmd Z"
+                  shortcut={undoShortcut}
                   triggerClassName="w-full"
                 >
                   <button
@@ -4904,7 +4925,7 @@ export const ReviewerView: React.FC = () => {
                     <span className="truncate">{t('undoBtnShort')}</span>
                     {showShortcutHints && (
                       <span className="font-mono text-[9.5px] opacity-60 shrink-0">
-                        {formatShortcut('Cmd Z', platform)}
+                        {undoShortcut}
                       </span>
                     )}
                   </button>

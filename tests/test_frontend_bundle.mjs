@@ -141,7 +141,7 @@ assert(
 assert(
   sidebarSrc.includes('handleVersionBadgeClick') &&
     sidebarSrc.includes('debugModeUnlocked') &&
-    appSrc.includes("e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd'"),
+    appSrc.includes('workspace.design_system'),
   'Item #7: DesignSystemView must be hidden from normal nav and unlocked via triple-click version badge or Ctrl+Shift+D'
 );
 
@@ -696,7 +696,7 @@ assert(
     initPy.includes('ApplicationShortcut') &&
     initPy.includes('anki:open-settings') &&
     appSrc.includes('anki:open-settings') &&
-    appSrc.includes("e.key.toLowerCase() === 'p'") &&
+    appSrc.includes('workspace.open_settings') &&
     dashboardSrc.includes('col-span-12 xl:col-span-7') &&
     dashboardSrc.includes('col-span-12 xl:col-span-5') &&
     dashboardSrc.includes('flex-col lg:flex-row') &&
@@ -1070,8 +1070,8 @@ assert(
   `Item #40: CardEditorModal 应有 2 处带 shortcut 参数的 editorFrontPlaceholder 调用（输入框 placeholder + 预览空态），实际 ${frontPlaceholderCalls} 处`
 );
 assert(
-  /const clozeShortcutStr = formatShortcut\('Cmd\+Shift\+C',\s*envInfo\.platform\)/.test(cardEditorSrc),
-  'Item #40: clozeShortcutStr 必须由 formatShortcut(..., envInfo.platform) 生成，不能写死 Cmd+Shift+C'
+  /const clozeShortcutStr = useShortcutLabel\('editor\.cloze'\)/.test(cardEditorSrc),
+  'Item #40: clozeShortcutStr 必须读取当前生效的 editor.cloze 绑定，不能写死 Cmd+Shift+C'
 );
 assert(
   /t\('ioEmptyCanvasTitle',\s*\{\s*shortcut:/.test(ioEditorSrc),
@@ -1896,8 +1896,8 @@ assert(
     appSrc.includes('ZenHomeView') &&
     appSrc.includes('ZenReviewView') &&
     appSrc.includes('ZenThresholdOverlay') &&
-    appSrc.includes('isZenBlockedGlobalShortcut') &&
-    reviewerSrc.includes("!e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z'") &&
+    appSrc.includes('workspace.toggle_zen') &&
+    reviewerSrc.includes("matches('review.undo')") &&
     zenUtilSrc.includes('selectZenPendingDecks') &&
     zenUtilSrc.includes('resolveZenHomeState') &&
     zenUtilSrc.includes('resolveZenTimePeriod') &&

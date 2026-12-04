@@ -178,11 +178,30 @@ export function resolveLanguage(pref: LanguageOption | string, ankiResolved?: st
  * vs Windows/Linux (`Ctrl`, `Alt`, `Ctrl Alt M`).
  */
 export function formatShortcut(shortcut: string, platform: OSPlatform = 'mac'): string {
-  if (platform === 'mac') return shortcut;
   return shortcut
-    .replace(/\bCmd\b/g, 'Ctrl')
-    .replace(/\bOption\b/g, 'Alt')
-    .replace(/\bOpt\b/g, 'Alt');
+    .split('+')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const lower = part.toLowerCase();
+      if (lower === 'mod' || lower === 'primary') return platform === 'mac' ? 'Cmd' : 'Ctrl';
+      if (lower === 'meta' || lower === 'super') return platform === 'mac' ? 'Cmd' : 'Win';
+      if (lower === 'cmd' || lower === 'command') return platform === 'mac' ? 'Cmd' : 'Ctrl';
+      if (lower === 'ctrl' || lower === 'control') return 'Ctrl';
+      if (lower === 'alt' || lower === 'option' || lower === 'opt') {
+        return platform === 'mac' ? 'Option' : 'Alt';
+      }
+      if (lower === 'shift') return 'Shift';
+      if (lower === 'escape' || lower === 'esc') return 'Esc';
+      if (lower === ' ') return 'Space';
+      if (lower === 'equals' || lower === '=') return '=';
+      if (lower === 'plus') return '+';
+      if (lower === 'minus' || lower === '-') return '−';
+      if (lower === 'comma' || lower === ',') return ',';
+      if (lower === 'backslash' || lower === '\\') return '\\';
+      return part;
+    })
+    .join('+');
 }
 
 const NOT_SYNCED_LABELS: Record<ResolvedLanguage, string> = {
@@ -971,6 +990,24 @@ const ZH_CN_DICT = {
   shiftReviewCardsLabel: "顺延到期复习卡片",
   shortcutHintsDisabledToast: "已隐藏界面快捷键角标",
   shortcutHintsEnabledToast: "已开启界面快捷键角标",
+  shortcutActionSettings: "设置",
+  shortcutActionExit: "退出复习",
+  shortcutActionBold: "加粗",
+  shortcutActionItalic: "斜体",
+  shortcutGroupWorkspace: "工作台",
+  shortcutGroupReview: "复习",
+  shortcutGroupEditor: "编辑器",
+  shortcutGroupZen: "禅模式",
+  shortcutSettingsDescription: "点击“录制快捷键”后按下组合键，会替换该操作原有的按键。清除后该操作不再响应快捷键。",
+  shortcutAddBinding: "录制快捷键",
+  shortcutRecording: "请按下快捷键…",
+  shortcutRecorderHint: "按 Esc 取消；录制完成后自动保存。",
+  shortcutClear: "清除",
+  shortcutResetDefault: "恢复默认",
+  shortcutUnassigned: "未分配",
+  shortcutFollowNative: "跟随 Anki 原生快捷键",
+  shortcutConflict: "{shortcut} 还与“{action}”冲突。",
+  shortcutNativeConflict: "与 Anki 原生操作“{action}”冲突。",
   showAnswerBtn: "显示答案",
   showTopDecksOnly: "仅显示主牌组",
   sidebarCollapseTooltip: "收起侧边栏",
@@ -2083,6 +2120,24 @@ const EN_DICT: TranslationTable = {
   shiftReviewCardsLabel: "Postpone Due Reviews",
   shortcutHintsDisabledToast: "Shortcut badges hidden",
   shortcutHintsEnabledToast: "Shortcut badges enabled",
+  shortcutActionSettings: "Settings",
+  shortcutActionExit: "Exit review",
+  shortcutActionBold: "Bold",
+  shortcutActionItalic: "Italic",
+  shortcutGroupWorkspace: "Workspace",
+  shortcutGroupReview: "Review",
+  shortcutGroupEditor: "Editor",
+  shortcutGroupZen: "Zen Mode",
+  shortcutSettingsDescription: "Click “Record shortcut” and press a key combination to replace the action's existing keys. Clear an action to disable its shortcuts.",
+  shortcutAddBinding: "Record shortcut",
+  shortcutRecording: "Press a shortcut…",
+  shortcutRecorderHint: "Press Esc to cancel; the shortcut is saved automatically.",
+  shortcutClear: "Clear",
+  shortcutResetDefault: "Restore default",
+  shortcutUnassigned: "Unassigned",
+  shortcutFollowNative: "Follow Anki native shortcut",
+  shortcutConflict: "{shortcut} also conflicts with “{action}”.",
+  shortcutNativeConflict: "Conflicts with Anki native action “{action}”.",
   showAnswerBtn: "Show Answer",
   showTopDecksOnly: "Top Decks Only",
   sidebarCollapseTooltip: "Collapse sidebar",

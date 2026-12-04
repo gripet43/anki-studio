@@ -1,8 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { translate } from '../../i18n/translations';
-import { appActions, useAppStore } from '../../stores/useAppStore';
+import { appActions, getAppState, useAppStore } from '../../stores/useAppStore';
 import { getClosestFromTarget, isTypingTarget } from '../../utils/domTarget';
 import { resolveThemeMode } from '../../utils/themeTokens';
+import {
+  matchesActionShortcut,
+  type ShortcutActionId,
+} from '../../utils/shortcuts';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import { playZenStartDrum } from '../../utils/zenAudio';
 import {
@@ -14,6 +18,7 @@ import {
 } from '../../utils/zenMode';
 
 import { Tooltip } from '../common/Tooltip';
+import { useShortcutLabel } from '../../hooks/useShortcutLabel';
 import { ZenEnsoGlyph } from './ZenEnsoGlyph';
 import { ZenIncenseCanvas } from './ZenIncenseCanvas';
 import { ZenSoundControl } from './ZenSoundControl';
@@ -51,6 +56,7 @@ export const ZenHomeView: React.FC = () => {
 
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
+  const zenExitShortcut = useShortcutLabel('zen.exit');
 
   const isDark = resolveThemeMode(theme, systemDark) === 'dark';
 
@@ -125,17 +131,25 @@ export const ZenHomeView: React.FC = () => {
     if (zenThresholdVisible || deckPickerOpen || typeof window === 'undefined') return;
 
     const handleCourtyardKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const state = getAppState();
+      const matches = (actionId: ShortcutActionId) => matchesActionShortcut(
+        e,
+        actionId,
+        state.shortcuts,
+        state.followNativeShortcuts,
+        state.nativeShortcuts,
+        state.envInfo.platform
+      );
       if (isTypingTarget(e.target)) return;
 
-      if (e.key === 'Escape') {
+      if (matches('zen.exit')) {
         e.preventDefault();
         appActions.exitZenMode();
         return;
       }
 
       if (
-        (e.key === ' ' || e.key === 'Enter') &&
+        matches('zen.start_review') &&
         homeState === 'ready' &&
         !isStartingReview
       ) {
@@ -227,7 +241,7 @@ export const ZenHomeView: React.FC = () => {
       >
         <ZenSoundControl />
 
-        <Tooltip variant="compact" content={t('zenExitBtn')} shortcut="Cmd Shift Z" side="bottom">
+        <Tooltip variant="compact" content={t('zenExitBtn')} shortcut={zenExitShortcut} side="bottom">
           <button
             type="button"
             onMouseDown={(e) => e.stopPropagation()}

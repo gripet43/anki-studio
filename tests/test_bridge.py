@@ -6124,7 +6124,14 @@ class BridgeRouterAuditTest(unittest.TestCase):
                 self.tooltip = ""
                 self.shortcut = None
                 self.shortcut_context = None
+                self.object_name = ""
                 self.triggered = _FakeSignal()
+
+            def setObjectName(self, name):
+                self.object_name = name
+
+            def objectName(self):
+                return self.object_name
 
             def setIcon(self, icon):
                 self.icon = icon
@@ -6174,6 +6181,7 @@ class BridgeRouterAuditTest(unittest.TestCase):
             host._ensure_rollover_watchers = lambda: None
             host._schedule_next_rollover_shot = lambda: None
             host._resolve_host_language = lambda: "zh-CN"
+            host.get_config = lambda: {}
             host.toggle_modern_ui = lambda: None
             host._patch_preferences_action = lambda: None
             host._patch_anki_dialogs = lambda: None
