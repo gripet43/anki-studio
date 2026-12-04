@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "Pokazuje zasady nauki obok tytułu talii; wyłączenie ukrywa je na stałe, dopóki nie włączysz ich tu ponownie.",
   settingsAnswerButtonsTitle: "Przyciski odpowiedzi",
   settingsAnswerButtonsSub: "Tryb prosty (Jeszcze raz + Dobrze) zmniejsza liczbę decyzji na kartę. Osoby z Anki mogą wrócić do czterech natywnych przycisków.",
+  settingsReviewRatingToastTitle: "Pokazuj informację po ocenie",
+  settingsReviewRatingToastSub: "Pokazuje nazwę oceny i przewidywany interwał po odpowiedzi; wyłącz, aby ukryć powiadomienie.",
   answerButtonsBinary: "Prosty (2 przyciski)",
   answerButtonsFour: "Natywny (4 przyciski)",
   tipShuffle: "Inna wskazówka",

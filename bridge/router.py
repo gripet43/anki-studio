@@ -550,6 +550,9 @@ class BridgeRouter:
             "showDashboardTips": self.deck_service._resolve_show_dashboard_tips(cfg),
             "tipsHiddenOn": self._tips_hidden_on(cfg),
             "answerButtonMode": str(cfg.get("answer_button_mode") or "binary"),
+            "showReviewRatingToast": self.deck_service._coerce_bool(
+                cfg.get("show_review_rating_toast", True), True
+            ),
             "autoPlayFrontAudio": auto_play_front_audio,
             "autoPlayBackAudio": auto_play_back_audio,
             "reviewStageWidth": review_stage_width,
@@ -614,6 +617,10 @@ class BridgeRouter:
         if "answerButtonMode" in data:
             mode = str(data["answerButtonMode"] or "binary").strip()
             patch["answer_button_mode"] = mode if mode in ("binary", "four") else "binary"
+        if "showReviewRatingToast" in data:
+            patch["show_review_rating_toast"] = self.deck_service._coerce_bool(
+                data["showReviewRatingToast"], True
+            )
         if "autoPlayFrontAudio" in data:
             patch["auto_play_front_audio"] = self.deck_service._coerce_bool(
                 data["autoPlayFrontAudio"], False
@@ -772,6 +779,9 @@ class BridgeRouter:
                 "tipsHiddenOn": self._tips_hidden_on(saved),
                 "analyticsEnabled": bool(saved.get("analytics_enabled", True)),
                 "answerButtonMode": str(saved.get("answer_button_mode") or "binary"),
+                "showReviewRatingToast": self.deck_service._coerce_bool(
+                    saved.get("show_review_rating_toast", True), True
+                ),
                 "autoPlayFrontAudio": auto_play_front_audio,
                 "autoPlayBackAudio": auto_play_back_audio,
                 "reviewStageWidth": review_stage_width,
@@ -1019,6 +1029,9 @@ class BridgeRouter:
                 "accentColor": cfg.get("accent_color", "indigo"),
                 "resolvedLanguage": self.deck_service._resolve_language(cfg.get("language")),
                 "answerButtonMode": str(cfg.get("answer_button_mode") or "binary"),
+                "showReviewRatingToast": self.deck_service._coerce_bool(
+                    cfg.get("show_review_rating_toast", True), True
+                ),
                 "autoPlayFrontAudio": auto_play_front_audio,
                 "autoPlayBackAudio": auto_play_back_audio,
                 "reviewStageWidth": review_stage_width,

@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "يعرض مبادئ الدراسة بجانب عنوان الرزم؛ عند إيقافه تُخفى النصائح بشكل دائم حتى تعيد تفعيلها هنا.",
   settingsAnswerButtonsTitle: "أزرار الإجابة",
   settingsAnswerButtonsSub: "الوضع البسيط (مرة أخرى + جيد) يقلل القرارات لكل بطاقة. القادمون من Anki يمكنهم استخدام الأزرار الأصلية الأربعة.",
+  settingsReviewRatingToastTitle: "إظهار ملاحظات التقييم",
+  settingsReviewRatingToastSub: "عرض اسم التقييم والفاصل الزمني المتوقع بعد الإجابة؛ أوقفه لإخفاء التنبيه.",
   answerButtonsBinary: "بسيط (زرّان)",
   answerButtonsFour: "أصلي (4 أزرار)",
   tipShuffle: "نصيحة أخرى",

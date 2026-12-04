@@ -36,7 +36,7 @@ import {
 } from '../../../frontend/src/components/common/ThemeIllustrations';
 import { ACCENT_COLOR_LIST, defaultShowIllustrationsForAccent } from '../../../frontend/src/utils/themeTokens';
 import { translate } from '../../../frontend/src/i18n/translations';
-import { getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
+import { appActions, getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
 import {
   ChartTooltipContent,
   ChartTooltipPortal,
@@ -926,6 +926,10 @@ test('SettingsModal enforces ARIA tablist semantics, de-noised tabs, schematics,
     doesNotMatch(ansHtml, /揭示答案时自动播放背面音频/, 'answer audio toggles must avoid duplicate stacked subtitles');
     ok(ansHtml.includes('触控板滑动手势'), 'expected Trackpad Swipe Gestures toggle card in Answer tab');
     ok(
+      ansHtml.includes('评分后显示提示'),
+      'expected post-rating toast toggle card in Answer tab'
+    );
+    ok(
       ansHtml.includes('class="anki-switch shrink-0"') && ansHtml.includes('aria-checked="true"'),
       'swipe gestures switch should render as accessible enabled anki-switch'
     );
@@ -976,6 +980,57 @@ test('SettingsModal enforces ARIA tablist semantics, de-noised tabs, schematics,
       customNickname: prev.customNickname,
       dashboard: prev.dashboard,
     });
+  }
+});
+
+section('render · rating toast preference');
+
+test('rating toast only appears when showReviewRatingToast is enabled', () => {
+  const prev = getAppState();
+  const card = {
+    id: '9001',
+    noteId: '9001',
+    deckId: '1',
+    deckName: 'Default',
+    front: 'Front',
+    back: 'Back',
+    tags: [],
+    cardType: 'review',
+    reps: 1,
+    lapses: 0,
+    interval: 10,
+    difficulty: 0.4,
+    stability: 10,
+    flags: 0,
+    predictions: { again: '1m', hard: '6m', good: '10m', easy: '4d' },
+  } as any;
+  const base = {
+    inReviewMode: true,
+    isSessionComplete: false,
+    isCardFlipped: true,
+    zenMode: false,
+    isPreviewSession: false,
+    reviewQueue: [card, { ...card, id: '9002' }],
+    currentCardIndex: 0,
+    toastMessage: null,
+    resolvedLang: 'zh-CN' as const,
+    cardShownAtMs: Date.now(),
+    undoStack: [],
+  };
+  try {
+    setAppState({ ...base, showReviewRatingToast: true });
+    void appActions.answerCurrentCard(3);
+    equal(
+      getAppState().toastMessage,
+      `${translate('zh-CN', 'rateGood')} · 10m`,
+      'enabled preference should show rating + interval toast'
+    );
+
+    setAppState({ ...base, showReviewRatingToast: false });
+    void appActions.answerCurrentCard(3);
+    equal(getAppState().toastMessage, null, 'disabled preference must suppress the rating toast');
+  } finally {
+    setAppState(prev);
   }
 });
 

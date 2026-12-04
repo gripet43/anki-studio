@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "Deste başlığının yanında çalışma ilkelerini gösterir; kapatıldığında buradan yeniden açılana kadar kalıcı olarak gizlenir.",
   settingsAnswerButtonsTitle: "Cevap düğmeleri",
   settingsAnswerButtonsSub: "Basit mod (Tekrar + İyi) kart başına kararları azaltır. Anki alışkanlığı olanlar yerel dört düğmeye geçebilir.",
+  settingsReviewRatingToastTitle: "Değerlendirme geri bildirimini göster",
+  settingsReviewRatingToastSub: "Yanıtladıktan sonra değerlendirmeyi ve tahmini aralığı gösterir; bildirimi gizlemek için kapatın.",
   answerButtonsBinary: "Basit (2 düğme)",
   answerButtonsFour: "Yerel (4 düğme)",
   tipShuffle: "Başka ipucu",

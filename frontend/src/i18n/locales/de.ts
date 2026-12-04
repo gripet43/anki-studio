@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "Zeigt Lernprinzipien neben der Stapelüberschrift; beim Ausschalten bleiben sie dauerhaft ausgeblendet, bis du sie hier wieder aktivierst.",
   settingsAnswerButtonsTitle: "Antworttasten",
   settingsAnswerButtonsSub: "Der einfache Modus (Nochmal + Gut) reduziert Entscheidungen pro Karte. Aus Anki kommende Nutzer können die nativen vier Tasten wählen.",
+  settingsReviewRatingToastTitle: "Bewertungsfeedback anzeigen",
+  settingsReviewRatingToastSub: "Zeigt nach dem Bewerten die Bewertung und das geschätzte Intervall; ausschalten, um den Hinweis auszublenden.",
   answerButtonsBinary: "Einfach (2 Tasten)",
   answerButtonsFour: "Nativ (4 Tasten)",
   tipShuffle: "Anderer Tipp",

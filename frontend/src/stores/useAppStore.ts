@@ -310,6 +310,8 @@ export interface AppState {
   analyticsEnabled: boolean;
   /** 答题按钮布局：二选一（默认）或原生四按钮。 */
   answerButtonMode: 'binary' | 'four';
+  /** 评分后是否弹出「评分名 · 预计间隔」提示（默认开启）。 */
+  showReviewRatingToast: boolean;
   /** 显示卡片正面时自动播放正面音频（默认关闭）。 */
   autoPlayFrontAudio: boolean;
   /** 翻面显示答案时自动播放背面音频；无背面音频时回退播一遍正面音频（默认开启）。 */
@@ -535,6 +537,7 @@ const initialState: AppState = {
   tipsHiddenOn: '',
   analyticsEnabled: true,
   answerButtonMode: 'binary',
+  showReviewRatingToast: true,
   autoPlayFrontAudio: false,
   autoPlayBackAudio: true,
   reviewStageWidth: 'auto',
@@ -1543,6 +1546,10 @@ export const appActions = {
         tipsHiddenOn: prefs?.tipsHiddenOn !== undefined ? prefs.tipsHiddenOn : state.tipsHiddenOn,
         analyticsEnabled: prefs?.analyticsEnabled !== undefined ? prefs.analyticsEnabled : state.analyticsEnabled,
         answerButtonMode: prefs?.answerButtonMode === 'four' ? 'four' : 'binary',
+        showReviewRatingToast:
+          prefs?.showReviewRatingToast !== undefined
+            ? Boolean(prefs.showReviewRatingToast)
+            : state.showReviewRatingToast,
         autoPlayFrontAudio:
           prefs?.autoPlayFrontAudio !== undefined
             ? Boolean(prefs.autoPlayFrontAudio)
@@ -1906,6 +1913,7 @@ export const appActions = {
     tipsHiddenOn?: string;
     analyticsEnabled?: boolean;
     answerButtonMode?: 'binary' | 'four';
+    showReviewRatingToast?: boolean;
     autoPlayFrontAudio?: boolean;
     autoPlayBackAudio?: boolean;
     reviewStageWidth?: ReviewStageWidth;
@@ -1969,6 +1977,9 @@ export const appActions = {
       ...(patch.tipsHiddenOn !== undefined ? { tipsHiddenOn: patch.tipsHiddenOn } : {}),
       ...(patch.analyticsEnabled !== undefined ? { analyticsEnabled: patch.analyticsEnabled } : {}),
       ...(patch.answerButtonMode !== undefined ? { answerButtonMode: patch.answerButtonMode } : {}),
+      ...(patch.showReviewRatingToast !== undefined
+        ? { showReviewRatingToast: Boolean(patch.showReviewRatingToast) }
+        : {}),
       ...(patch.autoPlayFrontAudio !== undefined
         ? { autoPlayFrontAudio: Boolean(patch.autoPlayFrontAudio) }
         : {}),
@@ -2049,7 +2060,8 @@ export const appActions = {
           patch.reviewSwipeGestures !== undefined ||
           patch.reviewSwipeLeftAction !== undefined ||
           patch.reviewSwipeRightAction !== undefined ||
-          patch.answerButtonMode !== undefined
+          patch.answerButtonMode !== undefined ||
+          patch.showReviewRatingToast !== undefined
         ) {
           trackAnalytics('feature_use', { feature: 'view_tuning' });
         }
@@ -5255,23 +5267,25 @@ export const appActions = {
       return;
     }
 
-    const dynamicIvl =
-      ease === 1
-        ? currentCard.predictions.again
-        : ease === 2
-        ? currentCard.predictions.hard
-        : ease === 3
-        ? currentCard.predictions.good
-        : currentCard.predictions.easy;
+    if (state.showReviewRatingToast) {
+      const dynamicIvl =
+        ease === 1
+          ? currentCard.predictions.again
+          : ease === 2
+          ? currentCard.predictions.hard
+          : ease === 3
+          ? currentCard.predictions.good
+          : currentCard.predictions.easy;
 
-    const ratingName = {
-      1: tState('rateAgain'),
-      2: tState('rateHard'),
-      3: tState('rateGood'),
-      4: tState('rateEasy'),
-    }[ease];
+      const ratingName = {
+        1: tState('rateAgain'),
+        2: tState('rateHard'),
+        3: tState('rateGood'),
+        4: tState('rateEasy'),
+      }[ease];
 
-    showToast(`${ratingName} · ${dynamicIvl}`);
+      showToast(`${ratingName} · ${dynamicIvl}`);
+    }
   },
 
   async undoLastReview() {

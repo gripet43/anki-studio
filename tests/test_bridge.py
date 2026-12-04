@@ -830,6 +830,17 @@ class BridgeRouterAuditTest(unittest.TestCase):
             ]
         )
 
+        # Post-rating toast preference defaults on and round-trips cleanly
+        self.assertTrue(self._call("get_preferences", {})["data"]["showReviewRatingToast"])
+        rating_toast_off = self._call("save_preferences", {"showReviewRatingToast": False})["data"]
+        self.assertFalse(rating_toast_off["preferences"]["showReviewRatingToast"])
+        self.assertFalse(self._call("get_preferences", {})["data"]["showReviewRatingToast"])
+        self.assertFalse(
+            self._call("get_dashboard", {})["data"]["preferences"]["showReviewRatingToast"]
+        )
+        rating_toast_on = self._call("save_preferences", {"showReviewRatingToast": True})["data"]
+        self.assertTrue(rating_toast_on["preferences"]["showReviewRatingToast"])
+
         batch_unsuspend = self._call("batch_action", {"actionType": "unsuspend", "cardIds": ["201"]})
         self.assertEqual(batch_unsuspend["status"], "success")
         self.assertIn(201, self.mock_col.unsuspended_cids)

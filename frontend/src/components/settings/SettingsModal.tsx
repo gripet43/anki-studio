@@ -192,6 +192,7 @@ export const SettingsModal: React.FC = () => {
     showDashboardTips,
     analyticsEnabled,
     answerButtonMode,
+    showReviewRatingToast,
     autoPlayFrontAudio,
     autoPlayBackAudio,
     reviewStageWidth,
@@ -234,6 +235,8 @@ export const SettingsModal: React.FC = () => {
   const tipsDescId = useId();
   const frontAudioSwitchId = useId();
   const backAudioSwitchId = useId();
+  const ratingToastSwitchId = useId();
+  const ratingToastDescId = useId();
   const swipeGesturesSwitchId = useId();
   const swipeGesturesDescId = useId();
   const swipeLeftActionLabelId = useId();
@@ -1222,6 +1225,42 @@ export const SettingsModal: React.FC = () => {
                     })}
                   </div>
                 </fieldset>
+              </article>
+
+              {/* Post-rating Toast Toggle */}
+              <article className={`rounded-xl border px-4 py-3.5 ${cardSurface}`}>
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-0.5 min-w-0">
+                    <label
+                      htmlFor={ratingToastSwitchId}
+                      className="block text-[13px] font-semibold cursor-pointer settings-heading"
+                    >
+                      {t('settingsReviewRatingToastTitle')}
+                    </label>
+                    <p
+                      id={ratingToastDescId}
+                      className={`text-[11.5px] ${subText} leading-snug settings-helper-copy`}
+                    >
+                      {t('settingsReviewRatingToastSub')}
+                    </p>
+                  </div>
+
+                  <input
+                    id={ratingToastSwitchId}
+                    type="checkbox"
+                    checked={showReviewRatingToast}
+                    onChange={(e) => {
+                      appActions.updatePreferences({ showReviewRatingToast: e.target.checked });
+                    }}
+                    aria-describedby={ratingToastDescId}
+                    {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                    {...(supportsNativeSwitch
+                      ? {}
+                      : { role: 'switch', 'aria-checked': showReviewRatingToast })}
+                    data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                    className="anki-switch shrink-0"
+                  />
+                </div>
               </article>
 
               {/* Unified Card Display: Content Scale + Stage Width */}

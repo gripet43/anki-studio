@@ -495,6 +495,8 @@ export const dict: TranslationTable = {
   settingsShowTipsSub: "Mostra principi di studio accanto al titolo dei mazzi; disattivandolo resteranno nascosti finché non lo riattivi qui.",
   settingsAnswerButtonsTitle: "Pulsanti di risposta",
   settingsAnswerButtonsSub: "La modalità semplice (Di nuovo + Bene) riduce le decisioni per carta. Chi viene da Anki può usare i quattro pulsanti nativi.",
+  settingsReviewRatingToastTitle: "Mostra feedback di valutazione",
+  settingsReviewRatingToastSub: "Mostra la valutazione e l’intervallo previsto dopo la risposta; disattiva per nascondere l’avviso.",
   answerButtonsBinary: "Semplice (2 pulsanti)",
   answerButtonsFour: "Nativo (4 pulsanti)",
   tipShuffle: "Un altro consiglio",
