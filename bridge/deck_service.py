@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from .day_rollover import logical_today, read_day_timing, refresh_scheduler_if_needed
 from .media_utils import get_media_base_url, get_media_dir, get_media_http_base_url
 from .profile_config import resolve_custom_avatar
+from .shortcut_service import normalize_follow_native, resolve_shortcut_bindings
 from .vacation_service import effective_frozen_dates, inspect_pending_limit_restore
 
 
@@ -3100,6 +3101,8 @@ class DeckService:
                 "compatMode": cls._resolve_compat_mode(cfg),
                 "sandboxNoteTypeIds": [str(x) for x in (cfg.get("sandbox_notetype_ids") or [])],
                 "showShortcutHints": bool(cfg.get("show_shortcut_hints", False)),
+                "shortcuts": resolve_shortcut_bindings(cfg),
+                "followNativeShortcuts": normalize_follow_native(cfg.get("follow_native_shortcuts")),
                 "showIllustrations": cls._resolve_show_illustrations(cfg),
                 "showDashboardTips": cls._resolve_show_dashboard_tips(cfg),
                 "tipsHiddenOn": str(cfg.get("dashboard_tips_hidden_on") or "").strip(),

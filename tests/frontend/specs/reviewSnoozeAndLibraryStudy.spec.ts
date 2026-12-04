@@ -487,10 +487,12 @@ test('ReviewerView tucks Skip (30m) inside ··· inspector drawer (keeping top 
       cssText: '',
       isDark: false,
       initialZoom: 1,
+      forwardedShortcuts: ['S'],
     });
     ok(
-      sandboxDoc.includes("k.toLowerCase() === 's'"),
-      'SandboxCardFrame must forward unmodified S shortcut to parent window'
+      sandboxDoc.includes('var forwardedShortcuts = ["S"]') &&
+        sandboxDoc.includes('forwardedShortcuts.indexOf(sandboxEventShortcut(e))'),
+      'SandboxCardFrame must forward configured unmodified S shortcut to parent window'
     );
   } finally {
     setAppState({

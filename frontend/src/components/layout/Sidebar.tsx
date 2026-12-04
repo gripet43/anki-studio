@@ -7,6 +7,7 @@ import { getDeckColorByHash } from '../../utils/mathRenderer';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import { Tooltip } from '../common/Tooltip';
+import { useShortcutLabel } from '../../hooks/useShortcutLabel';
 
 export const Sidebar: React.FC = () => {
   const {
@@ -29,6 +30,8 @@ export const Sidebar: React.FC = () => {
 
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
+  const sidebarShortcut = useShortcutLabel('workspace.toggle_sidebar');
+  const quickAddShortcut = useShortcutLabel('workspace.quick_add');
 
   // Item #7: Triple-click on version badge unlocks Developer-only Design System View
   const versionClickCountRef = useRef(0);
@@ -391,7 +394,7 @@ export const Sidebar: React.FC = () => {
         <Tooltip
           variant="compact"
           content={sidebarCollapsed ? t('sidebarExpandTooltip') : t('sidebarCollapseTooltip')}
-          shortcut={'Cmd \\'}
+          shortcut={sidebarShortcut}
           side="right"
         >
           <button
@@ -440,7 +443,7 @@ export const Sidebar: React.FC = () => {
 
       {/* Quick Add Button (+ 快速制卡) — Secondary Hierarchy per UX requirements */}
       <div className={sidebarCollapsed ? 'px-2 mb-4 flex justify-center' : 'px-4 mb-4'}>
-        <Tooltip variant="compact" content={t('quickAddTooltipLabel')} shortcut="N" side="right">
+        <Tooltip variant="compact" content={t('quickAddTooltipLabel')} shortcut={quickAddShortcut} side="right">
           <button
             type="button"
             aria-label={sidebarCollapsed ? t('quickAddBtn') : undefined}
@@ -449,7 +452,7 @@ export const Sidebar: React.FC = () => {
               sidebarCollapsed
                 ? 'btn-secondary !w-10 !h-10 !p-0 justify-center'
                 : `btn-secondary w-full !h-auto min-h-9 py-1.5 ${
-                    showShortcutHints ? 'justify-between' : 'justify-center'
+                    showShortcutHints && quickAddShortcut ? 'justify-between' : 'justify-center'
                   }`
             }
           >
@@ -469,7 +472,7 @@ export const Sidebar: React.FC = () => {
               </svg>
               {!sidebarCollapsed && <span className="studio-sidebar-reveal whitespace-nowrap">{t('quickAddBtn')}</span>}
             </span>
-            {!sidebarCollapsed && showShortcutHints && (
+            {!sidebarCollapsed && showShortcutHints && quickAddShortcut && (
               <kbd
                 className={`studio-sidebar-reveal px-1.5 py-0.5 text-[10px] rounded font-mono ${
                   isDark
@@ -477,7 +480,7 @@ export const Sidebar: React.FC = () => {
                     : 'bg-black/5 text-[#8E8E93] border border-black/5'
                 }`}
               >
-                N
+                {quickAddShortcut}
               </kbd>
             )}
           </button>

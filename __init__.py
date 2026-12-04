@@ -30,6 +30,7 @@ from .bridge.profile_config import (
     write_profile_scoped_config,
 )
 from .bridge.router import BridgeRouter
+from .bridge.shortcut_service import resolve_shortcut_bindings, shortcut_to_qt
 
 ADDON_DIR = Path(__file__).resolve().parent
 WEB_DIST_DIR = ADDON_DIR / "web"
@@ -480,6 +481,7 @@ class AnkiModernHost:
         self._webview_profile_key: Optional[str] = None
         self._webview_needs_profile_reset: bool = False
         self._sync_error_in_flight: Optional[str] = None
+        self._native_state_shortcuts: List[Tuple[Any, Any]] = []
         self._orig_min_size: Optional[Any] = None
         self._rollover_shot_timer: Optional[Any] = None
         self._rollover_guard_timer: Optional[Any] = None
@@ -680,6 +682,8 @@ class AnkiModernHost:
             gui_hooks.day_did_change.append(self._on_day_did_change)
         if hasattr(gui_hooks, "focus_did_change"):
             gui_hooks.focus_did_change.append(self._on_focus_did_change)
+        if hasattr(gui_hooks, "state_shortcuts_will_change"):
+            gui_hooks.state_shortcuts_will_change.append(self._on_state_shortcuts_will_change)
         if hasattr(gui_hooks, "profile_will_close"):
             gui_hooks.profile_will_close.append(self._on_profile_will_close)
         self._ensure_rollover_watchers()
@@ -692,14 +696,16 @@ class AnkiModernHost:
         # 5. Layer 1 & Layer 2 Safety Net: Tools menu action, Top Menu Bar action & Application-wide Hotkeys
         shortcut_hint = _get_native_toggle_shortcut_hint()
         toggle_label, _, _ = _get_native_ui_copy(self._resolve_host_language())
-        # Qt swaps Ctrl/Meta on macOS: "Meta+Alt+M" is the documented ⌃⌥M there,
-        # while other platforms need a literal "Ctrl+Alt+M". Using ApplicationShortcut
-        # guarantees the shortcut works even when a child QWebEngineView holds or loses focus.
-        shortcut_seq = QKeySequence(
-            "Meta+Alt+M" if sys.platform.startswith("darwin") else "Ctrl+Alt+M"
-        )
+        configured_shortcuts = resolve_shortcut_bindings(self.get_config())
+        toggle_keys = configured_shortcuts.get("workspace.toggle_native_ui", ["Mod+Alt+M"])
+        qt_toggle_keys = [shortcut_to_qt(key) for key in (toggle_keys or []) if shortcut_to_qt(key)]
+        shortcut_seq = QKeySequence(qt_toggle_keys[0]) if qt_toggle_keys else QKeySequence()
         action = QAction(f"{toggle_label} ({shortcut_hint})", mw)
-        action.setShortcut(shortcut_seq)
+        action.setObjectName("ankiStudioToggleModernUi")
+        if len(qt_toggle_keys) > 1 and hasattr(action, "setShortcuts"):
+            action.setShortcuts([QKeySequence(key) for key in qt_toggle_keys])
+        else:
+            action.setShortcut(shortcut_seq)
         try:
             action.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
         except Exception:
@@ -995,6 +1001,29 @@ class AnkiModernHost:
                 id="anki-studio-return-btn",
             )
             links.append(link)
+        except Exception:
+            pass
+
+    def _on_state_shortcuts_will_change(self, state: str, shortcuts: List[Tuple[Any, Any]]) -> None:
+        self._native_state_shortcuts = list(shortcuts or [])
+        mw = self._get_active_mw()
+        if mw is not None:
+            mw._anki_studio_state_shortcuts = self._native_state_shortcuts
+        try:
+            from aqt.qt import QTimer
+            QTimer.singleShot(0, lambda: self._emit_native_shortcuts_changed())
+        except Exception:
+            pass
+
+    def _emit_native_shortcuts_changed(self) -> None:
+        mw = self._get_active_mw()
+        if mw is None:
+            return
+        try:
+            from .bridge.shortcut_service import collect_native_shortcuts
+            self._emit_js_event("anki:native-shortcuts-changed", {
+                "shortcuts": collect_native_shortcuts(mw, self._native_state_shortcuts),
+            })
         except Exception:
             pass
 

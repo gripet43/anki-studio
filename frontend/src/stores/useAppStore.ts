@@ -56,6 +56,13 @@ import {
   computeOfflineStudyGoalsSnapshot,
   resolveLocalLogicalDate,
 } from '../utils/studyGoals';
+import {
+  normalizeFollowNative,
+  normalizeShortcutBindings,
+  type NativeShortcut,
+  type ShortcutActionId,
+  type ShortcutBindings,
+} from '../utils/shortcuts';
 
 export { AVATAR_PRESET_IDS };
 export type {
@@ -298,6 +305,12 @@ export interface AppState {
   customNickname: string;
   customAvatar: CustomAvatarConfig;
   showShortcutHints: boolean;
+  /** 用户自定义快捷键；未提供的动作使用默认绑定，null 表示停用。 */
+  shortcuts: ShortcutBindings;
+  /** 跟随 Anki 原生快捷键的动作。 */
+  followNativeShortcuts: ShortcutActionId[];
+  /** 最近一次读取的 Anki 原生快捷键快照。 */
+  nativeShortcuts: NativeShortcut[];
   /** 是否展示主题配套插画（默认开启）。 */
   showIllustrations: boolean;
   /** 连续制卡：添加后保留窗口并清空正文，保留牌组/卡型/标签。 */
@@ -529,6 +542,9 @@ const initialState: AppState = {
   customNickname: '',
   customAvatar: DEFAULT_CUSTOM_AVATAR,
   showShortcutHints: false,
+  shortcuts: {},
+  followNativeShortcuts: [],
+  nativeShortcuts: [],
   showIllustrations: true,
   continuousCardCreation: false,
   showDashboardTips: true,
@@ -1345,6 +1361,18 @@ function buildReviewUndoSnapshot(
 }
 
 export const appActions = {
+  async refreshNativeShortcuts() {
+    if (!isAnkiNativeEnv()) return;
+    try {
+      const result = await callAnki<{ shortcuts?: NativeShortcut[] }>('get_native_shortcuts');
+      if (Array.isArray(result?.shortcuts)) {
+        setAppState({ nativeShortcuts: result.shortcuts });
+      }
+    } catch {
+      // Native shortcut discovery is optional on older Anki builds.
+    }
+  },
+
   async initFromAnki(
     silent = false,
     options?: { skipReviewQueueRefresh?: boolean; syncNativeActiveDeck?: boolean }
@@ -1528,6 +1556,12 @@ export const appActions = {
           ? []
           : state.sandboxNoteTypeIds,
         showShortcutHints: prefs?.showShortcutHints !== undefined ? prefs.showShortcutHints : state.showShortcutHints,
+        shortcuts: prefs?.shortcuts !== undefined
+          ? normalizeShortcutBindings(prefs.shortcuts)
+          : state.shortcuts,
+        followNativeShortcuts: prefs?.followNativeShortcuts !== undefined
+          ? normalizeFollowNative(prefs.followNativeShortcuts)
+          : state.followNativeShortcuts,
         showIllustrations:
           prefs?.showIllustrations !== undefined
             ? Boolean(prefs.showIllustrations)
@@ -1900,6 +1934,8 @@ export const appActions = {
     compatMode?: boolean;
     cardRenderMode?: 'native' | 'minimal';
     showShortcutHints?: boolean;
+    shortcuts?: ShortcutBindings;
+    followNativeShortcuts?: ShortcutActionId[];
     showIllustrations?: boolean;
     continuousCardCreation?: boolean;
     showDashboardTips?: boolean;
@@ -1952,6 +1988,12 @@ export const appActions = {
         ? { compatMode: Boolean(patch.compatMode) }
         : {}),
       ...(patch.showShortcutHints !== undefined ? { showShortcutHints: patch.showShortcutHints } : {}),
+      ...(patch.shortcuts !== undefined
+        ? { shortcuts: normalizeShortcutBindings(patch.shortcuts) }
+        : {}),
+      ...(patch.followNativeShortcuts !== undefined
+        ? { followNativeShortcuts: normalizeFollowNative(patch.followNativeShortcuts) }
+        : {}),
       ...(patch.showIllustrations !== undefined
         ? { showIllustrations: Boolean(patch.showIllustrations) }
         : {}),
@@ -2025,6 +2067,9 @@ export const appActions = {
         }
         if (patch.language !== undefined || patch.customNickname !== undefined) {
           await appActions.initFromAnki(false);
+        }
+        if (patch.shortcuts !== undefined || patch.followNativeShortcuts !== undefined) {
+          await appActions.refreshNativeShortcuts();
         }
         if (normalizedAvatar !== undefined) {
           if (normalizedAvatar.kind !== 'initial') {

@@ -33,7 +33,10 @@ import {
   WHATS_NEW_SETTLE_MS,
 } from './utils/whatsNew';
 import { isThemeViewTransitionActive } from './utils/viewTransition';
-import { isZenBlockedGlobalShortcut } from './utils/zenMode';
+import {
+  matchesActionShortcut,
+  type ShortcutActionId,
+} from './utils/shortcuts';
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -194,6 +197,13 @@ export const App: React.FC = () => {
       setAppState({ zenMode: false, settingsOpen: true });
     };
 
+    const onNativeShortcutsChanged = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (Array.isArray(detail?.shortcuts)) {
+        setAppState({ nativeShortcuts: detail.shortcuts });
+      }
+    };
+
     const onDayChanged = (e: Event) => {
       if (getAppState().isInitialSyncing) return;
       const detail = (e as CustomEvent)?.detail;
@@ -213,7 +223,10 @@ export const App: React.FC = () => {
       lastWakeCheckMs = now;
       appActions.checkDayRollover(source);
     };
-    const onWindowFocus = () => onWakeCheck('window_focus');
+    const onWindowFocus = () => {
+      onWakeCheck('window_focus');
+      void appActions.refreshNativeShortcuts();
+    };
     const onVisibilityChange = () => onWakeCheck('visibility');
 
     const mediaQuery =
@@ -238,9 +251,11 @@ export const App: React.FC = () => {
     window.addEventListener('anki:sync-finished', onSyncFinished);
     window.addEventListener('anki:toast', onAnkiToast);
     window.addEventListener('anki:open-settings', onOpenSettings);
+    window.addEventListener('anki:native-shortcuts-changed', onNativeShortcutsChanged);
     window.addEventListener('anki:day-changed', onDayChanged);
     window.addEventListener('focus', onWindowFocus);
     document.addEventListener('visibilitychange', onVisibilityChange);
+    void appActions.refreshNativeShortcuts();
     return () => {
       if (mediaQuery) {
         if (typeof mediaQuery.removeEventListener === 'function') {
@@ -255,6 +270,7 @@ export const App: React.FC = () => {
       window.removeEventListener('anki:sync-finished', onSyncFinished);
       window.removeEventListener('anki:toast', onAnkiToast);
       window.removeEventListener('anki:open-settings', onOpenSettings);
+      window.removeEventListener('anki:native-shortcuts-changed', onNativeShortcutsChanged);
       window.removeEventListener('anki:day-changed', onDayChanged);
       window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -479,44 +495,53 @@ export const App: React.FC = () => {
     envInfo.studioVersion,
   ]);
 
-  // Global keyboard shortcuts:
-  // - Cmd+Shift+Z / Ctrl+Shift+Z: Toggle Minimalist Zen Mode
-  // - Cmd+K / Ctrl+K: Search Palette (suppressed in Zen Mode)
-  // - Cmd+\ / Ctrl+\: Collapse / Expand Left Navigation Sidebar (suppressed in Zen Mode / Reviewer)
-  // - Ctrl+P / Cmd+, / Ctrl+,: Preferences & Settings Modal (suppressed in Zen Mode)
-  // - N: Quick Add Drawer (suppressed in Zen Mode)
-  // - Ctrl+Opt+M / Ctrl+Alt+M: Fail-safe Native UI Toggle (always active)
-  // - Ctrl+Shift+D: Developer Design System View (suppressed in Zen Mode)
+  // Global keyboard shortcuts are resolved from the shared binding registry.
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'm') {
+      const state = getAppState();
+      const typing = isTypingTarget(e.target);
+      const matches = (actionId: ShortcutActionId) => matchesActionShortcut(
+        e,
+        actionId,
+        state.shortcuts,
+        state.followNativeShortcuts,
+        state.nativeShortcuts,
+        state.envInfo.platform
+      );
+
+      if (matches('workspace.toggle_native_ui')) {
         e.preventDefault();
         appActions.triggerNativeEscape();
         return;
       }
 
-      const typing = isTypingTarget(e.target);
+      const hasNativeDialogOpen =
+        typeof document !== 'undefined' && Boolean(document.querySelector('dialog[open]'));
+      const hasBlockingOverlayOpen =
+        hasNativeDialogOpen ||
+        state.quickAddOpen ||
+        Boolean(state.editingCardData) ||
+        state.vacationModalOpen ||
+        state.icuModalOpen ||
+        state.customStudyModalOpen ||
+        state.supportPromptModalOpen ||
+        state.whatsNewModalOpen ||
+        state.studyGoalsModalOpen;
 
-      // Cmd/Ctrl + Shift + Z: Toggle Zen Mode (blocked while typing or inside modals/inline edit)
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        !e.altKey &&
-        e.shiftKey &&
-        e.key.toLowerCase() === 'z'
-      ) {
+      if (matches('workspace.toggle_zen')) {
         if (
           !typing &&
-          !inlineEditing &&
-          !cmdKOpen &&
-          !quickAddOpen &&
-          !editingCardData &&
-          !settingsOpen &&
-          !vacationModalOpen &&
-          !icuModalOpen &&
-          !customStudyModalOpen &&
-          !supportPromptModalOpen &&
-          !whatsNewModalOpen &&
-          !studyGoalsModalOpen
+          !state.inlineEditing &&
+          !state.cmdKOpen &&
+          !state.quickAddOpen &&
+          !state.editingCardData &&
+          !state.settingsOpen &&
+          !state.vacationModalOpen &&
+          !state.icuModalOpen &&
+          !state.customStudyModalOpen &&
+          !state.supportPromptModalOpen &&
+          !state.whatsNewModalOpen &&
+          !state.studyGoalsModalOpen
         ) {
           e.preventDefault();
           appActions.toggleZenMode();
@@ -525,63 +550,43 @@ export const App: React.FC = () => {
       }
 
       if (
-        zenMode &&
-        isZenBlockedGlobalShortcut(e.key, {
-          metaKey: e.metaKey,
-          ctrlKey: e.ctrlKey,
-          altKey: e.altKey,
-          shiftKey: e.shiftKey,
-        })
+        state.zenMode &&
+        ([
+          'workspace.design_system',
+          'workspace.command_palette',
+          'workspace.toggle_sidebar',
+          'workspace.open_settings',
+          'workspace.quick_add',
+        ] as ShortcutActionId[]).some(matches)
       ) {
-        if (e.metaKey || e.ctrlKey) {
-          e.preventDefault();
-        }
+        if (e.metaKey || e.ctrlKey || e.altKey) e.preventDefault();
         return;
       }
 
-      const hasNativeDialogOpen =
-        typeof document !== 'undefined' && Boolean(document.querySelector('dialog[open]'));
-      const hasBlockingOverlayOpen =
-        hasNativeDialogOpen ||
-        quickAddOpen ||
-        Boolean(editingCardData) ||
-        vacationModalOpen ||
-        icuModalOpen ||
-        customStudyModalOpen ||
-        supportPromptModalOpen ||
-        whatsNewModalOpen ||
-        studyGoalsModalOpen;
-
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
-        if (!typing && !hasBlockingOverlayOpen && !cmdKOpen && !settingsOpen) {
+      if (matches('workspace.design_system')) {
+        if (!typing && !hasBlockingOverlayOpen && !state.cmdKOpen && !state.settingsOpen) {
           e.preventDefault();
           appActions.unlockAndOpenDesignSystem();
         }
         return;
       }
 
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-        if (cmdKOpen || (!hasBlockingOverlayOpen && !settingsOpen)) {
+      if (matches('workspace.command_palette')) {
+        if (state.cmdKOpen || (!hasBlockingOverlayOpen && !state.settingsOpen)) {
           e.preventDefault();
           setAppState((prev) => ({ cmdKOpen: !prev.cmdKOpen }));
         }
         return;
       }
 
-      // Cmd/Ctrl + \: Toggle collapsible left navigation sidebar
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        !e.altKey &&
-        !e.shiftKey &&
-        (e.key === '\\' || e.code === 'Backslash')
-      ) {
+      if (matches('workspace.toggle_sidebar')) {
         if (
           !typing &&
-          !zenMode &&
-          !inReviewMode &&
-          !inlineEditing &&
-          !cmdKOpen &&
-          !settingsOpen &&
+          !state.zenMode &&
+          !state.inReviewMode &&
+          !state.inlineEditing &&
+          !state.cmdKOpen &&
+          !state.settingsOpen &&
           !hasBlockingOverlayOpen
         ) {
           e.preventDefault();
@@ -590,13 +595,8 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        !e.altKey &&
-        !e.shiftKey &&
-        (e.key.toLowerCase() === 'p' || e.key === ',')
-      ) {
-        if (!hasBlockingOverlayOpen && !cmdKOpen) {
+      if (matches('workspace.open_settings')) {
+        if (!hasBlockingOverlayOpen && !state.cmdKOpen) {
           e.preventDefault();
           setAppState((prev) =>
             prev.settingsOpen
@@ -607,58 +607,40 @@ export const App: React.FC = () => {
         return;
       }
 
-      // N: Quick Add Drawer
-      if (
-        !typing &&
-        !zenMode &&
-        !inReviewMode &&
-        !inlineEditing &&
-        !cmdKOpen &&
-        !settingsOpen &&
-        !hasBlockingOverlayOpen &&
-        e.key.toLowerCase() === 'n'
-      ) {
-        e.preventDefault();
-        appActions.openQuickAdd();
+      if (matches('workspace.quick_add')) {
+        if (
+          !typing &&
+          !state.zenMode &&
+          !state.inReviewMode &&
+          !state.inlineEditing &&
+          !state.cmdKOpen &&
+          !state.settingsOpen &&
+          !hasBlockingOverlayOpen
+        ) {
+          e.preventDefault();
+          appActions.openQuickAdd();
+        }
         return;
       }
 
-      // Y: Anki Standard Manual Cloud Sync (also quietly supported on Zen Home)
-      if (
-        !typing &&
-        !inReviewMode &&
-        !inlineEditing &&
-        !cmdKOpen &&
-        !settingsOpen &&
-        !hasBlockingOverlayOpen &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === 'y'
-      ) {
-        e.preventDefault();
-        appActions.syncCollection();
-        return;
+      if (matches('workspace.sync')) {
+        if (
+          !typing &&
+          !state.inReviewMode &&
+          !state.inlineEditing &&
+          !state.cmdKOpen &&
+          !state.settingsOpen &&
+          !hasBlockingOverlayOpen
+        ) {
+          e.preventDefault();
+          appActions.syncCollection();
+        }
       }
     };
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [
-    zenMode,
-    inReviewMode,
-    inlineEditing,
-    cmdKOpen,
-    quickAddOpen,
-    editingCardData,
-    settingsOpen,
-    vacationModalOpen,
-    icuModalOpen,
-    customStudyModalOpen,
-    supportPromptModalOpen,
-    whatsNewModalOpen,
-    studyGoalsModalOpen,
-  ]);
+  }, []);
 
   const rootBg =
     resolvedTheme === 'dark'

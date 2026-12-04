@@ -5,6 +5,7 @@ import {
   translate,
 } from '../../i18n/translations';
 import { appActions, useAppStore } from '../../stores/useAppStore';
+import { useShortcutLabel } from '../../hooks/useShortcutLabel';
 import { HoverCard } from '../common/HoverCard';
 import { SyncStateIcon, SyncVisualState } from '../common/SyncStateIcon';
 
@@ -20,6 +21,7 @@ export const SyncStatusPill: React.FC = () => {
 
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
+  const syncShortcut = useShortcutLabel('workspace.sync');
 
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [isFlyoutOpen, setIsFlyoutOpen] = useState(false);
@@ -201,9 +203,9 @@ export const SyncStatusPill: React.FC = () => {
         </div>
 
         {/* Optional Shortcut Hint */}
-        {showShortcutHints && (
+        {showShortcutHints && syncShortcut && (
           <kbd className="hidden sm:inline-block ms-0.5 text-[10px] px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[var(--text-secondary)] font-mono leading-[1.2] font-semibold">
-            Y
+            {syncShortcut}
           </kbd>
         )}
 

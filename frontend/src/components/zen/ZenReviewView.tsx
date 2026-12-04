@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { translate } from '../../i18n/translations';
-import { appActions, setAppState, useAppStore } from '../../stores/useAppStore';
+import { appActions, getAppState, setAppState, useAppStore } from '../../stores/useAppStore';
 import { getClosestFromTarget, isTypingTarget } from '../../utils/domTarget';
 import { renderMathAndRichHtml } from '../../utils/mathRenderer';
 import {
@@ -9,6 +9,10 @@ import {
   resolveVisibleAudioFiles,
 } from '../../utils/reviewAudio';
 import { resolveThemeMode } from '../../utils/themeTokens';
+import {
+  matchesActionShortcut,
+  type ShortcutActionId,
+} from '../../utils/shortcuts';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import {
   playZenIncenseIgnite,
@@ -22,6 +26,7 @@ import {
   resolveZenTimePeriod,
 } from '../../utils/zenMode';
 import { Tooltip } from '../common/Tooltip';
+import { useShortcutLabel } from '../../hooks/useShortcutLabel';
 import { LightboxTarget, ReviewerImageLightbox } from '../reviewer/ReviewerImageLightbox';
 import { SandboxCardFrame } from '../reviewer/SandboxCardFrame';
 import { ZenEnsoGlyph } from './ZenEnsoGlyph';
@@ -100,6 +105,10 @@ export const ZenReviewView: React.FC = () => {
 
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
+  const zenExitShortcut = useShortcutLabel('zen.exit');
+  const reviewExitShortcut = useShortcutLabel('review.exit');
+  const zenUndoShortcut = useShortcutLabel('review.undo');
+  const zenAudioShortcut = useShortcutLabel('review.replay_audio');
 
   const resolvedTheme = resolveThemeMode(theme, systemDark);
   const isDark = resolvedTheme === 'dark';
@@ -316,6 +325,15 @@ export const ZenReviewView: React.FC = () => {
   // Irreducible keyboard loop for Zen Review — excludes Edit, Inspector, Flags, Search, Settings
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const state = getAppState();
+      const matches = (actionId: ShortcutActionId) => matchesActionShortcut(
+        e,
+        actionId,
+        state.shortcuts,
+        state.followNativeShortcuts,
+        state.nativeShortcuts,
+        state.envInfo.platform
+      );
       if (e.key === 'Alt') {
         setAppState({ optionKeyHeld: true });
         return;
@@ -344,7 +362,7 @@ export const ZenReviewView: React.FC = () => {
         return;
       }
 
-      if (e.key === 'Escape') {
+      if (matches('review.exit')) {
         if (soundMenuOpen) {
           return;
         }
@@ -359,13 +377,7 @@ export const ZenReviewView: React.FC = () => {
 
       if (reviewLoading || reviewLoadError) return;
 
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        appActions.undoLastReview();
-        return;
-      }
-
-      if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (matches('review.undo')) {
         e.preventDefault();
         appActions.undoLastReview();
         return;
@@ -373,7 +385,7 @@ export const ZenReviewView: React.FC = () => {
 
       if (isSessionComplete || !currentCard) return;
 
-      if (e.key === ' ') {
+      if (matches('review.flip_or_good')) {
         e.preventDefault();
         scheduleCursorIdle();
         if (isCardFlipped) {
@@ -384,14 +396,14 @@ export const ZenReviewView: React.FC = () => {
         return;
       }
 
-      if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (matches('review.replay_audio')) {
         e.preventDefault();
         scheduleCursorIdle();
         appActions.playAudio(manualAudioFiles);
         return;
       }
 
-      if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (matches('review.hint')) {
         if (!getClosestFromTarget(e.target, '.zen-review-hoverbar')) {
           e.preventDefault();
           scheduleCursorIdle();
@@ -404,45 +416,36 @@ export const ZenReviewView: React.FC = () => {
         return;
       }
 
-      if (!isCardFlipped) {
-        if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-          e.preventDefault();
-          scheduleCursorIdle();
-          appActions.flipCard();
-        }
-        return;
-      }
-
-      if (e.metaKey || e.ctrlKey) return;
+      if (!isCardFlipped) return;
 
       if (answerButtonMode === 'four' || optionKeyHeld || e.altKey) {
-        if (e.key === '1') {
+        if (matches('review.rate_again')) {
           e.preventDefault();
           scheduleCursorIdle();
           triggerRateWithInkPulse(1);
-        } else if (e.key === '2') {
+        } else if (matches('review.rate_hard')) {
           e.preventDefault();
           scheduleCursorIdle();
           triggerRateWithInkPulse(2);
-        } else if (e.key === '3' || e.key === 'Enter') {
+        } else if (matches('review.rate_good')) {
           e.preventDefault();
           scheduleCursorIdle();
           triggerRateWithInkPulse(3);
-        } else if (e.key === '4') {
+        } else if (matches('review.rate_easy')) {
           e.preventDefault();
           scheduleCursorIdle();
           triggerRateWithInkPulse(4);
         }
       } else {
-        if (e.key === '1') {
+        if (matches('review.rate_again')) {
           e.preventDefault();
           scheduleCursorIdle();
           triggerRateWithInkPulse(1);
-        } else if (e.key === '2' || e.key === '3' || e.key === 'Enter') {
+        } else if (matches('review.rate_hard') || matches('review.rate_good')) {
           e.preventDefault();
           scheduleCursorIdle();
           triggerRateWithInkPulse(3);
-        } else if (e.key === '4') {
+        } else if (matches('review.rate_easy')) {
           e.preventDefault();
           scheduleCursorIdle();
           triggerRateWithInkPulse(4);
@@ -905,7 +908,7 @@ export const ZenReviewView: React.FC = () => {
         onDoubleClick={handleWindowDoubleClick}
         className="zen-review-hoverbar relative z-20 shrink-0 h-14 px-7 flex items-center justify-between gap-4"
       >
-        <Tooltip variant="compact" content={t('zenReturnHomeBtn')} shortcut="Esc" side="bottom">
+        <Tooltip variant="compact" content={t('zenReturnHomeBtn')} shortcut={reviewExitShortcut} side="bottom">
           <button
             type="button"
             onMouseDown={(e) => e.stopPropagation()}
@@ -931,7 +934,7 @@ export const ZenReviewView: React.FC = () => {
 
         <div className="flex items-center gap-1.5">
           {canUndo && (
-            <Tooltip variant="compact" content={t('undoBtnShort')} shortcut="Cmd Z" side="bottom">
+            <Tooltip variant="compact" content={t('undoBtnShort')} shortcut={zenUndoShortcut} side="bottom">
               <button
                 type="button"
                 onMouseDown={(e) => e.stopPropagation()}
@@ -944,7 +947,7 @@ export const ZenReviewView: React.FC = () => {
             </Tooltip>
           )}
           <ZenSoundControl onOpenChange={setSoundMenuOpen} />
-          <Tooltip variant="compact" content={t('zenExitBtn')} shortcut="Cmd Shift Z" side="bottom">
+          <Tooltip variant="compact" content={t('zenExitBtn')} shortcut={zenExitShortcut} side="bottom">
             <button
               type="button"
               onMouseDown={(e) => e.stopPropagation()}
@@ -978,7 +981,7 @@ export const ZenReviewView: React.FC = () => {
           >
             {visibleAudioFiles.length > 0 && (
               <div className="absolute top-4 end-4 z-10">
-                <Tooltip variant="compact" content={t('readAloud')} shortcut="R" side="bottom">
+                <Tooltip variant="compact" content={t('readAloud')} shortcut={zenAudioShortcut} side="bottom">
                   <button
                     type="button"
                     aria-label={t('readAloud')}

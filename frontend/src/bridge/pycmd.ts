@@ -426,6 +426,14 @@ export interface PickAvatarImageResult {
   errorCode?: 'invalid_type' | 'too_large' | 'decode_failed' | 'read_failed';
 }
 
+import type {
+  NativeShortcut,
+  ShortcutActionId,
+  ShortcutBindings,
+} from '../utils/shortcuts';
+
+export type { NativeShortcut, ShortcutActionId, ShortcutBindings };
+
 export interface UserPreferences {
   theme: 'auto' | 'light' | 'dark';
   accentColor: 'indigo' | 'emerald' | 'cyan' | 'rose' | 'amber' | 'teal' | 'violet' | 'slate';
@@ -445,6 +453,10 @@ export interface UserPreferences {
   sandboxNoteTypeIds?: string[];
   debugMode?: boolean;
   showShortcutHints?: boolean;
+  /** 全局快捷键绑定；null 表示停用该动作。 */
+  shortcuts?: ShortcutBindings;
+  /** 跟随 Anki 原生快捷键的动作 ID。 */
+  followNativeShortcuts?: ShortcutActionId[];
   /** 是否展示主题配套插画与首页问候水印（默认开启）。 */
   showIllustrations?: boolean;
   /** 是否在首页显示学习小贴士（默认开启；设置中关闭后永久隐藏）。 */

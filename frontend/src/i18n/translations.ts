@@ -178,11 +178,30 @@ export function resolveLanguage(pref: LanguageOption | string, ankiResolved?: st
  * vs Windows/Linux (`Ctrl`, `Alt`, `Ctrl Alt M`).
  */
 export function formatShortcut(shortcut: string, platform: OSPlatform = 'mac'): string {
-  if (platform === 'mac') return shortcut;
   return shortcut
-    .replace(/\bCmd\b/g, 'Ctrl')
-    .replace(/\bOption\b/g, 'Alt')
-    .replace(/\bOpt\b/g, 'Alt');
+    .split('+')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const lower = part.toLowerCase();
+      if (lower === 'mod' || lower === 'primary') return platform === 'mac' ? 'Cmd' : 'Ctrl';
+      if (lower === 'meta' || lower === 'super') return platform === 'mac' ? 'Cmd' : 'Win';
+      if (lower === 'cmd' || lower === 'command') return platform === 'mac' ? 'Cmd' : 'Ctrl';
+      if (lower === 'ctrl' || lower === 'control') return 'Ctrl';
+      if (lower === 'alt' || lower === 'option' || lower === 'opt') {
+        return platform === 'mac' ? 'Option' : 'Alt';
+      }
+      if (lower === 'shift') return 'Shift';
+      if (lower === 'escape' || lower === 'esc') return 'Esc';
+      if (lower === ' ') return 'Space';
+      if (lower === 'equals' || lower === '=') return '=';
+      if (lower === 'plus') return '+';
+      if (lower === 'minus' || lower === '-') return '−';
+      if (lower === 'comma' || lower === ',') return ',';
+      if (lower === 'backslash' || lower === '\\') return '\\';
+      return part;
+    })
+    .join('+');
 }
 
 const NOT_SYNCED_LABELS: Record<ResolvedLanguage, string> = {
@@ -817,7 +836,7 @@ const ZH_CN_DICT = {
   noBackContentPlaceholder: "（无背面内容）",
   noCardSelectedText: "未选中卡片",
   noCloudSyncRecord: "尚无云端同步记录",
-  noDecksSub: "点击左侧「牌组管理」新建你的第一个牌组，或按 N 快速制卡",
+  noDecksSub: "点击左侧「牌组管理」新建你的第一个牌组",
   noDecksTitle: "当前暂无牌组",
   noDueTodaySub: "可前往卡片库浏览或新建卡片",
   noDueTodayTitle: "今日暂无到期卡片",
@@ -915,7 +934,7 @@ const ZH_CN_DICT = {
   settingsMaintSub: "一站式管理 .apkg 牌组导入导出、SQLite 数据库完整性校验、空白卡片清理与冗余媒体扫描。",
   settingsMaintTitle: "导入 / 导出与系统维护工具",
   settingsNativeSub: "需要配置高级插件或编辑复杂 HTML 模板时，可随时无损切回 Anki 原生界面。",
-  settingsOnDemandSyncBody: "为避免打断你的复习心流，Anki Studio 采用按需云同步机制：点击顶部状态胶囊或按快捷键 Y 即可立即与 AnkiWeb 双向同步。",
+  settingsOnDemandSyncBody: "为避免打断你的复习心流，Anki Studio 采用按需云同步机制：点击顶部状态胶囊或按快捷键 {shortcut} 即可立即与 AnkiWeb 双向同步。",
   settingsOnDemandSyncTitle: "无感按需同步机制",
   settingsPhilosophyBody: "每天坐下来复习的那十几分钟，本该是安静的。我们收起多余的按钮和打断，只把卡片、进度和节奏留给你；内容始终存放在你自己的 Anki 里——来去自由，始终是你的。",
   settingsPhilosophyTitle: "设计理念：把专注还给你",
@@ -971,6 +990,24 @@ const ZH_CN_DICT = {
   shiftReviewCardsLabel: "顺延到期复习卡片",
   shortcutHintsDisabledToast: "已隐藏界面快捷键角标",
   shortcutHintsEnabledToast: "已开启界面快捷键角标",
+  shortcutActionSettings: "设置",
+  shortcutActionExit: "退出复习",
+  shortcutActionBold: "加粗",
+  shortcutActionItalic: "斜体",
+  shortcutGroupWorkspace: "工作台",
+  shortcutGroupReview: "复习",
+  shortcutGroupEditor: "编辑器",
+  shortcutGroupZen: "禅模式",
+  shortcutSettingsDescription: "点击“录制快捷键”后按下组合键，会替换该操作原有的按键。清除后该操作不再响应快捷键。",
+  shortcutAddBinding: "录制快捷键",
+  shortcutRecording: "请按下快捷键…",
+  shortcutRecorderHint: "按 Esc 取消；录制完成后自动保存。",
+  shortcutClear: "清除",
+  shortcutResetDefault: "恢复默认",
+  shortcutUnassigned: "未分配",
+  shortcutFollowNative: "跟随 Anki 原生快捷键",
+  shortcutConflict: "{shortcut} 还与“{action}”冲突。",
+  shortcutNativeConflict: "与 Anki 原生操作“{action}”冲突。",
   showAnswerBtn: "显示答案",
   showTopDecksOnly: "仅显示主牌组",
   sidebarCollapseTooltip: "收起侧边栏",
@@ -1929,9 +1966,9 @@ const EN_DICT: TranslationTable = {
   noBackContentPlaceholder: "(No back content)",
   noCardSelectedText: "No card selected",
   noCloudSyncRecord: "No cloud sync record yet",
-  noDecksSub: "Go to Decks to create your first deck, or press N to add a card",
+  noDecksSub: "Go to Decks to create your first deck",
   noDecksTitle: "No decks found",
-  noDueTodaySub: "Browse the Card Library or press N to create new cards",
+  noDueTodaySub: "Browse the Card Library or create new cards",
   noDueTodayTitle: "No cards due today",
   deckDoneToday: "Done for today",
   deckEmptyNoCards: "No cards yet",
@@ -2027,7 +2064,7 @@ const EN_DICT: TranslationTable = {
   settingsMaintSub: "Manage .apkg import/export, SQLite database integrity checks, empty card cleanup, and media diagnostics.",
   settingsMaintTitle: "Import, Export & System Maintenance",
   settingsNativeSub: "Switch seamlessly to classic Anki interface whenever you need third-party add-ons or template editors.",
-  settingsOnDemandSyncBody: "To keep your study flow uninterrupted, Anki Studio uses on-demand sync: click the top sync pill or press Y anytime.",
+  settingsOnDemandSyncBody: "To keep your study flow uninterrupted, Anki Studio uses on-demand sync: click the top sync pill or press {shortcut} anytime.",
   settingsOnDemandSyncTitle: "Interrupt-Free On-Demand Sync",
   settingsPhilosophyBody: "Those ten minutes at your desk should feel like a ritual, not a task. We put away the extra buttons and interruptions and leave you with your cards, your progress, and your own rhythm. Everything still lives in your own Anki — free to stay, free to leave.",
   settingsPhilosophyTitle: "Design Philosophy: Give Focus Back to You",
@@ -2083,6 +2120,24 @@ const EN_DICT: TranslationTable = {
   shiftReviewCardsLabel: "Postpone Due Reviews",
   shortcutHintsDisabledToast: "Shortcut badges hidden",
   shortcutHintsEnabledToast: "Shortcut badges enabled",
+  shortcutActionSettings: "Settings",
+  shortcutActionExit: "Exit review",
+  shortcutActionBold: "Bold",
+  shortcutActionItalic: "Italic",
+  shortcutGroupWorkspace: "Workspace",
+  shortcutGroupReview: "Review",
+  shortcutGroupEditor: "Editor",
+  shortcutGroupZen: "Zen Mode",
+  shortcutSettingsDescription: "Click “Record shortcut” and press a key combination to replace the action's existing keys. Clear an action to disable its shortcuts.",
+  shortcutAddBinding: "Record shortcut",
+  shortcutRecording: "Press a shortcut…",
+  shortcutRecorderHint: "Press Esc to cancel; the shortcut is saved automatically.",
+  shortcutClear: "Clear",
+  shortcutResetDefault: "Restore default",
+  shortcutUnassigned: "Unassigned",
+  shortcutFollowNative: "Follow Anki native shortcut",
+  shortcutConflict: "{shortcut} also conflicts with “{action}”.",
+  shortcutNativeConflict: "Conflicts with Anki native action “{action}”.",
   showAnswerBtn: "Show Answer",
   showTopDecksOnly: "Top Decks Only",
   sidebarCollapseTooltip: "Collapse sidebar",

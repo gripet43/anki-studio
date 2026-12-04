@@ -193,6 +193,13 @@ from .profile_config import (
 )
 from .review_service import ReviewService
 from .search_service import SearchService
+from .shortcut_service import (
+    apply_toggle_shortcut,
+    collect_native_shortcuts,
+    normalize_follow_native,
+    normalize_shortcuts,
+    resolve_shortcut_bindings,
+)
 from .vacation_service import VacationService
 
 
@@ -521,6 +528,11 @@ class BridgeRouter:
 
     # ---- User Preferences Persistence Actions (Part 3 #4) ----
 
+    def action_get_native_shortcuts(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        mw = self._get_mw()
+        state_shortcuts = getattr(mw, "_anki_studio_state_shortcuts", []) if mw is not None else []
+        return {"shortcuts": collect_native_shortcuts(mw, state_shortcuts)}
+
     def _resolve_custom_avatar(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
         return resolve_custom_avatar(cfg, avatars_dir=self._avatars_dir)
 
@@ -545,6 +557,8 @@ class BridgeRouter:
             "compatMode": self.deck_service._resolve_compat_mode(cfg),
             "sandboxNoteTypeIds": [str(x) for x in (cfg.get("sandbox_notetype_ids") or [])],
             "showShortcutHints": bool(cfg.get("show_shortcut_hints", False)),
+            "shortcuts": resolve_shortcut_bindings(cfg),
+            "followNativeShortcuts": normalize_follow_native(cfg.get("follow_native_shortcuts")),
             "showIllustrations": self.deck_service._resolve_show_illustrations(cfg),
             "continuousCardCreation": bool(cfg.get("continuous_card_creation", False)),
             "showDashboardTips": self.deck_service._resolve_show_dashboard_tips(cfg),
@@ -601,6 +615,10 @@ class BridgeRouter:
             patch["sandbox_notetype_ids"] = [str(x) for x in data["sandboxNoteTypeIds"] if str(x).strip()]
         if "showShortcutHints" in data:
             patch["show_shortcut_hints"] = bool(data["showShortcutHints"])
+        if "shortcuts" in data:
+            patch["shortcuts"] = normalize_shortcuts(data["shortcuts"])
+        if "followNativeShortcuts" in data:
+            patch["follow_native_shortcuts"] = normalize_follow_native(data["followNativeShortcuts"])
         if "showIllustrations" in data:
             patch["show_illustrations"] = self.deck_service._coerce_bool(
                 data["showIllustrations"], True
@@ -746,6 +764,12 @@ class BridgeRouter:
                 keep_filename=newly_written_path.name if newly_written_path else None,
             )
 
+        if "shortcuts" in patch:
+            apply_toggle_shortcut(
+                self._get_mw(),
+                resolve_shortcut_bindings(saved).get("workspace.toggle_native_ui", ["Mod+Alt+M"]),
+            )
+
         review_stage_width, review_content_scale = self.deck_service._normalize_review_display_prefs(saved)
         auto_play_front_audio, auto_play_back_audio = self.deck_service._normalize_review_audio_prefs(saved)
         zen_sound_enabled, zen_sfx_volume, zen_ambience_volume, zen_ambience = (
@@ -766,6 +790,8 @@ class BridgeRouter:
                 "compatMode": self.deck_service._resolve_compat_mode(saved),
                 "sandboxNoteTypeIds": [str(x) for x in (saved.get("sandbox_notetype_ids") or [])],
                 "showShortcutHints": bool(saved.get("show_shortcut_hints", False)),
+                "shortcuts": resolve_shortcut_bindings(saved),
+                "followNativeShortcuts": normalize_follow_native(saved.get("follow_native_shortcuts")),
                 "showIllustrations": self.deck_service._resolve_show_illustrations(saved),
                 "continuousCardCreation": bool(saved.get("continuous_card_creation", False)),
                 "showDashboardTips": self.deck_service._resolve_show_dashboard_tips(saved),

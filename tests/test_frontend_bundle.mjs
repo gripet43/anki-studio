@@ -60,6 +60,10 @@ const settingsSrc = readText(
   path.resolve(ADDON_ROOT, 'frontend/src/components/settings/SettingsModal.tsx'));
 const translationsSrc = readText(
   path.resolve(ADDON_ROOT, 'frontend/src/i18n/translations.ts'));
+const localeSrc = fs.readdirSync(path.resolve(ADDON_ROOT, 'frontend/src/i18n/locales'))
+  .filter((file) => file.endsWith('.ts'))
+  .map((file) => readText(path.resolve(ADDON_ROOT, 'frontend/src/i18n/locales', file)))
+  .join('\n');
 const editorSrc = readText(
   path.resolve(ADDON_ROOT, 'frontend/src/components/quick-add/CardEditorModal.tsx'));
 const appSrc = readText(
@@ -127,7 +131,7 @@ assert(
 // Guardrail: Binary mode "Good / 记得" rating button must keep fixed semantic success color
 // (`--status-success`), never `--brand-*`, otherwise Rose/Amber themes make Good look like Again.
 const binaryGoodBlockMatch = reviewerSrc.match(
-  /reviewer-cta-binary-good[\s\S]{0,650}?rateGood/
+  /reviewer-cta-binary-good[\s\S]{0,900}?rateGood/
 );
 assert(
   binaryGoodBlockMatch &&
@@ -141,7 +145,7 @@ assert(
 assert(
   sidebarSrc.includes('handleVersionBadgeClick') &&
     sidebarSrc.includes('debugModeUnlocked') &&
-    appSrc.includes("e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd'"),
+    appSrc.includes('workspace.design_system'),
   'Item #7: DesignSystemView must be hidden from normal nav and unlocked via triple-click version badge or Ctrl+Shift+D'
 );
 
@@ -171,6 +175,21 @@ assert(
     (translationsSrc.includes("searchLibraryPlaceholder: '搜索卡片...'") ||
       translationsSrc.includes('searchLibraryPlaceholder: "搜索卡片..."')),
   'Item #10: Keyboard shortcut hints must be configurable and search placeholders concise'
+);
+
+// Item #10b: Shortcut badges follow effective custom/native bindings; Clear disables instead of resetting
+assert(
+  settingsSrc.includes('nextShortcuts[actionId] = null') &&
+    !settingsSrc.includes('if (nextKeys === null) delete nextShortcuts[actionId]') &&
+    reviewerSrc.includes("useShortcutLabel('review.flip_or_good')") &&
+    reviewerSrc.includes('flagRangeShortcut') &&
+    !reviewerSrc.includes('shortcut="Cmd 1-7"') &&
+    syncPillSrc.includes("useShortcutLabel('workspace.sync')") &&
+    sidebarSrc.includes('quickAddShortcut') &&
+    translationsSrc.includes('press {shortcut} anytime') &&
+    !/(?:noDecksSub|noDueTodaySub):[^\n]*\bN\b/.test(translationsSrc) &&
+    !/(?:noDecksSub|noDueTodaySub):[^\n]*\bN\b/.test(localeSrc),
+  'Item #10b: All shortcut hints must render effective bindings, cleared actions must persist null, and sync copy must use the dynamic shortcut'
 );
 
 // Item #11: Clean UI refinements (Sidebar OS badge removed, Cmd+K empty initial state, explicit Card Edit save, Hero CTA redesigned)
@@ -696,7 +715,7 @@ assert(
     initPy.includes('ApplicationShortcut') &&
     initPy.includes('anki:open-settings') &&
     appSrc.includes('anki:open-settings') &&
-    appSrc.includes("e.key.toLowerCase() === 'p'") &&
+    appSrc.includes('workspace.open_settings') &&
     dashboardSrc.includes('col-span-12 xl:col-span-7') &&
     dashboardSrc.includes('col-span-12 xl:col-span-5') &&
     dashboardSrc.includes('flex-col lg:flex-row') &&
@@ -1070,8 +1089,8 @@ assert(
   `Item #40: CardEditorModal 应有 2 处带 shortcut 参数的 editorFrontPlaceholder 调用（输入框 placeholder + 预览空态），实际 ${frontPlaceholderCalls} 处`
 );
 assert(
-  /const clozeShortcutStr = formatShortcut\('Cmd\+Shift\+C',\s*envInfo\.platform\)/.test(cardEditorSrc),
-  'Item #40: clozeShortcutStr 必须由 formatShortcut(..., envInfo.platform) 生成，不能写死 Cmd+Shift+C'
+  /const clozeShortcutStr = useShortcutLabel\('editor\.cloze'\)/.test(cardEditorSrc),
+  'Item #40: clozeShortcutStr 必须读取当前生效的 editor.cloze 绑定，不能写死 Cmd+Shift+C'
 );
 assert(
   /t\('ioEmptyCanvasTitle',\s*\{\s*shortcut:/.test(ioEditorSrc),
@@ -1896,8 +1915,8 @@ assert(
     appSrc.includes('ZenHomeView') &&
     appSrc.includes('ZenReviewView') &&
     appSrc.includes('ZenThresholdOverlay') &&
-    appSrc.includes('isZenBlockedGlobalShortcut') &&
-    reviewerSrc.includes("!e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z'") &&
+    appSrc.includes('workspace.toggle_zen') &&
+    reviewerSrc.includes("matches('review.undo')") &&
     zenUtilSrc.includes('selectZenPendingDecks') &&
     zenUtilSrc.includes('resolveZenHomeState') &&
     zenUtilSrc.includes('resolveZenTimePeriod') &&

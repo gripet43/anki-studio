@@ -21,9 +21,12 @@
 
 ## 切换与快捷键
 
-- `toggle_shortcut`：在 Anki Studio 与原生 Anki 之间切换的快捷键，默认 `"Ctrl+Alt+M"`
-  （macOS 上显示为 `Ctrl+Opt+M`）。除快捷键外还有两处常驻入口：顶部菜单栏的
-  `Anki Studio` 菜单，以及原生工具栏上的彩色胶囊按钮。
+- `toggle_shortcut`：旧版兼容字段，默认 `"Ctrl+Alt+M"`。新版请使用 `shortcuts` 中的
+  `workspace.toggle_native_ui`；设置界面保存后会同步更新原生 Qt 菜单动作。
+- `shortcuts`：对象，键为稳定动作 ID（如 `workspace.command_palette`、`review.replay_audio`），
+  值为快捷键字符串数组；`null` 表示停用该动作，缺省则使用内置默认值。
+- `follow_native_shortcuts`：动作 ID 数组。启用后对应动作直接读取 Anki 当前原生快捷键，
+  原生菜单或复习快捷键变化后自动刷新。
 - `show_shortcut_hints`：`true` / `false`
   是否在界面上显示快捷键提示。默认关闭。
 - `show_illustrations`：`true` / `false`（默认 `true`）

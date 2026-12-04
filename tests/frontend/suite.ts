@@ -15,6 +15,7 @@ import './specs/themeTokens.spec';
 import './specs/deckPalette.spec';
 import './specs/mediaUrl.spec';
 import './specs/translations.spec';
+import './specs/shortcuts.spec';
 import './specs/render.spec';
 import './specs/mathRenderer.spec';
 import './specs/wysiwygMath.spec';
