@@ -16,7 +16,7 @@ import {
   ReviewStageWidth,
   triggerNativeHaptic,
 } from '../../bridge/pycmd';
-import { formatShortcut, translate } from '../../i18n/translations';
+import { translate } from '../../i18n/translations';
 import { usePresence } from '../../hooks/usePresence';
 import {
   appActions,
@@ -306,8 +306,26 @@ export const ReviewerView: React.FC = () => {
     6: useShortcutLabel('review.flag_6'),
     7: useShortcutLabel('review.flag_7'),
   };
+  const flipShortcut = useShortcutLabel('review.flip_or_good');
+  const rateAgainShortcut = useShortcutLabel('review.rate_again');
+  const rateHardShortcut = useShortcutLabel('review.rate_hard');
+  const rateGoodShortcut = useShortcutLabel('review.rate_good');
+  const rateEasyShortcut = useShortcutLabel('review.rate_easy');
+  const exitShortcut = useShortcutLabel('review.exit');
   const inlineClozeShortcut = useShortcutLabel('review.inline_cloze');
   const inlineSaveShortcut = useShortcutLabel('review.inline_save');
+  const flagLabels = [1, 2, 3, 4, 5, 6, 7].map((flag) => flagShortcuts[flag]).filter(Boolean);
+  const flagSequencePrefixes = flagLabels.map((label, index) => {
+    const match = /^(.*?)(\d+)$/.exec(label);
+    return match && match[2] === String(index + 1) && !label.includes(' / ') ? match[1] : null;
+  });
+  const flagSequencePrefix = flagSequencePrefixes[0];
+  const flagRangeShortcut =
+    flagLabels.length === 7 && flagSequencePrefix &&
+    flagSequencePrefixes.every((prefix) => prefix === flagSequencePrefix)
+      ? `${flagSequencePrefix.replace(/\+$/, ' ')}1-7`
+      : flagLabels.join(' / ');
+  const binaryGoodShortcut = [...new Set([rateHardShortcut, rateGoodShortcut, flipShortcut].filter(Boolean))].join(' / ');
   const platform = envInfo.platform;
   const isMac = platform === 'mac' || envInfo.platform === 'mac';
   const isSideDock = reviewDockPosition === 'side';
@@ -2322,9 +2340,9 @@ export const ReviewerView: React.FC = () => {
           }`}
         >
           <span>{isNewDayReady ? t('newDayReadySub', { n: newDayPendingCount }) : t('reviewCompletedSub')}</span>
-          {showShortcutHints && (
+          {showShortcutHints && (exitShortcut || undoShortcut) && (
             <span>
-              {`Esc · ${undoShortcut}`}
+              {[exitShortcut, undoShortcut].filter(Boolean).join(' · ')}
             </span>
           )}
         </footer>
@@ -2456,7 +2474,7 @@ export const ReviewerView: React.FC = () => {
       extraClass: 'reviewer-cta-again',
       toneClass:
         'bg-[var(--status-danger-soft)] border-[var(--status-danger)]/35 hover:border-[var(--status-danger)] text-[var(--status-danger-text)]',
-      shortcut: '1',
+      shortcut: rateAgainShortcut,
     },
     {
       grade: 2 as const,
@@ -2465,7 +2483,7 @@ export const ReviewerView: React.FC = () => {
       extraClass: 'reviewer-cta-hard',
       toneClass:
         'bg-[var(--status-warning-soft)] border-[var(--status-warning)]/35 hover:border-[var(--status-warning)] text-[var(--status-warning-text)]',
-      shortcut: '2',
+      shortcut: rateHardShortcut,
     },
     {
       grade: 3 as const,
@@ -2474,7 +2492,7 @@ export const ReviewerView: React.FC = () => {
       extraClass: 'reviewer-cta-good',
       toneClass:
         'bg-[var(--status-success-soft)] border-[var(--status-success)]/35 hover:border-[var(--status-success)] text-[var(--status-success-text)]',
-      shortcut: '3',
+      shortcut: rateGoodShortcut,
     },
     {
       grade: 4 as const,
@@ -2483,7 +2501,7 @@ export const ReviewerView: React.FC = () => {
       extraClass: 'reviewer-cta-easy',
       toneClass:
         'bg-[var(--status-info-soft)] border-[var(--status-info)]/35 hover:border-[var(--status-info)] text-[var(--status-info-text)]',
-      shortcut: '4',
+      shortcut: rateEasyShortcut,
     },
   ];
 
@@ -2573,14 +2591,14 @@ export const ReviewerView: React.FC = () => {
           className={`reviewer-cta-btn reviewer-cta-btn--solid ${
             vertical ? 'reviewer-side-cta-flip px-4' : 'h-[48px] px-5'
           } w-full rounded-xl text-white font-semibold text-[14px] shadow-md flex items-center ${
-            showShortcutHints ? 'justify-between' : 'justify-center'
+            showShortcutHints && flipShortcut ? 'justify-between' : 'justify-center'
           } cursor-pointer transition-[transform,opacity,filter] duration-[var(--dur-fast)]`}
         >
-          {showShortcutHints ? (
+          {showShortcutHints && flipShortcut ? (
             <>
               <span>{t('showAnswerBtn')}</span>
               <kbd className="reviewer-badge-trim px-2 py-0.5 rounded-md bg-white/20 text-[11px] font-mono shrink-0">
-                {vertical ? 'Space' : 'Space / Enter'}
+                {flipShortcut}
               </kbd>
             </>
           ) : (
@@ -2608,10 +2626,10 @@ export const ReviewerView: React.FC = () => {
               className={`reviewer-cta-btn ${item.extraClass} ${
                 vertical ? 'reviewer-side-cta-btn w-full px-4' : 'h-[48px] px-3'
               } rounded-xl border flex items-center ${
-                showShortcutHints ? 'justify-between' : 'justify-center text-center'
+                showShortcutHints && item.shortcut ? 'justify-between' : 'justify-center text-center'
               } cursor-pointer transition-[transform,border-color,background-color] duration-[var(--dur-fast)] ${item.toneClass}`}
             >
-              <div className={showShortcutHints ? 'text-start min-w-0' : 'text-center min-w-0'}>
+              <div className={showShortcutHints && item.shortcut ? 'text-start min-w-0' : 'text-center min-w-0'}>
                 <div
                   className={`${
                     vertical ? 'text-[13.5px]' : 'text-[13px]'
@@ -2627,7 +2645,7 @@ export const ReviewerView: React.FC = () => {
                   {item.prediction}
                 </div>
               </div>
-              {showShortcutHints && (
+              {showShortcutHints && item.shortcut && (
                 <kbd className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-black/30 text-[10.5px] font-mono shrink-0">
                   {item.shortcut}
                 </kbd>
@@ -2651,10 +2669,10 @@ export const ReviewerView: React.FC = () => {
           type="button"
           onClick={() => triggerRateWithSwipe(1)}
           className={`reviewer-cta-btn reviewer-cta-again reviewer-cta-binary-again h-[48px] px-4 rounded-xl border flex items-center ${
-            showShortcutHints ? 'justify-between' : 'justify-center text-center'
+            showShortcutHints && rateAgainShortcut ? 'justify-between' : 'justify-center text-center'
           } cursor-pointer transition-[transform,border-color,background-color] duration-[var(--dur-fast)] bg-[var(--status-danger-soft)] border-[var(--status-danger)]/35 hover:border-[var(--status-danger)] text-[var(--status-danger-text)]`}
         >
-          <div className={showShortcutHints ? 'text-start min-w-0' : 'text-center min-w-0'}>
+          <div className={showShortcutHints && rateAgainShortcut ? 'text-start min-w-0' : 'text-center min-w-0'}>
             <div className="text-[13.5px] font-semibold leading-tight">{t('rateAgain')}</div>
             <div
               className={`${
@@ -2664,9 +2682,9 @@ export const ReviewerView: React.FC = () => {
               {currentCard.predictions.again}
             </div>
           </div>
-          {showShortcutHints && (
-            <kbd className="w-5 h-5 rounded-md bg-black/10 dark:bg-white/[0.06] flex items-center justify-center text-[10.5px] font-mono shrink-0">
-              1
+          {showShortcutHints && rateAgainShortcut && (
+            <kbd className="px-1.5 h-5 rounded-md bg-black/10 dark:bg-white/[0.06] flex items-center justify-center text-[10.5px] font-mono shrink-0">
+              {rateAgainShortcut}
             </kbd>
           )}
         </button>
@@ -2677,10 +2695,10 @@ export const ReviewerView: React.FC = () => {
           className={`reviewer-cta-btn reviewer-cta-good reviewer-cta-binary-good h-[48px] ${
             vertical ? 'px-4' : 'px-5'
           } rounded-xl border flex items-center ${
-            showShortcutHints ? 'justify-between' : 'justify-center text-center'
+            showShortcutHints && binaryGoodShortcut ? 'justify-between' : 'justify-center text-center'
           } cursor-pointer transition-[transform,border-color,background-color] duration-[var(--dur-fast)] bg-[var(--status-success-soft)] border-[var(--status-success)]/35 hover:border-[var(--status-success)] text-[var(--status-success)]`}
         >
-          <div className={showShortcutHints ? 'text-start min-w-0' : 'text-center min-w-0'}>
+          <div className={showShortcutHints && binaryGoodShortcut ? 'text-start min-w-0' : 'text-center min-w-0'}>
             <div className={`${vertical ? 'text-[14.5px]' : 'text-[14px]'} font-bold leading-tight`}>{t('rateGood')}</div>
             <div
               className={`${
@@ -2690,9 +2708,9 @@ export const ReviewerView: React.FC = () => {
               {currentCard.predictions.good}
             </div>
           </div>
-          {showShortcutHints && (
+          {showShortcutHints && binaryGoodShortcut && (
             <kbd className="px-2 h-5 rounded-md bg-black/10 dark:bg-white/[0.08] flex items-center justify-center text-[10.5px] font-mono shrink-0">
-              2 / Enter
+              {binaryGoodShortcut}
             </kbd>
           )}
         </button>
@@ -2782,7 +2800,9 @@ export const ReviewerView: React.FC = () => {
                       </svg>
                       <span className="truncate">{t('readAloud')}</span>
                     </span>
-                    {showShortcutHints && <kbd className="text-[10px] opacity-70 font-mono shrink-0">R</kbd>}
+                    {showShortcutHints && audioShortcut && (
+                      <kbd className="text-[10px] opacity-70 font-mono shrink-0">{audioShortcut}</kbd>
+                    )}
                   </button>
                 )}
 
@@ -2912,8 +2932,8 @@ export const ReviewerView: React.FC = () => {
               >
                 <div className="px-2.5 py-1 text-[10px] text-[var(--text-secondary)] flex items-center justify-between">
                   <span>{t('flagFilterLabel')}</span>
-                  {showShortcutHints && (
-                    <span className="font-mono">{formatShortcut('Cmd 1-7', platform)}</span>
+                  {showShortcutHints && flagRangeShortcut && (
+                    <span className="font-mono">{flagRangeShortcut}</span>
                   )}
                 </div>
                 {([1, 2, 3, 4, 5, 6, 7] as Array<Exclude<CardFlagColor, 0>>).map((fNum) => {
@@ -3361,7 +3381,9 @@ export const ReviewerView: React.FC = () => {
                             <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
                           </svg>
                           <span>{t('readAloud')}</span>
-                          {showShortcutHints && <kbd className="text-[10px] opacity-70 font-mono">R</kbd>}
+                          {showShortcutHints && audioShortcut && (
+                            <kbd className="text-[10px] opacity-70 font-mono">{audioShortcut}</kbd>
+                          )}
                         </button>
                       </Tooltip>
 
@@ -3473,7 +3495,7 @@ export const ReviewerView: React.FC = () => {
                   <Tooltip
                     variant="compact"
                     content={t('flagFilterLabel')}
-                    shortcut="Cmd 1-7"
+                    shortcut={flagRangeShortcut}
                     side="bottom"
                     disabled={flagPopoverOpen}
                   >
@@ -4437,7 +4459,7 @@ export const ReviewerView: React.FC = () => {
                     ? `${t('flagFilterLabel')}: ${t(`flagLabel_${activeFlagNum}` as any)}`
                     : t('flagFilterLabel')
                 }
-                shortcut="Cmd 1-7"
+                shortcut={flagRangeShortcut}
                 side="bottom"
                 disabled={flagPopoverOpen}
               >
@@ -4686,11 +4708,11 @@ export const ReviewerView: React.FC = () => {
               <div>
                 <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] mb-2">
                   <span>{t('flagFilterLabel')}</span>
-                  {(activeFlagSpec || showShortcutHints) && (
+                  {(activeFlagSpec || (showShortcutHints && flagRangeShortcut)) && (
                     <span className="font-mono text-[10px]">
                       {activeFlagSpec
                         ? t(`flagLabel_${activeFlagNum}` as any)
-                        : formatShortcut('Cmd 1-7', platform)}
+                        : flagRangeShortcut}
                     </span>
                   )}
                 </div>
@@ -4881,8 +4903,8 @@ export const ReviewerView: React.FC = () => {
                       <line x1="19" y1="5" x2="19" y2="19" />
                     </svg>
                     <span className="truncate">{t('skipCard30mBtn')}</span>
-                    {showShortcutHints && (
-                      <span className="font-mono text-[9.5px] opacity-60 shrink-0">S</span>
+                    {showShortcutHints && skipShortcut && (
+                      <span className="font-mono text-[9.5px] opacity-60 shrink-0">{skipShortcut}</span>
                     )}
                   </button>
                 </Tooltip>
@@ -4923,7 +4945,7 @@ export const ReviewerView: React.FC = () => {
                       <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
                     </svg>
                     <span className="truncate">{t('undoBtnShort')}</span>
-                    {showShortcutHints && (
+                    {showShortcutHints && undoShortcut && (
                       <span className="font-mono text-[9.5px] opacity-60 shrink-0">
                         {undoShortcut}
                       </span>

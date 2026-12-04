@@ -329,6 +329,42 @@ test('SyncStatusPill renders single leading icon across unsynced, snapshot, sync
   }
 });
 
+test('SyncStatusPill follows customized sync bindings and hides the hint when cleared', () => {
+  const prevState = getAppState();
+  try {
+    setAppState({
+      resolvedLang: 'zh-CN',
+      syncing: false,
+      isInitialSyncing: false,
+      syncJustFinished: false,
+      lastSyncedTimestamp: Date.now() - 60_000,
+      showShortcutHints: true,
+      followNativeShortcuts: [],
+      nativeShortcuts: [],
+      shortcuts: { 'workspace.sync': ['F8'] },
+    });
+    const customHtml = render(React.createElement(SyncStatusPill));
+    ok(customHtml.includes('>F8</kbd>'), 'sync pill should show the customized binding');
+    ok(!customHtml.includes('>Y</kbd>'), 'sync pill must not keep the hardcoded default after customization');
+
+    setAppState({ shortcuts: { 'workspace.sync': null } });
+    const clearedHtml = render(React.createElement(SyncStatusPill));
+    ok(!clearedHtml.includes('<kbd'), 'sync pill should hide its keycap when the shortcut is cleared');
+  } finally {
+    setAppState({
+      resolvedLang: prevState.resolvedLang,
+      syncing: prevState.syncing,
+      isInitialSyncing: prevState.isInitialSyncing,
+      syncJustFinished: prevState.syncJustFinished,
+      lastSyncedTimestamp: prevState.lastSyncedTimestamp,
+      showShortcutHints: prevState.showShortcutHints,
+      followNativeShortcuts: prevState.followNativeShortcuts,
+      nativeShortcuts: prevState.nativeShortcuts,
+      shortcuts: prevState.shortcuts,
+    });
+  }
+});
+
 section('render · CardEditorModal');
 
 test('open card editor modal renders ui-modal-backdrop without GPU backdrop-blur layers', () => {
@@ -752,6 +788,75 @@ test('ReviewerView respects showShortcutHints toggle for Show Answer Space, Flag
       resolvedLang: prev.resolvedLang,
       reviewQueue: prev.reviewQueue,
       currentCardIndex: prev.currentCardIndex,
+    });
+  }
+});
+
+test('customized and cleared shortcut badges stay consistent between Settings and Reviewer', () => {
+  const prev = getAppState();
+  const sampleCard = {
+    id: '303',
+    noteId: 'n-303',
+    deckId: '1',
+    deckName: 'Default',
+    front: 'Front Question',
+    back: 'Back Answer',
+    tags: [],
+    flag: 0,
+    audioFiles: [],
+    frontAudioFiles: [],
+    backAudioFiles: [],
+    hints: [],
+    history: [],
+    fields: { Front: 'Front Question', Back: 'Back Answer' },
+    predictions: { again: '1m', hard: '6m', good: '10m', easy: '4d' },
+  } as any;
+  try {
+    setAppState({
+      settingsOpen: true,
+      settingsInitialTab: 'shortcuts',
+      inReviewMode: true,
+      isSessionComplete: false,
+      isCardFlipped: false,
+      inspectorOpen: false,
+      showShortcutHints: true,
+      resolvedLang: 'zh-CN',
+      reviewQueue: [sampleCard],
+      currentCardIndex: 0,
+      followNativeShortcuts: [],
+      nativeShortcuts: [],
+      shortcuts: { 'review.flip_or_good': ['F6'] },
+    });
+
+    const settingsCustomHtml = render(React.createElement(SettingsModal));
+    const reviewerCustomHtml = renderToStaticMarkup(React.createElement(ReviewerView));
+    ok(settingsCustomHtml.includes('>F6</kbd>'), 'settings should display the customized flip shortcut');
+    ok(reviewerCustomHtml.includes('>F6</kbd>'), 'reviewer badge should display the customized flip shortcut');
+    ok(!settingsCustomHtml.includes('Space / Enter'), 'settings must not keep the default flip hint after customization');
+    ok(!reviewerCustomHtml.includes('Space / Enter'), 'reviewer badge must not keep the default flip hint after customization');
+
+    setAppState({ shortcuts: { 'review.flip_or_good': null } });
+    const settingsClearedHtml = render(React.createElement(SettingsModal));
+    const reviewerClearedHtml = renderToStaticMarkup(React.createElement(ReviewerView));
+    ok(settingsClearedHtml.includes('未分配'), 'settings should label a cleared binding as unassigned');
+    ok(!settingsClearedHtml.includes('>F6</kbd>'), 'settings should remove the cleared keycap');
+    ok(!reviewerClearedHtml.includes('>F6</kbd>') && !reviewerClearedHtml.includes('Space / Enter'),
+      'reviewer should hide the badge instead of falling back to the default when cleared');
+  } finally {
+    setAppState({
+      settingsOpen: prev.settingsOpen,
+      settingsInitialTab: prev.settingsInitialTab,
+      inReviewMode: prev.inReviewMode,
+      isSessionComplete: prev.isSessionComplete,
+      isCardFlipped: prev.isCardFlipped,
+      inspectorOpen: prev.inspectorOpen,
+      showShortcutHints: prev.showShortcutHints,
+      resolvedLang: prev.resolvedLang,
+      reviewQueue: prev.reviewQueue,
+      currentCardIndex: prev.currentCardIndex,
+      followNativeShortcuts: prev.followNativeShortcuts,
+      nativeShortcuts: prev.nativeShortcuts,
+      shortcuts: prev.shortcuts,
     });
   }
 });

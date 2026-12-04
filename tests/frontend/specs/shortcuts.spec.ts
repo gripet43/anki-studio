@@ -43,6 +43,15 @@ test('explicit empty bindings disable defaults and removing them restores defaul
   equal(getEffectiveShortcuts('review.hint', {}, [], [], 'mac')[0], 'Tab');
 });
 
+test('clear stores an explicit disable while restore removes the override', () => {
+  const cleared = normalizeShortcutBindings({ 'review.rate_good': null });
+  equal(getEffectiveShortcuts('review.rate_good', cleared, [], [], 'mac').length, 0);
+
+  const restored = { ...cleared };
+  delete restored['review.rate_good'];
+  equal(getEffectiveShortcuts('review.rate_good', restored, [], [], 'mac').join(','), '3');
+});
+
 test('follow-native uses the current native snapshot, including an empty shortcut', () => {
   const native = [{ actionId: 'review.replay_audio', label: 'Replay', shortcuts: ['F8'] }];
   equal(getEffectiveShortcuts('review.replay_audio', {}, ['review.replay_audio'], native, 'mac')[0], 'F8');

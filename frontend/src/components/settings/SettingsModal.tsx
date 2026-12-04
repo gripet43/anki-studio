@@ -94,7 +94,7 @@ const ShortcutSettingsPanel: React.FC = () => {
 
   const saveBinding = (actionId: ShortcutActionId, nextKeys: string[] | null) => {
     const nextShortcuts = { ...shortcuts };
-    if (nextKeys === null) delete nextShortcuts[actionId];
+    if (nextKeys === null) nextShortcuts[actionId] = null;
     else nextShortcuts[actionId] = nextKeys;
     void appActions.updatePreferences({
       shortcuts: nextShortcuts,
@@ -430,6 +430,7 @@ export const SettingsModal: React.FC = () => {
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
   const nativeToggleShortcut = useShortcutLabel('workspace.toggle_native_ui');
+  const syncShortcut = useShortcutLabel('workspace.sync');
 
   useEffect(() => {
     if (settingsOpen && settingsInitialTab) {
@@ -1841,10 +1842,12 @@ export const SettingsModal: React.FC = () => {
                 {/* Concise Sync Trigger Note */}
                 <article className={`rounded-xl border px-4 py-3 flex items-start gap-2.5 text-[12px] ${cardSurface}`}>
                   <span className="pt-0.5 shrink-0">
-                    <Keycap>Y</Keycap>
+                    <Keycap>{syncShortcut || t('shortcutUnassigned')}</Keycap>
                   </span>
                   <p className={`${subText} leading-relaxed`}>
-                    {t('settingsOnDemandSyncBody')}
+                    {t('settingsOnDemandSyncBody', {
+                      shortcut: syncShortcut || t('shortcutUnassigned'),
+                    })}
                   </p>
                 </article>
               </div>

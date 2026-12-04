@@ -452,7 +452,7 @@ export const Sidebar: React.FC = () => {
               sidebarCollapsed
                 ? 'btn-secondary !w-10 !h-10 !p-0 justify-center'
                 : `btn-secondary w-full !h-auto min-h-9 py-1.5 ${
-                    showShortcutHints ? 'justify-between' : 'justify-center'
+                    showShortcutHints && quickAddShortcut ? 'justify-between' : 'justify-center'
                   }`
             }
           >
@@ -472,7 +472,7 @@ export const Sidebar: React.FC = () => {
               </svg>
               {!sidebarCollapsed && <span className="studio-sidebar-reveal whitespace-nowrap">{t('quickAddBtn')}</span>}
             </span>
-            {!sidebarCollapsed && showShortcutHints && (
+            {!sidebarCollapsed && showShortcutHints && quickAddShortcut && (
               <kbd
                 className={`studio-sidebar-reveal px-1.5 py-0.5 text-[10px] rounded font-mono ${
                   isDark
@@ -480,7 +480,7 @@ export const Sidebar: React.FC = () => {
                     : 'bg-black/5 text-[#8E8E93] border border-black/5'
                 }`}
               >
-                N
+                {quickAddShortcut}
               </kbd>
             )}
           </button>
