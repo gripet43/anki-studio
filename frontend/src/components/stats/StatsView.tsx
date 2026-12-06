@@ -1103,7 +1103,10 @@ export const StatsView: React.FC = () => {
             </fieldset>
             <button
               type="button"
-              onClick={() => setShareModalOpen(true)}
+              onClick={() => {
+                appActions.trackFeature('share_card');
+                setShareModalOpen(true);
+              }}
               className="btn-secondary !h-9 !px-3.5 !rounded-[10px] !text-[12px] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             >
               <svg

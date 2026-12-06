@@ -15,17 +15,29 @@
         --app-sidebar-border: #E8E8ED;
         --app-shimmer-base: rgba(142, 142, 147, 0.08);
         --app-shimmer-highlight: rgba(48, 118, 195, 0.16);
+        --app-logo-bg: rgba(48, 118, 195, 0.08);
+        --app-logo-border: rgba(48, 118, 195, 0.18);
+        --app-logo-left: rgba(48, 118, 195, 0.45);
+        --app-logo-right: #3076C3;
       }
       @media (prefers-color-scheme: dark) {
-        :root {
+        :root:not([data-boot-theme="light"]) {
           --app-bg: #16161A;
           --app-surface: #1C1C22;
           --app-border: #2C2C35;
           --app-sidebar-bg: #131317;
           --app-sidebar-border: #26262E;
           --app-shimmer-base: rgba(255, 255, 255, 0.04);
-          --app-shimmer-highlight: rgba(48, 118, 195, 0.22);
+          --app-shimmer-highlight: rgba(62, 138, 217, 0.22);
         }
+      }
+      :root[data-boot-theme="dark"] {
+        --app-bg: #16161A;
+        --app-surface: #1C1C22;
+        --app-border: #2C2C35;
+        --app-sidebar-bg: #131317;
+        --app-sidebar-border: #26262E;
+        --app-shimmer-base: rgba(255, 255, 255, 0.04);
       }
       html, body {
         margin: 0;
@@ -73,23 +85,33 @@
         gap: 24px;
       }
       .premount-shimmer {
+        position: relative;
+        overflow: hidden;
+        background-color: var(--app-shimmer-base);
+      }
+      .premount-shimmer::after {
+        content: '';
+        position: absolute;
+        inset: 0;
         background: linear-gradient(
           90deg,
-          var(--app-shimmer-base) 25%,
-          var(--app-shimmer-highlight) 37%,
-          var(--app-shimmer-base) 63%
+          transparent 0%,
+          var(--app-shimmer-highlight) 50%,
+          transparent 100%
         );
-        background-size: 200% 100%;
-        animation: premountShimmer 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        transform: translate3d(-100%, 0, 0);
+        will-change: transform;
+        animation: premountShimmer 1.8s linear infinite;
+        pointer-events: none;
       }
       @keyframes premountShimmer {
-        0% { background-position: -200% 0; }
-        100% { background-position: 200% 0; }
+        0% { transform: translate3d(-100%, 0, 0); }
+        100% { transform: translate3d(100%, 0, 0); }
       }
       @media (prefers-reduced-motion: reduce) {
-        .premount-shimmer {
+        .premount-shimmer::after {
           animation: none !important;
-          opacity: 0.5;
+          display: none;
         }
       }
       /* First-launch boot: suppress Dashboard skeleton on frame 0 so Welcome renders directly */
@@ -99,9 +121,40 @@
     </style>
     <script>
       try {
-        if (window.location && /(?:^|[?&])onboarding=1(?:&|$)/.test(window.location.search || '')) {
-          document.documentElement.dataset.bootOnboarding = '1';
+        var qs = window.location ? window.location.search || '' : '';
+        var root = document.documentElement;
+        if (/(?:^|[?&])onboarding=1(?:&|$)/.test(qs)) {
+          root.dataset.bootOnboarding = '1';
         }
+        var themeMatch = /(?:^|[?&])theme=(auto|light|dark)(?:&|$)/.exec(qs);
+        var bootTheme = themeMatch ? themeMatch[1] : 'auto';
+        if (bootTheme === 'dark' || bootTheme === 'light') {
+          root.dataset.bootTheme = bootTheme;
+        }
+        var isDarkBoot =
+          bootTheme === 'dark' ||
+          (bootTheme === 'auto' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches);
+        var accentMatch = /(?:^|[?&])accent=(indigo|emerald|cyan|rose|amber|teal|violet|slate)(?:&|$)/.exec(qs);
+        var bootAccent = accentMatch ? accentMatch[1] : 'indigo';
+        var palette = {
+          indigo:  { l: ['48, 118, 195', '#3076C3'], d: ['62, 138, 217', '#3E8AD9'] },
+          emerald: { l: ['36, 122, 79',  '#247A4F'], d: ['53, 154, 103', '#359A67'] },
+          cyan:    { l: ['43, 122, 191', '#2B7ABF'], d: ['55, 131, 198', '#3783C6'] },
+          rose:    { l: ['196, 77, 108', '#C44D6C'], d: ['203, 87, 117', '#CB5775'] },
+          amber:   { l: ['159, 89, 21',  '#9F5915'], d: ['202, 127, 51', '#CA7F33'] },
+          teal:    { l: ['29, 117, 122', '#1D757A'], d: ['42, 146, 152', '#2A9298'] },
+          violet:  { l: ['122, 80, 182', '#7A50B6'], d: ['134, 94, 194', '#865EC2'] },
+          slate:   { l: ['71, 85, 105',  '#475569'], d: ['100, 116, 139', '#64748B'] }
+        };
+        var entry = palette[bootAccent] || palette.indigo;
+        var pair = isDarkBoot ? entry.d : entry.l;
+        root.style.setProperty('--app-shimmer-highlight', 'rgba(' + pair[0] + ', ' + (isDarkBoot ? '0.22' : '0.16') + ')');
+        root.style.setProperty('--app-logo-bg', 'rgba(' + pair[0] + ', ' + (isDarkBoot ? '0.14' : '0.08') + ')');
+        root.style.setProperty('--app-logo-border', 'rgba(' + pair[0] + ', ' + (isDarkBoot ? '0.26' : '0.18') + ')');
+        root.style.setProperty('--app-logo-left', 'rgba(' + pair[0] + ', 0.45)');
+        root.style.setProperty('--app-logo-right', pair[1]);
       } catch (_err) {}
     </script>
     <script>
@@ -131,10 +184,10 @@
           <div>
             <!-- Logo area -->
             <div style="display:flex;align-items:center;gap:10px;padding:4px 6px;">
-              <div style="width:32px;height:32px;border-radius:10px;background:rgba(48,118,195,0.08);border:1px solid rgba(48,118,195,0.18);display:flex;align-items:center;justify-content:center;">
+              <div style="width:32px;height:32px;border-radius:10px;background:var(--app-logo-bg);border:1px solid var(--app-logo-border);display:flex;align-items:center;justify-content:center;">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-                  <path d="M 3 7.53 L 10.85 4.27 L 10.85 19.85 L 3 16.47 Z" fill="#A1C1E4" />
-                  <path d="M 13.15 4.15 L 21 7.53 L 21 16.47 L 13.15 19.85 Z" fill="#3076C3" />
+                  <path d="M 3 7.53 L 10.85 4.27 L 10.85 19.85 L 3 16.47 Z" fill="var(--app-logo-left)" />
+                  <path d="M 13.15 4.15 L 21 7.53 L 21 16.47 L 13.15 19.85 Z" fill="var(--app-logo-right)" />
                 </svg>
               </div>
               <div style="width:96px;height:16px;border-radius:6px;" class="premount-shimmer"></div>

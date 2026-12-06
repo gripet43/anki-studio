@@ -1665,14 +1665,17 @@ assert(
     !audioPopoverSrc.includes('bg-[var(--bg-card)]/96') &&
     audioPopoverSrc.includes('flex flex-col gap-3') &&
     audioPopoverSrc.includes('h-9 pb-3 border-b') &&
+    audioPopoverSrc.includes("t('reviewAudioCardSectionTitle')") &&
     audioPopoverSrc.includes('autoFrontSwitchId') &&
     audioPopoverSrc.includes('autoBackSwitchId') &&
+    audioPopoverSrc.includes('feedbackSoundSwitchId') &&
+    audioPopoverSrc.includes('data-card-audio-volume-slider="true"') &&
+    audioPopoverSrc.includes('data-feedback-sound-volume-slider="true"') &&
     audioPopoverSrc.includes('anki-switch anki-switch-sm') &&
-    audioPopoverSrc.includes('reviewer-popover-link') &&
     !audioPopoverSrc.includes('reviewer-switch') &&
-    cssBundle.includes('.reviewer-popover-link') &&
-    jsBundle.includes('reviewer-popover-link'),
-  'Item #60: Reviewer audio popover must match Display popover surface tokens, bordered header, .anki-switch-sm toggles, and .reviewer-popover-link footer button (rebuild with `cd frontend && npm run build`)'
+    cssBundle.includes('.reviewer-volume-slider') &&
+    jsBundle.includes('data-card-audio-volume-slider'),
+  'Item #60: Reviewer audio popover must match Display popover surface tokens, bordered header, flat dual-channel sections, .anki-switch-sm toggles, and .reviewer-volume-slider controls (rebuild with `cd frontend && npm run build`)'
 );
 
 // Item #61: 位点 C/D1/D2 统一单色稚拙手绘 Alpha 蒙版位图插画与 1x/2x PNG 构建产物守卫
@@ -2208,7 +2211,7 @@ for (const file of allComponentFiles) {
 assert(
   reviewerSrc.includes('const cardInstanceKey =') &&
     reviewerSrc.includes('pendingSwipe && pendingSwipe.cardKey === cardInstanceKey') &&
-    reviewerSrc.includes('await appActions.answerCurrentCard(ease)') &&
+    reviewerSrc.includes('await appActions.answerCurrentCard(ease') &&
     !reviewerSrc.includes('fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ui-view-enter') &&
     reviewerSrc.includes('reviewer-card-shell reviewer-complete-card ui-card-enter') &&
     zenReviewSrc.includes('const cardInstanceKey =') &&

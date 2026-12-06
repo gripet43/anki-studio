@@ -170,8 +170,9 @@ export const App: React.FC = () => {
     appActions.initFromAnki();
 
     const onCollectionUpdated = (e: Event) => {
-      // Guard: do not interrupt cold start sync while in progress
-      if (getAppState().isInitialSyncing) return;
+      // Guard: do not interrupt cold start sync or active manual sync while in progress
+      const live = getAppState();
+      if (live.isInitialSyncing || live.syncing) return;
       // Sync completion already runs a single coordinated refresh via handleNativeSyncFinished;
       // skip the paired duplicate `collection-updated` event emitted by `_on_sync_did_finish`.
       const detail = (e as CustomEvent)?.detail;
@@ -190,13 +191,7 @@ export const App: React.FC = () => {
     };
 
     const onSyncStarted = () => {
-      const lang = getAppState().resolvedLang;
-      setAppState({
-        syncing: true,
-        syncJustFinished: false,
-        syncRevealCards: false,
-        lastSyncedText: translate(lang, 'syncing'),
-      });
+      appActions.handleNativeSyncStarted();
     };
 
     const onSyncFinished = (e: Event) => {

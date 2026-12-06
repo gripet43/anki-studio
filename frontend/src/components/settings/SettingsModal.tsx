@@ -56,6 +56,7 @@ import {
   openExternalUrl,
   XIAOHONGSHU_PROFILE_URL,
 } from '../../utils/supportPrompt';
+import { playMcqCorrectChime } from '../../utils/reviewFeedbackAudio';
 
 type SettingsTab = 'appearance' | 'answer' | 'shortcuts' | 'sync' | 'maintenance' | 'native' | 'about';
 
@@ -200,6 +201,10 @@ export const SettingsModal: React.FC = () => {
     reviewSwipeGestures,
     reviewSwipeLeftAction,
     reviewSwipeRightAction,
+    mcqShuffleOptions,
+    reviewFeedbackSound,
+    reviewFeedbackSoundVolume,
+    showReviewRatingToast,
     compatMode,
     supportPrompt,
   } = useAppStore();
@@ -238,6 +243,12 @@ export const SettingsModal: React.FC = () => {
   const swipeGesturesDescId = useId();
   const swipeLeftActionLabelId = useId();
   const swipeRightActionLabelId = useId();
+  const mcqShuffleSwitchId = useId();
+  const mcqShuffleDescId = useId();
+  const feedbackSoundSwitchId = useId();
+  const feedbackSoundDescId = useId();
+  const ratingToastSwitchId = useId();
+  const ratingToastDescId = useId();
   const shortcutHintsSwitchId = useId();
   const shortcutHintsDescId = useId();
   const analyticsSwitchId = useId();
@@ -725,9 +736,7 @@ export const SettingsModal: React.FC = () => {
                     const active = accentColor === a.id;
                     const modeScale = isDark ? a.dark : a.light;
                     const shortLabel = t(`accentShort_${a.id}` as any);
-                    const fullLabel = t(`accentName_${a.id}` as any);
-                    const paperLabel = t(`accentAtmoPaper_${a.id}` as any);
-                    const tooltipText = `${fullLabel} · ${paperLabel}`;
+                    const tooltipText = t(`accentName_${a.id}` as any);
                     return (
                       <Tooltip key={a.id} variant="compact" content={tooltipText}>
                         <button
@@ -1558,6 +1567,139 @@ export const SettingsModal: React.FC = () => {
                   );
                 })()}
               </article>
+
+              {/* Review Feedback: Sound Effects + Post-Rating Toast */}
+              <article className={`rounded-xl border px-4 py-3.5 space-y-2.5 ${cardSurface}`}>
+                <div className="text-[13px] font-semibold settings-heading">
+                  {t('settingsReviewFeedbackTitle')}
+                </div>
+
+                <div className={`divide-y ${isDark ? 'divide-white/[0.06]' : 'divide-[#E5E5EA]/70'}`}>
+                  <div className="py-2.5 first:pt-1 space-y-2.5">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="space-y-0.5 min-w-0">
+                        <label
+                          htmlFor={feedbackSoundSwitchId}
+                          className="block text-[13px] font-medium cursor-pointer"
+                        >
+                          {t('settingsReviewFeedbackSoundTitle')}
+                        </label>
+                        <p id={feedbackSoundDescId} className={`text-[11px] ${subText} leading-relaxed`}>
+                          {t('settingsReviewFeedbackSoundSub')}
+                        </p>
+                      </div>
+                      <input
+                        id={feedbackSoundSwitchId}
+                        type="checkbox"
+                        checked={reviewFeedbackSound}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          appActions.updatePreferences({ reviewFeedbackSound: next });
+                          if (next) {
+                            playMcqCorrectChime();
+                          }
+                        }}
+                        aria-describedby={feedbackSoundDescId}
+                        {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                        {...(supportsNativeSwitch
+                          ? {}
+                          : { role: 'switch', 'aria-checked': reviewFeedbackSound })}
+                        data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                        className="anki-switch shrink-0"
+                      />
+                    </div>
+                    <div
+                      className={`flex items-center gap-2.5 transition-opacity duration-150 ${
+                        reviewFeedbackSound ? '' : 'opacity-45'
+                      }`}
+                    >
+                      <span className={`text-[11px] ${subText} shrink-0`}>
+                        {t('reviewAudioVolumeLabel')}
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={reviewFeedbackSoundVolume}
+                        disabled={!reviewFeedbackSound}
+                        aria-label={`${t('settingsReviewFeedbackSoundTitle')} ${t('reviewAudioVolumeLabel')}`}
+                        aria-valuetext={`${reviewFeedbackSoundVolume}%`}
+                        style={{ '--vol-pct': `${reviewFeedbackSoundVolume}%` } as React.CSSProperties}
+                        onChange={(e) => appActions.setReviewFeedbackSoundVolume(Number(e.target.value))}
+                        onPointerUp={() => {
+                          if (reviewFeedbackSound && reviewFeedbackSoundVolume > 0) {
+                            playMcqCorrectChime();
+                          }
+                        }}
+                        className="reviewer-volume-slider"
+                      />
+                      <span className="text-[11px] font-medium tabular-nums text-[var(--text-secondary)] w-8 text-end shrink-0">
+                        {reviewFeedbackSoundVolume}%
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="py-2.5 last:pb-0 flex items-center justify-between gap-4">
+                    <div className="space-y-0.5 min-w-0">
+                      <label
+                        htmlFor={ratingToastSwitchId}
+                        className="block text-[13px] font-medium cursor-pointer"
+                      >
+                        {t('settingsReviewRatingToastTitle')}
+                      </label>
+                      <p id={ratingToastDescId} className={`text-[11px] ${subText} leading-relaxed`}>
+                        {t('settingsReviewRatingToastSub')}
+                      </p>
+                    </div>
+                    <input
+                      id={ratingToastSwitchId}
+                      type="checkbox"
+                      checked={showReviewRatingToast}
+                      onChange={(e) => {
+                        appActions.updatePreferences({ showReviewRatingToast: e.target.checked });
+                      }}
+                      aria-describedby={ratingToastDescId}
+                      {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                      {...(supportsNativeSwitch
+                        ? {}
+                        : { role: 'switch', 'aria-checked': showReviewRatingToast })}
+                      data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                      className="anki-switch shrink-0"
+                    />
+                  </div>
+                </div>
+              </article>
+
+              {/* Choice Question Option Shuffling (Standalone MCQ Rule Card) */}
+              <article className={`rounded-xl border px-4 py-3.5 flex items-center justify-between gap-4 ${cardSurface}`}>
+                <div className="space-y-0.5 min-w-0">
+                  <label
+                    htmlFor={mcqShuffleSwitchId}
+                    className="block text-[13px] font-semibold cursor-pointer settings-heading"
+                  >
+                    {t('settingsMcqShuffleTitle')}
+                  </label>
+                  <p id={mcqShuffleDescId} className={`text-[11.5px] ${subText} leading-snug settings-helper-copy`}>
+                    {t('settingsMcqShuffleSub')}
+                  </p>
+                </div>
+                <input
+                  id={mcqShuffleSwitchId}
+                  type="checkbox"
+                  checked={mcqShuffleOptions}
+                  onChange={(e) => {
+                    appActions.updatePreferences({ mcqShuffleOptions: e.target.checked });
+                  }}
+                  aria-describedby={mcqShuffleDescId}
+                  {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                  {...(supportsNativeSwitch
+                    ? {}
+                    : { role: 'switch', 'aria-checked': mcqShuffleOptions })}
+                  data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                  className="anki-switch shrink-0"
+                />
+              </article>
             </div>
           )}
 
@@ -1870,6 +2012,37 @@ export const SettingsModal: React.FC = () => {
                       </div>
                     </div>
                     <UploadIcon className="w-4 h-4 text-[var(--text-secondary)]" />
+                  </button>
+                </div>
+              </article>
+
+              {/* Section 1.5: Interactive Choice Note Type Templates */}
+              <article className={`rounded-xl border p-4 ${cardSurface}`}>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold">
+                      {t('settingsInitMcqTemplatesBtn')}
+                    </div>
+                    <div className={`text-[11px] ${subText} mt-0.5 leading-relaxed`}>
+                      {t('settingsInitMcqTemplatesDesc')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={runningTool === 'init_mcq'}
+                    onClick={async () => {
+                      setRunningTool('init_mcq');
+                      try {
+                        await appActions.ensureMcqNoteTypes();
+                      } finally {
+                        setRunningTool(null);
+                      }
+                    }}
+                    className="btn-secondary !h-8 !px-3.5 !text-[12px] shrink-0"
+                  >
+                    {runningTool === 'init_mcq'
+                      ? t('processingText')
+                      : t('settingsInitMcqTemplatesBtn')}
                   </button>
                 </div>
               </article>

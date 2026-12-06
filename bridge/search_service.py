@@ -37,6 +37,7 @@ from .media_utils import (
     split_card_side_audio,
     style_native_cloze_spans,
 )
+from .mcq_notetype import detect_mcq_mode, format_mcq_library_summary
 
 
 SOUND_TAG_RE = re.compile(r"\[sound:([^\]]+)\]")
@@ -2173,6 +2174,25 @@ class SearchService:
                 answer_audio,
                 back_audio,
             )
+
+            if not io_front:
+                mcq_mode = detect_mcq_mode(model)
+                if mcq_mode:
+                    mcq_sum = format_mcq_library_summary(
+                        fields_dict,
+                        mcq_mode,
+                        media_dir=media_dir,
+                        lang=lang,
+                        resolve_rich_fn=lambda raw_frag, mdir: self._rewrite_media_and_audio(
+                            raw_frag, mdir
+                        ),
+                    )
+                    if mcq_sum:
+                        front_clean = mcq_sum["frontPlain"] or front_clean
+                        front_html = mcq_sum["frontHtml"] or front_html
+                        back_clean = mcq_sum["backPlain"]
+                        back_html = mcq_sum["backHtml"]
+                        replace_front_on_flip = False
 
             stability, diff_level, mastery = self._compute_card_memory_metrics(card)
             due_text = self._format_due_text(col, card, lang)

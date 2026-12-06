@@ -358,3 +358,68 @@ class StudyGoalsUnitTests(unittest.TestCase):
         if default_cfg_path.exists():
             loaded = json.loads(default_cfg_path.read_text(encoding="utf-8"))
             self.assertNotIn("study_goals", loaded)
+            self.assertNotIn("study_goal_hint_seen", loaded)
+
+    def test_study_goal_discovery_hint_lifecycle_and_profile_isolation(self):
+        self.assertIn("study_goal_hint_seen", PROFILE_SCOPED_KEYS)
+        self.assertIn("study_goal_hint_seen", build_ankiaddon.PRIVATE_CONFIG_KEYS)
+
+        col = _FakeCol(datetime.datetime(2026, 11, 24, 4, 0, 0))
+        self.addCleanup(col.close)
+
+        raw_store = {"theme": "auto"}
+        active_mw = SimpleNamespace(
+            pm=SimpleNamespace(name="ProfileA", profiles=lambda: ["ProfileA", "ProfileB"]),
+            col=col,
+        )
+
+        def write_raw(next_data):
+            raw_store.clear()
+            raw_store.update(copy.deepcopy(next_data))
+
+        router = BridgeRouter(
+            col_getter=lambda: col,
+            mw_getter=lambda: active_mw,
+            config_getter=lambda: read_profile_scoped_config(raw_store, mw=active_mw),
+            config_writer=lambda patch: write_profile_scoped_config(
+                raw_store, patch, mw=active_mw, raw_writer=write_raw
+            ),
+        )
+
+        # 1. Fresh ProfileA with zero goals -> studyGoalHintSeen is False
+        dash_a = router.action_get_dashboard({"language": "zh-CN"})
+        self.assertFalse(dash_a["preferences"]["studyGoalHintSeen"])
+        prefs_a = router.action_get_preferences({})
+        self.assertFalse(prefs_a["studyGoalHintSeen"])
+
+        # 2. Marking seen on ProfileA persists per-profile and does not leak to ProfileB
+        save_pref = router.action_save_preferences({"studyGoalHintSeen": True})
+        self.assertTrue(save_pref["saved"])
+        self.assertTrue(save_pref["preferences"]["studyGoalHintSeen"])
+        self.assertTrue(router.action_get_dashboard({})["preferences"]["studyGoalHintSeen"])
+
+        active_mw.pm.name = "ProfileB"
+        self.assertFalse(router.action_get_dashboard({})["preferences"]["studyGoalHintSeen"])
+
+        # 3. ProfileB with an archived goal automatically resolves studyGoalHintSeen to True
+        raw_b = read_profile_scoped_config(raw_store, mw=active_mw)
+        raw_b["study_goals"] = [
+            {
+                "id": "archived_g",
+                "title": "旧考试",
+                "targetDate": "2026-01-01",
+                "archived": True,
+            }
+        ]
+        self.assertTrue(DeckService._resolve_study_goal_hint_seen(raw_b))
+
+        # 4. Saving study goals via router permanently sets study_goal_hint_seen=True
+        router.action_save_study_goals({
+            "goals": [
+                {"id": "b_goal", "title": "省考", "targetDate": "2026-12-20", "deckIds": ["10"]}
+            ]
+        })
+        self.assertTrue(router.action_get_preferences({})["studyGoalHintSeen"])
+        # Even if user later deletes all goals, hint remains permanently seen
+        router.action_save_study_goals({"goals": []})
+        self.assertTrue(router.action_get_preferences({})["studyGoalHintSeen"])

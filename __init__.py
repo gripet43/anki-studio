@@ -481,6 +481,10 @@ class AnkiModernHost:
         self._webview_profile_key: Optional[str] = None
         self._webview_needs_profile_reset: bool = False
         self._sync_error_in_flight: Optional[str] = None
+        self._sync_in_progress: bool = False
+        self._startup_sync_seen: bool = False
+        self._startup_sync_ok: bool = False
+        self._startup_sync_finished_at_ms: int = 0
         self._orig_min_size: Optional[Any] = None
         self._rollover_shot_timer: Optional[Any] = None
         self._rollover_guard_timer: Optional[Any] = None
@@ -507,6 +511,7 @@ class AnkiModernHost:
             config_writer=self.write_config,
             health_getter=lambda: self.patch_health,
             open_native_editor_callback=self.open_native_note_editor,
+            sync_state_getter=self.get_startup_sync_state,
         )
 
     @staticmethod
@@ -1050,13 +1055,59 @@ class AnkiModernHost:
         except Exception:
             pass
 
+    def get_startup_sync_state(self) -> Dict[str, Any]:
+        """Reports Anki's startup auto-sync status so the SPA can coordinate a single seamless sync transition."""
+        auto_sync_expected = False
+        collection_ready = False
+        mw = self._get_active_mw()
+        if mw is not None:
+            collection_ready = getattr(mw, "col", None) is not None
+            try:
+                can_auto_sync_fn = getattr(mw, "can_auto_sync", None)
+                if callable(can_auto_sync_fn) and bool(can_auto_sync_fn()):
+                    auto_sync_expected = True
+                else:
+                    pm = getattr(mw, "pm", None)
+                    if pm is not None:
+                        sync_auth_fn = getattr(pm, "sync_auth", None)
+                        has_sync_auth = bool(sync_auth_fn()) if callable(sync_auth_fn) else False
+                        if has_sync_auth:
+                            auto_sync_enabled_fn = getattr(pm, "auto_syncing_enabled", None)
+                            auto_sync_fn = getattr(pm, "auto_sync", None)
+                            if callable(auto_sync_enabled_fn):
+                                auto_sync_expected = bool(auto_sync_enabled_fn())
+                            elif callable(auto_sync_fn):
+                                auto_sync_expected = bool(auto_sync_fn())
+                            else:
+                                profile_dict = getattr(pm, "profile", None)
+                                if isinstance(profile_dict, dict):
+                                    auto_sync_expected = bool(profile_dict.get("autoSync", True))
+                                else:
+                                    auto_sync_expected = True
+            except Exception:
+                pass
+        return {
+            "inProgress": bool(self._sync_in_progress),
+            "autoSyncExpected": bool(auto_sync_expected),
+            "collectionReady": bool(collection_ready),
+            "completed": bool(self._startup_sync_seen and not self._sync_in_progress),
+            "completedOk": bool(
+                self._startup_sync_seen and not self._sync_in_progress and self._startup_sync_ok
+            ),
+            "completedAt": int(self._startup_sync_finished_at_ms or 0),
+        }
+
     def _on_sync_will_start(self) -> None:
         """Triggered when AnkiWeb cloud sync initiates (including auto-sync on startup)."""
         self._sync_error_in_flight = None
+        self._sync_in_progress = True
+        self._startup_sync_seen = True
         self._emit_js_event("anki:sync-started", {"syncing": True})
 
     def _on_sync_did_finish(self) -> None:
         """Triggered when AnkiWeb cloud sync genuinely finishes."""
+        self._sync_in_progress = False
+        self._startup_sync_seen = True
         mw = None
         try:
             from aqt import mw
@@ -1069,6 +1120,7 @@ class AnkiModernHost:
         sync_err = self._sync_error_in_flight
         self._sync_error_in_flight = None
         if sync_err:
+            self._startup_sync_ok = False
             self._emit_js_event("anki:sync-finished", {"synced": False, "error": sync_err})
             return
 
@@ -1078,21 +1130,31 @@ class AnkiModernHost:
         col = getattr(mw, "col", None) if mw is not None else None
         ls_ts = DeckService._get_last_sync_timestamp(col) if col is not None else None
         if ls_ts is not None and ls_ts <= 0:
+            self._startup_sync_ok = False
             self._emit_js_event("anki:sync-finished", {"synced": False, "syncedAt": 0})
             return
 
         synced_at_ms = int(_time.time() * 1000)
+        self._startup_sync_ok = True
+        self._startup_sync_finished_at_ms = synced_at_ms
         if ls_ts is not None and ls_ts > 0:
+            def _persist_sync_checked_ts(ts_ms: int = synced_at_ms) -> None:
+                try:
+                    profile_key = DeckService.resolve_profile_sync_key(mw)
+                    cfg = self.get_config() or {}
+                    checked_map = cfg.get("last_sync_checked_map")
+                    next_map = dict(checked_map) if isinstance(checked_map, dict) else {}
+                    prev_ts = int(next_map.get(profile_key, 0) or 0)
+                    next_map[profile_key] = max(prev_ts, ts_ms)
+                    self.write_config({"last_sync_checked_map": next_map})
+                except Exception as e:
+                    print(f"[Anki Studio] Failed to persist last_sync_checked_map: {e}")
+
             try:
-                profile_key = DeckService.resolve_profile_sync_key(mw)
-                cfg = self.get_config() or {}
-                checked_map = cfg.get("last_sync_checked_map")
-                next_map = dict(checked_map) if isinstance(checked_map, dict) else {}
-                prev_ts = int(next_map.get(profile_key, 0) or 0)
-                next_map[profile_key] = max(prev_ts, synced_at_ms)
-                self.write_config({"last_sync_checked_map": next_map})
-            except Exception as e:
-                print(f"[Anki Studio] Failed to persist last_sync_checked_map: {e}")
+                from aqt.qt import QTimer
+                QTimer.singleShot(300, _persist_sync_checked_ts)
+            except Exception:
+                _persist_sync_checked_ts()
 
         self._emit_js_event("anki:sync-finished", {"synced": True, "syncedAt": synced_at_ms})
         self._emit_js_event("anki:collection-updated", {"source": "sync"})
@@ -1234,10 +1296,13 @@ class AnkiModernHost:
             if target is None:
                 target = self.webview.parent() or mw
             self._sync_webview_rect(self.webview, target)
-            self.webview.show()
+            already_visible = bool(hasattr(self.webview, "isVisible") and self.webview.isVisible())
+            if not already_visible:
+                self.webview.show()
             self.webview.raise_()
-            self._attach_wheel_phase_filter(self.webview)
-            if grab_focus:
+            if self._wheel_phase_filter is None or self.webview not in self._wheel_filter_targets:
+                self._attach_wheel_phase_filter(self.webview)
+            if grab_focus and not (hasattr(self.webview, "hasFocus") and self.webview.hasFocus()):
                 self.webview.setFocus()
         except Exception:
             pass
@@ -1373,6 +1438,10 @@ class AnkiModernHost:
 
     def _on_profile_will_close(self, *args: Any) -> None:
         self._webview_needs_profile_reset = True
+        self._sync_in_progress = False
+        self._startup_sync_seen = False
+        self._startup_sync_ok = False
+        self._startup_sync_finished_at_ms = 0
         self._native_editor.close_if_open(force=True)
         if self._rollover_shot_timer is not None:
             try:
@@ -1614,16 +1683,26 @@ class AnkiModernHost:
         except Exception:
             seeded_onboarding = ""
         boot_onboarding = seeded_onboarding == "pending"
+        boot_accent = str(cfg.get("accent_color") or "indigo").strip().lower()
+        if boot_accent not in ("indigo", "emerald", "cyan", "rose", "amber", "teal", "violet", "slate"):
+            boot_accent = "indigo"
+        boot_theme = str(cfg.get("theme") or "auto").strip().lower()
+        if boot_theme == "oled":
+            boot_theme = "dark"
+        elif boot_theme not in ("auto", "light", "dark"):
+            boot_theme = "auto"
+        query_parts = [f"accent={boot_accent}", f"theme={boot_theme}"]
+        if boot_onboarding:
+            query_parts.insert(0, "onboarding=1")
+        boot_query = "&".join(query_parts)
 
         if debug_mode and os.environ.get("ANKI_MODERN_DEV_SERVER") == "1":
             target_url = QUrl(dev_url)
-            if boot_onboarding:
-                target_url.setQuery("onboarding=1")
+            target_url.setQuery(boot_query)
             self.webview.load_url(target_url)
         elif index_file.exists():
             target_url = QUrl.fromLocalFile(str(index_file))
-            if boot_onboarding:
-                target_url.setQuery("onboarding=1")
+            target_url.setQuery(boot_query)
             self.webview.load_url(target_url)
         else:
             self.webview.setHtml(
@@ -1928,9 +2007,11 @@ class AnkiModernHost:
         prev_webview = self.webview
         web = self._ensure_webview()
         curr_profile_key = resolve_profile_key(mw)
+        prev_profile_key = self._webview_profile_key
         reused_webview = prev_webview is not None and prev_webview is web
         profile_switched = reused_webview and (
-            self._webview_needs_profile_reset or curr_profile_key != self._webview_profile_key
+            self._webview_needs_profile_reset
+            or (bool(prev_profile_key) and curr_profile_key != prev_profile_key)
         )
         self._webview_profile_key = curr_profile_key
         self._webview_needs_profile_reset = False

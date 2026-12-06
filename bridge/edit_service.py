@@ -31,6 +31,7 @@ from .media_utils import (
     render_sandbox_card_sides,
     strip_cloze_markup,
 )
+from .mcq_notetype import detect_mcq_mode, ensure_mcq_notetypes as ensure_mcq_models
 
 _TEMPLATE_TOKEN_RE = re.compile(r"\{\{([^{}]+)\}\}")
 _KNOWN_CLOZE_FILTER_PREFIXES = {"text", "type", "cloze", "hint", "furigana", "kanji", "kana"}
@@ -738,6 +739,7 @@ class EditService:
                     "id": m_id,
                     "name": m_name,
                     "isCloze": is_cloze,
+                    "mcqMode": detect_mcq_mode(m),
                     "fields": flds,
                     "isReversed": is_reversed,
                     "isTypeAnswer": is_type_ans,
@@ -746,6 +748,33 @@ class EditService:
             pass
 
         return {"success": True, "noteTypes": out}
+
+    def ensure_mcq_notetypes(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Idempotently ensures built-in Anki Studio Single Choice & Multiple Choice models exist."""
+        col = self.col
+        if col is None or not hasattr(col, "models"):
+            return {"success": False, "models": [], "error": "Collection unavailable"}
+        raw_modes = (data or {}).get("modes")
+        if isinstance(raw_modes, list) and raw_modes:
+            modes = tuple("multiple" if str(x).strip().lower() == "multiple" else "single" for x in raw_modes)
+        else:
+            modes = ("single", "multiple")
+        ensured = ensure_mcq_models(col, modes=modes)
+        out = [
+            {
+                "id": str(m.get("id") or ""),
+                "name": str(m.get("name") or ""),
+                "mcqMode": detect_mcq_mode(m),
+                "fields": [
+                    str(f.get("name") or "")
+                    for f in (m.get("flds") or [])
+                    if isinstance(f, dict) and f.get("name")
+                ],
+            }
+            for m in ensured
+            if isinstance(m, dict)
+        ]
+        return {"success": True, "models": out}
 
     @staticmethod
     def _normalize_for_dup_check(raw_html: str) -> str:
@@ -999,13 +1028,24 @@ class EditService:
         target_did = self._resolve_target_deck(col, deck_id_raw, deck_name)
 
         fields_payload = data.get("fields") if isinstance(data.get("fields"), dict) else {}
-        cloze_in_payload = _find_cloze_field_names(
-            [("front", front), ("back", back)] + [(str(k), v) for k, v in fields_payload.items()]
+        note_preset = str(data.get("notePreset") or "").strip().lower()
+        cloze_in_payload = (
+            []
+            if note_preset in ("mcq_single", "mcq_multiple")
+            else _find_cloze_field_names(
+                [("front", front), ("back", back)] + [(str(k), v) for k, v in fields_payload.items()]
+            )
         )
         is_cloze = bool(cloze_in_payload)
         all_models = self._all_models_with_companions(col)
         req_model = self._find_model_by_id_or_name(col, requested_model_id, requested_model_name)
         model = None
+
+        if req_model is None and note_preset in ("mcq_single", "mcq_multiple"):
+            target_mcq_mode = "multiple" if note_preset == "mcq_multiple" else "single"
+            ensured_mcq = ensure_mcq_models(col, modes=(target_mcq_mode,))
+            if ensured_mcq:
+                model = ensured_mcq[0]
 
         # 1. Explicit model selection:
         #    - Standard card: honor requested model directly.

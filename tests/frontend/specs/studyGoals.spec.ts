@@ -629,3 +629,100 @@ test('per-deck daily limit saves isolate sibling decks sharing Default preset', 
     setAppState(prevState);
   }
 });
+
+test('DashboardView renders one-time study goal discovery dot and permanently dismisses it on modal open', () => {
+  const prevState = getAppState();
+  try {
+    // 1. Fresh user with 0 goals & studyGoalHintSeen=false sees discovery trigger + dot
+    setAppState({
+      isInitialSyncing: false,
+      syncing: false,
+      syncJustFinished: false,
+      onboardingModalOpen: false,
+      studyGoalHintSeen: false,
+      resolvedLang: 'zh-CN',
+      decks: SAMPLE_DECKS,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        studyGoals: { logicalDate: '2026-11-23', goals: [] },
+      },
+    });
+    const discoveryHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      discoveryHtml.includes('data-discovery="true"'),
+      'Unseen empty state exposes data-discovery="true" so trigger is visible without hover'
+    );
+    ok(
+      discoveryHtml.includes('dashboard-goal-discovery-dot'),
+      'Unseen empty state renders one-time soft red discovery dot'
+    );
+
+    // 2. Onboarding modal suppresses the discovery dot while open
+    setAppState({ onboardingModalOpen: true });
+    const onboardingHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      !onboardingHtml.includes('dashboard-goal-discovery-dot'),
+      'Discovery dot is suppressed while Onboarding modal is open'
+    );
+
+    // 3. Users with archived goals (goals.length > 0, even if primaryStudyGoal is null) never see the dot
+    const archivedOnly = computeOfflineStudyGoalsSnapshot(
+      [
+        {
+          id: 'g_arch',
+          title: '历史目标',
+          targetDate: '2026-06-01',
+          deckIds: [],
+          bufferDays: 7,
+          pinned: false,
+          archived: true,
+          createdAt: '2026-01-01',
+        },
+      ],
+      SAMPLE_DECKS,
+      '2026-11-23'
+    );
+    setAppState({
+      onboardingModalOpen: false,
+      studyGoalHintSeen: false,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        studyGoals: archivedOnly,
+      },
+    });
+    const archivedHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      !archivedHtml.includes('dashboard-goal-discovery-dot') &&
+        !archivedHtml.includes('data-discovery="true"'),
+      'Users with archived goals are treated as already aware and never see the discovery dot'
+    );
+
+    // 4. Opening StudyGoalsModal permanently sets studyGoalHintSeen=true and reverts trigger to hover-only
+    setAppState({
+      studyGoalHintSeen: false,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        studyGoals: { logicalDate: '2026-11-23', goals: [] },
+      },
+    });
+    appActions.openStudyGoalsModal(null, 'create');
+    equal(
+      getAppState().studyGoalHintSeen,
+      true,
+      'Opening StudyGoalsModal immediately marks studyGoalHintSeen=true'
+    );
+    appActions.closeStudyGoalsModal();
+    const afterSeenHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      afterSeenHtml.includes('dashboard-goal-empty-trigger') &&
+        !afterSeenHtml.includes('data-discovery="true"') &&
+        !afterSeenHtml.includes('dashboard-goal-discovery-dot'),
+      'After dismissal, trigger reverts to quiet hover-only mode without discovery dot'
+    );
+  } finally {
+    setAppState(prevState);
+  }
+});

@@ -49,6 +49,7 @@ export const DecksView: React.FC = () => {
   const [renamingDeckId, setRenamingDeckId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [deletingDeckId, setDeletingDeckId] = useState<string | null>(null);
+  const [suspendingDeckId, setSuspendingDeckId] = useState<string | null>(null);
 
   // Deck Options / FSRS Preset Configuration Modal State
   const [editingOptionsDeck, setEditingOptionsDeck] = useState<DeckItem | null>(null);
@@ -565,8 +566,18 @@ export const DecksView: React.FC = () => {
               const isCollapsed = collapsedDeckIds.includes(deck.id);
               const isRenaming = renamingDeckId === deck.id;
               const isConfirmingDelete = deletingDeckId === deck.id;
+              const isConfirmingSuspend = suspendingDeckId === deck.id;
+              const activeCardsCount =
+                typeof deck.activeCards === 'number' ? deck.activeCards : deck.totalCards;
+              const suspendedCardsCount = Math.max(0, deck.totalCards - activeCardsCount);
+              const isAllSuspended = deck.totalCards > 0 && suspendedCardsCount >= deck.totalCards;
+              const isPartiallySuspended = suspendedCardsCount > 0 && activeCardsCount > 0;
               const opts = deck.options;
-              const canReorder = (siblingCountMap.get(deck.id) ?? 0) > 1 && !isRenaming && !isConfirmingDelete;
+              const canReorder =
+                (siblingCountMap.get(deck.id) ?? 0) > 1 &&
+                !isRenaming &&
+                !isConfirmingDelete &&
+                !isConfirmingSuspend;
               const isDraggedSubtree = Boolean(dragUi?.active && dragUi.subtreeIds.has(deck.id));
               const isDropBefore = Boolean(
                 visualDropIndicator?.rowId === deck.id && visualDropIndicator.position === 'before'
@@ -679,9 +690,17 @@ export const DecksView: React.FC = () => {
                               {t('subdeckBadge')}
                             </span>
                           )}
+                          {isAllSuspended && (
+                            <span className="px-2 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[var(--text-secondary)] text-[10px] font-medium shrink-0">
+                              {t('statusSuspended')}
+                            </span>
+                          )}
                         </div>
                         <div className={`text-[11px] ${subText} truncate`}>
                           {deck.totalCards} {t('cardsUnit')} · {t('masteryLabel')} {deck.mastery}%
+                          {isPartiallySuspended
+                            ? ` · ${t('deckSuspendedCountMeta', { n: suspendedCardsCount })}`
+                            : ''}
                         </div>
                       </div>
                     )}
@@ -725,6 +744,7 @@ export const DecksView: React.FC = () => {
                     {isConfirmingDelete ? (
                       <div className="flex items-center gap-1.5 animate-in fade-in duration-150">
                         <button
+                          type="button"
                           onClick={() => {
                             appActions.deleteDeck(deck.id);
                             setDeletingDeckId(null);
@@ -734,8 +754,43 @@ export const DecksView: React.FC = () => {
                           {t('confirm')}
                         </button>
                         <button
+                          type="button"
                           onClick={() => setDeletingDeckId(null)}
                           className="btn-secondary !h-8 !px-2.5 !text-[12px]"
+                        >
+                          {t('cancel')}
+                        </button>
+                      </div>
+                    ) : isConfirmingSuspend ? (
+                      <div className="flex items-center gap-1.5 flex-wrap justify-end animate-in fade-in duration-150">
+                        {(isAllSuspended || isPartiallySuspended) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void appActions.setDeckSuspended(deck.id, false);
+                              setSuspendingDeckId(null);
+                            }}
+                            className="btn-primary !h-8 !px-2.5 !text-[11.5px]"
+                          >
+                            {t('deckConfirmUnsuspendAll', { n: suspendedCardsCount })}
+                          </button>
+                        )}
+                        {!isAllSuspended && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void appActions.setDeckSuspended(deck.id, true);
+                              setSuspendingDeckId(null);
+                            }}
+                            className="btn-secondary !h-8 !px-2.5 !text-[11.5px]"
+                          >
+                            {t('deckConfirmSuspendAll', { n: activeCardsCount })}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSuspendingDeckId(null)}
+                          className="btn-ghost !h-8 !px-2 !text-[11.5px]"
                         >
                           {t('cancel')}
                         </button>
@@ -743,6 +798,33 @@ export const DecksView: React.FC = () => {
                     ) : (
                       <>
                         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150">
+                          {deck.totalCards > 0 && (
+                            <Tooltip
+                              variant="compact"
+                              content={
+                                isAllSuspended
+                                  ? t('deckActionUnsuspendTooltip')
+                                  : isPartiallySuspended
+                                  ? t('deckActionSuspendToggleTooltip')
+                                  : t('deckActionSuspendTooltip')
+                              }
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeletingDeckId(null);
+                                  setSuspendingDeckId(deck.id);
+                                }}
+                                className="btn-ghost !border !border-black/10 dark:!border-white/10 !h-8 !px-2.5 !text-[11px]"
+                              >
+                                {isAllSuspended
+                                  ? t('batchUnsuspend')
+                                  : isPartiallySuspended
+                                  ? t('deckActionSuspendToggle')
+                                  : t('batchSuspend')}
+                              </button>
+                            </Tooltip>
+                          )}
                           <Tooltip variant="compact" content={t('customStudyEntryBtn')}>
                             <button
                               type="button"
@@ -764,6 +846,8 @@ export const DecksView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
+                              setDeletingDeckId(null);
+                              setSuspendingDeckId(null);
                               setRenamingDeckId(deck.id);
                               setRenameValue(deck.fullName);
                             }}
@@ -773,7 +857,10 @@ export const DecksView: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => setDeletingDeckId(deck.id)}
+                            onClick={() => {
+                              setSuspendingDeckId(null);
+                              setDeletingDeckId(deck.id);
+                            }}
                             className="btn-ghost !text-[var(--status-danger)] hover:!bg-[var(--status-danger-soft)] !h-8 !px-2 !text-[11px]"
                           >
                             {t('batchDelete')}

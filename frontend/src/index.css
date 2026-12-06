@@ -1038,7 +1038,7 @@ ruby rt {
   margin-inline-start: 14px;
   pointer-events: none;
   user-select: none;
-  overflow: clip;
+  overflow: visible;
 }
 
 @media (forced-colors: active) {
@@ -1047,7 +1047,21 @@ ruby rt {
   }
 }
 
+/* Fixed 320:88 coordinate canvas so sliced prop pivots and hotspots stay pixel-exact at any width */
+.greeting-watermark-canvas {
+  position: relative;
+  block-size: 100%;
+  aspect-ratio: 320 / 88;
+  inline-size: auto;
+}
+
+[dir='rtl'] .greeting-watermark-canvas {
+  transform: scaleX(-1);
+}
+
 .greeting-watermark-glyph {
+  position: absolute;
+  inset: 0;
   inline-size: 100%;
   block-size: 100%;
   background-color: var(--brand-text);
@@ -1056,10 +1070,27 @@ ruby rt {
   mask-repeat: no-repeat;
   -webkit-mask-position: left center;
   mask-position: left center;
-  -webkit-mask-size: auto 100%;
-  mask-size: auto 100%;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
   -webkit-mask-image: url('./assets/illustrations/greeting/greeting-unified-2x.png');
   mask-image: url('./assets/illustrations/greeting/greeting-unified-2x.png');
+}
+
+.greeting-watermark-glyph--base {
+  -webkit-mask-image: url('./assets/illustrations/greeting/greeting-base-unified-2x.png');
+  mask-image: url('./assets/illustrations/greeting/greeting-base-unified-2x.png');
+}
+
+.greeting-watermark-glyph--hourglass {
+  -webkit-mask-image: url('./assets/illustrations/greeting/greeting-hourglass-unified-2x.png');
+  mask-image: url('./assets/illustrations/greeting/greeting-hourglass-unified-2x.png');
+  transform-origin: 8.05% 62.5%;
+}
+
+.greeting-watermark-glyph--sprout {
+  -webkit-mask-image: url('./assets/illustrations/greeting/greeting-sprout-unified-2x.png');
+  mask-image: url('./assets/illustrations/greeting/greeting-sprout-unified-2x.png');
+  transform-origin: 65.94% 53.98%;
 }
 
 .greeting-watermark-glyph--done {
@@ -1067,11 +1098,56 @@ ruby rt {
   mask-image: url('./assets/illustrations/greeting/greeting-done-unified-2x.png');
 }
 
-.greeting-watermark-glyph--syncing {
+.greeting-watermark-glyph--done-base {
+  -webkit-mask-image: url('./assets/illustrations/greeting/greeting-done-base-unified-2x.png');
+  mask-image: url('./assets/illustrations/greeting/greeting-done-base-unified-2x.png');
+}
+
+.greeting-watermark-glyph--done-hourglass {
+  -webkit-mask-image: url('./assets/illustrations/greeting/greeting-done-hourglass-unified-2x.png');
+  mask-image: url('./assets/illustrations/greeting/greeting-done-hourglass-unified-2x.png');
+  transform-origin: 10.31% 69.32%;
+}
+
+.greeting-watermark-glyph--done-sprout {
+  -webkit-mask-image: url('./assets/illustrations/greeting/greeting-done-sprout-unified-2x.png');
+  mask-image: url('./assets/illustrations/greeting/greeting-done-sprout-unified-2x.png');
+  transform-origin: 45.31% 61.93%;
+}
+
+.greeting-watermark-glyph--done-steam {
+  -webkit-mask-image: url('./assets/illustrations/greeting/greeting-done-steam-unified-2x.png');
+  mask-image: url('./assets/illustrations/greeting/greeting-done-steam-unified-2x.png');
+  transform-origin: 32.5% 47.16%;
+}
+
+.greeting-watermark-glyph--done-stars {
+  -webkit-mask-image: url('./assets/illustrations/greeting/greeting-done-stars-unified-2x.png');
+  mask-image: url('./assets/illustrations/greeting/greeting-done-stars-unified-2x.png');
+  transform-origin: 41.88% 37.5%;
+}
+
+.greeting-watermark-glyph--dizzy-base {
+  -webkit-mask-image: url('./assets/illustrations/greeting/greeting-dizzy-base-unified-2x.png');
+  mask-image: url('./assets/illustrations/greeting/greeting-dizzy-base-unified-2x.png');
+}
+
+.greeting-watermark-glyph--dizzy-eye-l {
+  -webkit-mask-image: url('./assets/illustrations/greeting/greeting-dizzy-eye-l-unified-2x.png');
+  mask-image: url('./assets/illustrations/greeting/greeting-dizzy-eye-l-unified-2x.png');
+}
+
+.greeting-watermark-glyph--dizzy-eye-r {
+  -webkit-mask-image: url('./assets/illustrations/greeting/greeting-dizzy-eye-r-unified-2x.png');
+  mask-image: url('./assets/illustrations/greeting/greeting-dizzy-eye-r-unified-2x.png');
+}
+
+.greeting-watermark-glyph--syncing,
+.greeting-watermark-glyph--poke-flip {
   -webkit-mask-image: url('./assets/illustrations/greeting/greeting-syncing-unified-2x.png');
   mask-image: url('./assets/illustrations/greeting/greeting-syncing-unified-2x.png');
-  -webkit-mask-size: auto 400%;
-  mask-size: auto 400%;
+  -webkit-mask-size: 100% 400%;
+  mask-size: 100% 400%;
   -webkit-mask-position: left 0%;
   mask-position: left 0%;
 }
@@ -1095,9 +1171,36 @@ ruby rt {
   }
 }
 
+@keyframes greeting-cat-dizzy-spin-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes greeting-cat-dizzy-spin-ccw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .greeting-watermark-glyph--syncing {
     animation: greeting-cat-flip-pages 1.04s steps(1, end) infinite;
+  }
+  .greeting-watermark-glyph--poke-flip {
+    animation: greeting-cat-flip-pages 660ms steps(1, end) infinite;
+  }
+  .coco-prop-motion--greeting-dizzy-eye-l {
+    animation: greeting-cat-dizzy-spin-cw 850ms linear infinite;
+  }
+  .coco-prop-motion--greeting-dizzy-eye-r {
+    animation: greeting-cat-dizzy-spin-ccw 850ms linear infinite;
   }
 }
 
@@ -1110,8 +1213,242 @@ ruby rt {
   opacity: 0.38;
 }
 
-[dir='rtl'] .greeting-watermark-glyph {
-  transform: scaleX(-1);
+/* ============================================================================
+   Coco Per-Prop Tactile Micro-Interactions (Grounded Paper & Ink Physics)
+   ============================================================================ */
+
+.coco-hotspot,
+.coco-celebration-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+  outline: none;
+}
+
+.coco-hotspot {
+  position: absolute;
+}
+
+/* Placement A · Normal desk (640x176) */
+.coco-hotspot--greeting-hourglass {
+  left: 3.5%;
+  top: 40%;
+  width: 9.5%;
+  height: 44%;
+}
+
+.coco-hotspot--greeting-coco {
+  left: 35%;
+  top: 6%;
+  width: 28%;
+  height: 88%;
+}
+
+.coco-hotspot--greeting-sprout {
+  left: 61%;
+  top: 36%;
+  width: 9.5%;
+  height: 46%;
+}
+
+/* Placement A · All-done tea desk (640x176) */
+.coco-hotspot--done-hourglass {
+  left: 6.5%;
+  top: 48%;
+  width: 8%;
+  height: 40%;
+}
+
+.coco-hotspot--done-coco {
+  left: 23%;
+  top: 4%;
+  width: 22%;
+  height: 90%;
+}
+
+.coco-hotspot--done-sprout {
+  left: 41.5%;
+  top: 46%;
+  width: 8%;
+  height: 42%;
+}
+
+/* Placement C · Reviewer bottom-left & bottom-right corners (224x224) */
+.coco-corner-stage {
+  pointer-events: none;
+}
+
+.coco-hotspot--corner-left-coco {
+  inset-inline-start: 2%;
+  top: 10%;
+  width: 68%;
+  height: 70%;
+}
+
+.coco-hotspot--corner-left-pencil {
+  inset-inline-start: 2%;
+  top: 80%;
+  width: 34%;
+  height: 20%;
+}
+
+.coco-hotspot--corner-right-sprout {
+  inset-inline-start: 36%;
+  top: 12%;
+  width: 28%;
+  height: 36%;
+}
+
+.coco-hotspot--corner-right-tail {
+  inset-inline-start: 68%;
+  top: 10%;
+  width: 30%;
+  height: 56%;
+}
+
+.celebration-illustration-stage[data-interactive='true'] {
+  pointer-events: auto;
+}
+
+/* Dedicated GPU compositor motion wrappers: inner glyph keeps static mask-image so Chromium composites at 60/120Hz without re-masking */
+.coco-prop-motion {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+}
+
+.coco-prop-motion--greeting-hourglass {
+  transform-origin: 8.05% 62.5%;
+}
+
+.coco-prop-motion--greeting-sprout {
+  transform-origin: 65.94% 53.98%;
+  transition: transform 360ms var(--ease-spring-gentle);
+}
+
+.coco-prop-motion--greeting-dizzy-eye-l {
+  transform-origin: 47.11% 37.5%;
+}
+
+.coco-prop-motion--greeting-dizzy-eye-r {
+  transform-origin: 53.83% 38.64%;
+}
+
+.coco-prop-motion--done-hourglass {
+  transform-origin: 10.31% 69.32%;
+}
+
+.coco-prop-motion--done-sprout {
+  transform-origin: 45.31% 61.93%;
+  transition: transform 360ms var(--ease-spring-gentle);
+}
+
+.coco-prop-motion--done-steam {
+  transform-origin: 32.5% 47.16%;
+}
+
+.coco-prop-motion--done-stars {
+  transform-origin: 41.88% 37.5%;
+}
+
+.coco-prop-motion--left-cat {
+  transform-origin: 38.39% 76.79%;
+}
+
+.coco-prop-motion--left-eyes {
+  transform-origin: 42.41% 29.13%;
+}
+
+.coco-prop-motion--left-eyes-closed,
+.coco-prop-motion--left-eyes-happy {
+  opacity: 0;
+  transform-origin: 42.41% 29.13%;
+}
+
+.coco-prop-motion--left-tail {
+  transform-origin: 16.96% 69.64%;
+}
+
+.coco-prop-motion--left-pencil {
+  transform-origin: 16.96% 89.29%;
+}
+
+.coco-prop-motion--right-sprout {
+  transform-origin: 51.79% 28.13%;
+}
+
+.coco-prop-motion--right-tail {
+  transform-origin: 80.36% 62.05%;
+}
+
+[dir='rtl'] .coco-prop-motion--left-cat {
+  transform-origin: 61.61% 76.79%;
+}
+
+[dir='rtl'] .coco-prop-motion--left-eyes {
+  transform-origin: 57.59% 29.13%;
+}
+
+[dir='rtl'] .coco-prop-motion--left-tail {
+  transform-origin: 83.04% 69.64%;
+}
+
+[dir='rtl'] .coco-prop-motion--left-pencil {
+  transform-origin: 83.04% 89.29%;
+}
+
+[dir='rtl'] .coco-prop-motion--right-sprout {
+  transform-origin: 48.21% 28.13%;
+}
+
+[dir='rtl'] .coco-prop-motion--right-tail {
+  transform-origin: 19.64% 62.05%;
+}
+
+.coco-prop-motion--celebration-hero {
+  transform-origin: 50% 86%;
+}
+
+.coco-prop-motion--celebration-stars {
+  transform-origin: 50% 45%;
+}
+
+/* Desk sprout persistent grown state (unlocked on 3rd consecutive tap) */
+.coco-state--sprout-grown {
+  transform: scale(1.13, 1.18);
+}
+
+/* Book-stack silhouette clip so the right fluffy tail emerges seamlessly from behind the middle book and ducks cleanly away */
+.coco-tail-right-clip {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  clip-path: polygon(
+    68% 0%,
+    100% 0%,
+    100% 65.2%,
+    86.5% 65.2%,
+    79.8% 64.2%,
+    79.8% 58%,
+    79.5% 43.5%,
+    68% 43.5%
+  );
+}
+
+[dir='rtl'] .coco-tail-right-clip {
+  clip-path: polygon(
+    32% 0%,
+    0% 0%,
+    0% 65.2%,
+    13.5% 65.2%,
+    20.2% 64.2%,
+    20.2% 58%,
+    20.5% 43.5%,
+    32% 43.5%
+  );
 }
 
 /* ============================================================================
@@ -1119,6 +1456,8 @@ ruby rt {
    ============================================================================ */
 
 .reviewer-corner-glyph {
+  position: absolute;
+  inset: 0;
   inline-size: 100%;
   block-size: 100%;
   background-color: var(--brand-text);
@@ -1142,11 +1481,89 @@ ruby rt {
   mask-image: url('./assets/illustrations/corner/corner-left-unified-2x.png');
 }
 
+.reviewer-corner-glyph--left-base {
+  -webkit-mask-position: left bottom;
+  mask-position: left bottom;
+  -webkit-mask-image: url('./assets/illustrations/corner/corner-left-base-unified-2x.png');
+  mask-image: url('./assets/illustrations/corner/corner-left-base-unified-2x.png');
+}
+
+.reviewer-corner-glyph--left-cat {
+  -webkit-mask-position: left bottom;
+  mask-position: left bottom;
+  -webkit-mask-image: url('./assets/illustrations/corner/corner-left-cat-unified-2x.png');
+  mask-image: url('./assets/illustrations/corner/corner-left-cat-unified-2x.png');
+  transform-origin: 38.39% 76.79%;
+}
+
+.reviewer-corner-glyph--left-eyes {
+  -webkit-mask-position: left bottom;
+  mask-position: left bottom;
+  -webkit-mask-image: url('./assets/illustrations/corner/corner-left-eyes-unified-2x.png');
+  mask-image: url('./assets/illustrations/corner/corner-left-eyes-unified-2x.png');
+  transform-origin: 42.41% 29.13%;
+}
+
+.reviewer-corner-glyph--left-eyes-closed {
+  -webkit-mask-position: left bottom;
+  mask-position: left bottom;
+  -webkit-mask-image: url('./assets/illustrations/corner/corner-left-eyes-closed-unified-2x.png');
+  mask-image: url('./assets/illustrations/corner/corner-left-eyes-closed-unified-2x.png');
+  transform-origin: 42.41% 29.13%;
+}
+
+.reviewer-corner-glyph--left-eyes-happy {
+  -webkit-mask-position: left bottom;
+  mask-position: left bottom;
+  -webkit-mask-image: url('./assets/illustrations/corner/corner-left-eyes-happy-unified-2x.png');
+  mask-image: url('./assets/illustrations/corner/corner-left-eyes-happy-unified-2x.png');
+  transform-origin: 42.41% 29.13%;
+}
+
+.reviewer-corner-glyph--left-tail {
+  -webkit-mask-position: left bottom;
+  mask-position: left bottom;
+  -webkit-mask-image: url('./assets/illustrations/corner/corner-left-tail-unified-2x.png');
+  mask-image: url('./assets/illustrations/corner/corner-left-tail-unified-2x.png');
+  transform-origin: 16.96% 69.64%;
+}
+
+.reviewer-corner-glyph--left-pencil {
+  -webkit-mask-position: left bottom;
+  mask-position: left bottom;
+  -webkit-mask-image: url('./assets/illustrations/corner/corner-left-pencil-unified-2x.png');
+  mask-image: url('./assets/illustrations/corner/corner-left-pencil-unified-2x.png');
+  transform-origin: 16.96% 89.29%;
+}
+
 .reviewer-corner-glyph--right {
   -webkit-mask-position: right bottom;
   mask-position: right bottom;
   -webkit-mask-image: url('./assets/illustrations/corner/corner-right-unified-2x.png');
   mask-image: url('./assets/illustrations/corner/corner-right-unified-2x.png');
+}
+
+.reviewer-corner-glyph--right-base {
+  -webkit-mask-position: right bottom;
+  mask-position: right bottom;
+  -webkit-mask-image: url('./assets/illustrations/corner/corner-right-base-unified-2x.png');
+  mask-image: url('./assets/illustrations/corner/corner-right-base-unified-2x.png');
+}
+
+.reviewer-corner-glyph--right-sprout {
+  -webkit-mask-position: right bottom;
+  mask-position: right bottom;
+  -webkit-mask-image: url('./assets/illustrations/corner/corner-right-sprout-unified-2x.png');
+  mask-image: url('./assets/illustrations/corner/corner-right-sprout-unified-2x.png');
+  transform-origin: 51.79% 28.13%;
+}
+
+.reviewer-corner-glyph--right-tail {
+  -webkit-mask-position: right bottom;
+  mask-position: right bottom;
+  -webkit-mask-image: url('./assets/illustrations/corner/corner-right-tail-unified-2x.png');
+  mask-image: url('./assets/illustrations/corner/corner-right-tail-unified-2x.png');
+  transform-origin: 80.36% 62.05%;
 }
 
 [dir='rtl'] .reviewer-corner-glyph {
@@ -1614,6 +2031,39 @@ ruby rt {
     );
   }
 
+  .greeting-watermark-glyph--base {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-base-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-base-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-base-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-base-unified-2x.png') 2x
+    );
+  }
+
+  .greeting-watermark-glyph--hourglass {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-hourglass-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-hourglass-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-hourglass-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-hourglass-unified-2x.png') 2x
+    );
+  }
+
+  .greeting-watermark-glyph--sprout {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-sprout-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-sprout-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-sprout-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-sprout-unified-2x.png') 2x
+    );
+  }
+
   .greeting-watermark-glyph--done {
     -webkit-mask-image: image-set(
       url('./assets/illustrations/greeting/greeting-done-unified-1x.png') 1x,
@@ -1625,7 +2075,96 @@ ruby rt {
     );
   }
 
-  .greeting-watermark-glyph--syncing {
+  .greeting-watermark-glyph--done-base {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-done-base-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-done-base-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-done-base-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-done-base-unified-2x.png') 2x
+    );
+  }
+
+  .greeting-watermark-glyph--done-hourglass {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-done-hourglass-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-done-hourglass-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-done-hourglass-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-done-hourglass-unified-2x.png') 2x
+    );
+  }
+
+  .greeting-watermark-glyph--done-sprout {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-done-sprout-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-done-sprout-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-done-sprout-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-done-sprout-unified-2x.png') 2x
+    );
+  }
+
+  .greeting-watermark-glyph--done-steam {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-done-steam-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-done-steam-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-done-steam-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-done-steam-unified-2x.png') 2x
+    );
+  }
+
+  .greeting-watermark-glyph--done-stars {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-done-stars-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-done-stars-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-done-stars-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-done-stars-unified-2x.png') 2x
+    );
+  }
+
+  .greeting-watermark-glyph--dizzy-base {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-dizzy-base-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-dizzy-base-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-dizzy-base-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-dizzy-base-unified-2x.png') 2x
+    );
+  }
+
+  .greeting-watermark-glyph--dizzy-eye-l {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-dizzy-eye-l-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-dizzy-eye-l-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-dizzy-eye-l-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-dizzy-eye-l-unified-2x.png') 2x
+    );
+  }
+
+  .greeting-watermark-glyph--dizzy-eye-r {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-dizzy-eye-r-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-dizzy-eye-r-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/greeting/greeting-dizzy-eye-r-unified-1x.png') 1x,
+      url('./assets/illustrations/greeting/greeting-dizzy-eye-r-unified-2x.png') 2x
+    );
+  }
+
+  .greeting-watermark-glyph--syncing,
+  .greeting-watermark-glyph--poke-flip {
     -webkit-mask-image: image-set(
       url('./assets/illustrations/greeting/greeting-syncing-unified-1x.png') 1x,
       url('./assets/illustrations/greeting/greeting-syncing-unified-2x.png') 2x
@@ -1647,6 +2186,83 @@ ruby rt {
     );
   }
 
+  .reviewer-corner-glyph--left-base {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-base-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-base-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-base-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-base-unified-2x.png') 2x
+    );
+  }
+
+  .reviewer-corner-glyph--left-cat {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-cat-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-cat-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-cat-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-cat-unified-2x.png') 2x
+    );
+  }
+
+  .reviewer-corner-glyph--left-eyes {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-eyes-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-eyes-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-eyes-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-eyes-unified-2x.png') 2x
+    );
+  }
+
+  .reviewer-corner-glyph--left-eyes-closed {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-eyes-closed-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-eyes-closed-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-eyes-closed-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-eyes-closed-unified-2x.png') 2x
+    );
+  }
+
+  .reviewer-corner-glyph--left-eyes-happy {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-eyes-happy-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-eyes-happy-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-eyes-happy-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-eyes-happy-unified-2x.png') 2x
+    );
+  }
+
+  .reviewer-corner-glyph--left-tail {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-tail-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-tail-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-tail-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-tail-unified-2x.png') 2x
+    );
+  }
+
+  .reviewer-corner-glyph--left-pencil {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-pencil-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-pencil-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/corner/corner-left-pencil-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-left-pencil-unified-2x.png') 2x
+    );
+  }
+
   .reviewer-corner-glyph--right {
     -webkit-mask-image: image-set(
       url('./assets/illustrations/corner/corner-right-unified-1x.png') 1x,
@@ -1655,6 +2271,39 @@ ruby rt {
     mask-image: image-set(
       url('./assets/illustrations/corner/corner-right-unified-1x.png') 1x,
       url('./assets/illustrations/corner/corner-right-unified-2x.png') 2x
+    );
+  }
+
+  .reviewer-corner-glyph--right-base {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/corner/corner-right-base-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-right-base-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/corner/corner-right-base-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-right-base-unified-2x.png') 2x
+    );
+  }
+
+  .reviewer-corner-glyph--right-sprout {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/corner/corner-right-sprout-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-right-sprout-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/corner/corner-right-sprout-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-right-sprout-unified-2x.png') 2x
+    );
+  }
+
+  .reviewer-corner-glyph--right-tail {
+    -webkit-mask-image: image-set(
+      url('./assets/illustrations/corner/corner-right-tail-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-right-tail-unified-2x.png') 2x
+    );
+    mask-image: image-set(
+      url('./assets/illustrations/corner/corner-right-tail-unified-1x.png') 1x,
+      url('./assets/illustrations/corner/corner-right-tail-unified-2x.png') 2x
     );
   }
 
@@ -1986,25 +2635,36 @@ ruby rt {
    Unified Motion Keyframes & Animation Utilities (A2, A3, A5)
    ============================================================================ */
 
-/* Shimmer loading animation for skeleton states */
-@keyframes skeleton-shimmer {
+/* GPU-composited shimmer loading animation for skeleton states (runs on compositor thread even when Qt main thread is busy) */
+@keyframes skeleton-shimmer-slide {
   0% {
-    background-position: -200% 0;
+    transform: translate3d(-100%, 0, 0);
   }
   100% {
-    background-position: 200% 0;
+    transform: translate3d(100%, 0, 0);
   }
 }
 
 .animate-skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(142, 142, 147, 0.09);
+}
+
+.animate-skeleton-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
   background: linear-gradient(
     90deg,
-    rgba(142, 142, 147, 0.08) 25%,
-    rgba(var(--brand-rgb), 0.14) 50%,
-    rgba(142, 142, 147, 0.08) 75%
+    transparent 0%,
+    rgba(var(--brand-rgb), 0.15) 50%,
+    transparent 100%
   );
-  background-size: 200% 100%;
-  animation: skeleton-shimmer var(--dur-shimmer) infinite linear;
+  transform: translate3d(-100%, 0, 0);
+  will-change: transform;
+  animation: skeleton-shimmer-slide var(--dur-shimmer) infinite linear;
+  pointer-events: none;
 }
 
 .animate-draw-check {
@@ -3218,6 +3878,11 @@ html.zen-vt-exiting::view-transition-new(root) {
   .animate-skeleton-shimmer {
     animation: none !important;
     background: rgba(142, 142, 147, 0.12);
+  }
+
+  .animate-skeleton-shimmer::after {
+    animation: none !important;
+    display: none;
   }
 
   .animate-in,
@@ -5872,7 +6537,7 @@ html.zen-vt-exiting::view-transition-new(root) {
 }
 
 .dashboard-date-row:hover .dashboard-goal-empty-trigger,
-.dashboard-date-row:focus-within .dashboard-goal-empty-trigger {
+.dashboard-date-row:has(:focus-visible) .dashboard-goal-empty-trigger {
   opacity: 1;
   pointer-events: auto;
   border-color: var(--border-subtle);
@@ -5897,6 +6562,61 @@ html.zen-vt-exiting::view-transition-new(root) {
 .dashboard-goal-empty-trigger:focus-visible {
   outline: 2px solid var(--brand-text);
   outline-offset: 2px;
+}
+
+.dashboard-goal-empty-trigger[data-discovery='true'] {
+  opacity: 1;
+  pointer-events: auto;
+  border-color: var(--border-subtle);
+  background-color: color-mix(in oklab, var(--bg-card) 82%, transparent);
+  color: var(--text-secondary);
+}
+
+.dashboard-goal-discovery-dot {
+  position: relative;
+  display: inline-block;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 9999px;
+  background-color: var(--status-danger);
+  flex-shrink: 0;
+  margin-inline-start: 0.125rem;
+}
+
+.dashboard-goal-discovery-dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background-color: var(--status-danger);
+  opacity: 0;
+  pointer-events: none;
+  animation: goal-discovery-pulse 2.2s var(--ease-out) 0.4s 2 forwards;
+}
+
+@keyframes goal-discovery-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.5;
+  }
+  70%,
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-goal-discovery-dot::after {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .dashboard-goal-discovery-dot {
+    background-color: Highlight;
+  }
 }
 
 /* Study Goals Native Dialog — Top-Layer Safe, Zero Backdrop Blur */
@@ -12361,6 +13081,78 @@ dialog.avatar-crop-dialog[open]::backdrop {
   border-radius: 4px;
 }
 
+.reviewer-volume-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.reviewer-volume-slider:disabled {
+  cursor: not-allowed;
+}
+
+.reviewer-volume-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--brand) 0%,
+    var(--brand) var(--vol-pct, 60%),
+    color-mix(in srgb, var(--text-primary) 13%, transparent) var(--vol-pct, 60%),
+    color-mix(in srgb, var(--text-primary) 13%, transparent) 100%
+  );
+}
+
+[dir="rtl"] .reviewer-volume-slider::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    to left,
+    var(--brand) 0%,
+    var(--brand) var(--vol-pct, 60%),
+    color-mix(in srgb, var(--text-primary) 13%, transparent) var(--vol-pct, 60%),
+    color-mix(in srgb, var(--text-primary) 13%, transparent) 100%
+  );
+}
+
+.reviewer-volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border-radius: 9999px;
+  background-color: var(--bg-card);
+  border: 2px solid var(--brand);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .reviewer-volume-slider:not(:disabled):hover::-webkit-slider-thumb {
+    transform: scale(1.14);
+  }
+}
+
+.reviewer-volume-slider:not(:disabled):active::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+.reviewer-volume-slider:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reviewer-volume-slider::-webkit-slider-thumb {
+    transition: none;
+  }
+}
+
 .zen-volume-value {
   min-width: 30px;
   text-align: end;
@@ -13366,6 +14158,231 @@ dialog.avatar-crop-dialog[open]::backdrop {
 
   .deck-drag-handle:focus-visible,
   .deck-reset-order-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+/* ============================================================
+   Single Choice & Multiple Choice Review Cards (Track A Native)
+   Follows docs/DESIGN_SYSTEM.md §5.4 (no blur, no transition-all,
+   steady transform: none, forced-colors & RTL logical properties).
+   ============================================================ */
+.mcq-mode-pill {
+  background-color: var(--brand-soft);
+  color: var(--brand-text);
+}
+
+.mcq-option {
+  background-color: var(--bg-card);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+  cursor: pointer;
+  transform: none;
+  transition:
+    background-color var(--dur-fast) var(--ease-std),
+    border-color var(--dur-fast) var(--ease-std),
+    color var(--dur-fast) var(--ease-std),
+    opacity var(--dur-fast) var(--ease-std),
+    box-shadow var(--dur-fast) var(--ease-std);
+}
+
+.mcq-option:disabled {
+  cursor: default;
+}
+
+.mcq-option:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .mcq-option:not(:disabled):hover {
+    border-color: var(--brand-border);
+    background-color: var(--brand-surface);
+  }
+  .dark .mcq-option:not(:disabled):hover {
+    background-color: rgba(var(--brand-rgb), 0.14);
+  }
+}
+
+.mcq-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1.625rem;
+  block-size: 1.625rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  transition:
+    background-color var(--dur-fast) var(--ease-std),
+    border-color var(--dur-fast) var(--ease-std),
+    color var(--dur-fast) var(--ease-std);
+}
+
+.mcq-kbd {
+  background-color: var(--tooltip-kbd-bg);
+  border: 1px solid var(--tooltip-kbd-border);
+  color: var(--tooltip-kbd-text);
+}
+
+.mcq-option-selected {
+  border-color: var(--brand);
+  background-color: var(--brand-soft);
+}
+
+.dark .mcq-option-selected {
+  background-color: rgba(var(--brand-rgb), 0.18);
+}
+
+.mcq-option-selected .mcq-badge {
+  background-color: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
+}
+
+.mcq-option-correct {
+  border-color: var(--status-success);
+  background-color: var(--status-success-soft);
+}
+
+.dark .mcq-option-correct {
+  background-color: rgba(47, 148, 97, 0.16);
+}
+
+.mcq-option-correct .mcq-badge {
+  background-color: var(--status-success);
+  border-color: var(--status-success);
+  color: #ffffff;
+}
+
+.mcq-option-wrong {
+  border-color: var(--status-danger);
+  background-color: var(--status-danger-soft);
+}
+
+.dark .mcq-option-wrong {
+  background-color: rgba(212, 72, 84, 0.16);
+}
+
+.mcq-option-wrong .mcq-badge {
+  background-color: var(--status-danger);
+  border-color: var(--status-danger);
+  color: #ffffff;
+}
+
+.mcq-option-missed {
+  border-color: var(--status-warning);
+  background-color: var(--status-warning-soft);
+}
+
+.dark .mcq-option-missed {
+  background-color: rgba(204, 122, 37, 0.16);
+}
+
+.mcq-option-missed .mcq-badge {
+  background-color: var(--status-warning);
+  border-color: var(--status-warning);
+  color: #ffffff;
+}
+
+.mcq-correct-pill {
+  background-color: var(--status-success-soft);
+  color: var(--status-success-text);
+  border: 1px solid var(--status-success);
+}
+
+.mcq-missed-pill {
+  background-color: var(--status-warning-soft);
+  color: var(--status-warning-text);
+  border: 1px solid var(--status-warning);
+}
+
+.mcq-option-dimmed {
+  opacity: 0.62;
+}
+
+.mcq-confirm-btn {
+  background-color: var(--brand);
+  color: #ffffff;
+  transition: background-color var(--dur-fast) var(--ease-std), opacity var(--dur-fast) var(--ease-std);
+}
+
+.mcq-confirm-btn:hover:not(:disabled) {
+  background-color: var(--brand-hover);
+}
+
+.mcq-confirm-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.mcq-outcome-correct {
+  background-color: var(--status-success-soft);
+  border-color: var(--status-success);
+  color: var(--status-success-text);
+}
+
+.dark .mcq-outcome-correct {
+  background-color: rgba(47, 148, 97, 0.14);
+}
+
+.mcq-outcome-wrong {
+  background-color: var(--status-danger-soft);
+  border-color: var(--status-danger);
+  color: var(--status-danger-text);
+}
+
+.dark .mcq-outcome-wrong {
+  background-color: rgba(212, 72, 84, 0.14);
+}
+
+.mcq-explanation {
+  background-color: var(--bg-subtle);
+  border-color: var(--border-subtle);
+  border-inline-start: 3px solid var(--brand);
+}
+
+/* Calm FSRS recommendation highlight ring on rating CTA (no layout shift, no bounce) */
+.reviewer-cta-recommended {
+  box-shadow:
+    0 0 0 2px var(--brand),
+    0 0 0 4px rgba(var(--brand-rgb), 0.18);
+}
+
+.dark .reviewer-cta-recommended {
+  box-shadow:
+    0 0 0 2px var(--brand),
+    0 0 0 4px rgba(var(--brand-rgb), 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcq-option,
+  .mcq-badge,
+  .mcq-confirm-btn {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .mcq-option {
+    border: 1px solid ButtonText;
+  }
+  .mcq-option-selected,
+  .mcq-option-correct,
+  .mcq-option-wrong,
+  .mcq-option-missed,
+  .reviewer-cta-recommended {
+    border-width: 2px;
+    border-color: Highlight;
+  }
+  .mcq-option:focus-visible,
+  .mcq-confirm-btn:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }

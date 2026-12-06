@@ -196,3 +196,14 @@ export PATH="$HOME/Library/Application Support/AnkiProgramFiles/.venv/bin:/opt/h
 - [ ] 全套 5 层门禁（`lint` / `build_ankiaddon.py` / `tests/frontend/run.mjs` / `test_frontend_bundle.mjs` / `unittest` / `gate.sh --with-project`）全部通过。
 - [ ] `git status` 确认无 `config.json`、`meta.json`、`user_files/` 等用户运行时隐私文件混入。
 - [ ] macOS 与 Windows（参考 [`tests/WINDOWS_HANDOFF.md`](../tests/WINDOWS_HANDOFF.md)）核心流程验证通过后，再上传 `anki_modern_os-v<version>.ankiaddon` 至 AnkiWeb（`1071937836`）。
+
+---
+
+## 7. 同构选择题模板与 AI 批量制卡 Skill 架构
+
+- **同构题型引擎**（[`bridge/mcq_notetype.py`](../bridge/mcq_notetype.py)）：
+  - 统一 `Question / Options / Answer / Explanation` 四字段，模板自带零依赖跨端 HTML/CSS/JS（含 `.nightMode` 适配）及 Track A 结构化解析；应用内通过 `col.models.new()` + `col.models.add()`（保持 `id == 0` 交由 Anki Rust 后端分配新 ID，杜绝 `add_notetype_legacy` panic）幂等创建 `Anki Studio Single Choice` / `Anki Studio Multiple Choice`，外部 `.apkg` 编译器固定使用确定性 ID `1795790001` / `1795790002` 以确保多次 AI 导包零重复合并。
+  - 相关偏好项：`mcq_shuffle_options`（默认 `true`，兜底选项「以上皆是/都不对」置底）与 `review_feedback_sound`（默认 `false`）。
+- **零依赖 `.apkg` 编译器与可携 Skill**（[`skills/anki-studio-card-maker/`](../skills/anki-studio-card-maker/) / [`bridge/apkg_compiler.py`](../bridge/apkg_compiler.py) / [`bridge/ai_skill_bundle.py`](../bridge/ai_skill_bundle.py)）：
+  - `skills/anki-studio-card-maker/scripts/build_apkg.py` 与 `bridge/apkg_compiler.py` 保持字节一致（受单测守卫），纯 Python 标准库将 JSON 编译为含 `collection.anki2` 与媒体的 `.apkg`，支持 `single_choice` / `multiple_choice` / `basic` / `reversed` / `cloze` 与 `::` 子牌组。
+  - 路由动作 `ensure_mcq_notetypes` 幂等初始化模板；`export_ai_card_skill` 已加入前端 `NO_TIMEOUT_ACTIONS`，通过原生 `QFileDialog` 导出 `anki-studio-card-maker.zip`。

@@ -61,6 +61,7 @@ from .media_utils import (
     style_native_cloze_spans,
     wrap_card_with_styles,
 )
+from .mcq_notetype import detect_mcq_mode, parse_mcq_fields
 
 _DYNAMIC_SCRIPT_LOADER_RE = re.compile(
     r"""createElement\s*\(\s*['"]script['"]\s*\)""",
@@ -1116,9 +1117,29 @@ class ReviewService:
                 tags.append(SoundOrVideoTag(filename=tok))
         return tags
 
+    @staticmethod
+    def apply_native_audio_volume(volume_pct: int) -> bool:
+        """Applies 0-100 playback volume to Anki's native mpv player when available."""
+        clamped = max(0, min(100, int(volume_pct)))
+        try:
+            import aqt.sound
+
+            mpv = getattr(aqt.sound, "mpvManager", None)
+            if mpv is not None and callable(getattr(mpv, "set_property", None)):
+                mpv.set_property("volume", clamped)
+                return True
+        except Exception:
+            pass
+        return False
+
     def play_audio(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Plays one or more audio files (and native ``TTSTag`` tokens) via aqt.sound."""
         payload = data or {}
+        if "volume" in payload and payload.get("volume") is not None:
+            try:
+                self.apply_native_audio_volume(int(round(float(payload["volume"]))))
+            except (TypeError, ValueError):
+                pass
         raw_list = payload.get("filenames")
         filenames: List[str] = []
         if isinstance(raw_list, list):
@@ -2026,15 +2047,33 @@ class ReviewService:
                 if model_meta_cache is not None:
                     model_meta_cache["needs_script_shim"] = needs_script_shim
 
-            needs_sandbox = bool(
-                (
-                    needs_script_shim
-                    or self._question_hides_body_without_script(raw_q_text)
-                    or script_renders_empty_front
-                    or bool(sandbox_render.head_html)
-                    or has_opaque_ciphertext_field
+            mcq_mode = None if io_front else detect_mcq_mode(model)
+            mcq_payload = (
+                parse_mcq_fields(
+                    fields_dict,
+                    mcq_mode,
+                    media_dir=media_dir,
+                    resolve_rich_fn=lambda raw_frag, mdir: self._resolve_rich_html_and_audio(
+                        raw_frag, mdir, is_question_side=False
+                    ),
                 )
-                and (sandbox_render.question or sandbox_render.answer)
+                if mcq_mode
+                else None
+            )
+
+            needs_sandbox = (
+                False
+                if mcq_payload is not None
+                else bool(
+                    (
+                        needs_script_shim
+                        or self._question_hides_body_without_script(raw_q_text)
+                        or script_renders_empty_front
+                        or bool(sandbox_render.head_html)
+                        or has_opaque_ciphertext_field
+                    )
+                    and (sandbox_render.question or sandbox_render.answer)
+                )
             )
 
             front_plain_out = parsed["frontPlain"]
@@ -2121,6 +2160,7 @@ class ReviewService:
                 "sandboxMediaBaseUrl": http_base_url,
                 "sandboxPreloadScripts": sandbox_preload_scripts,
                 "needsSandbox": needs_sandbox,
+                **({"mcq": mcq_payload} if mcq_payload is not None else {}),
                 "audioFiles": all_audio,
                 "frontAudioFiles": front_audio_files,
                 "backAudioFiles": back_audio_files,
@@ -2278,13 +2318,6 @@ class ReviewService:
         card = col.get_card(card_id)
         try:
             from anki.scheduler.v3 import CardAnswer
-            # Anki 26 的 build_answer 会读 card.timer_started 计算答题耗时；
-            # 没启动计时器时该值为 None，cards.py 的 time_taken 会直接抛
-            # TypeError: unsupported operand type(s) for -: 'float' and 'NoneType'，
-            # 结果是每次答题都静默失败、卡片从队列消失却没有 revlog。
-            if hasattr(card, "start_timer"):
-                card.start_timer()
-            states = col._backend.get_scheduling_states(card.id)
             rating_map = {
                 1: CardAnswer.AGAIN,
                 2: CardAnswer.HARD,
@@ -2292,9 +2325,31 @@ class ReviewService:
                 4: CardAnswer.EASY,
             }
             native_rating = rating_map.get(ease, CardAnswer.GOOD)
-            answer = col.sched.build_answer(card=card, states=states, rating=native_rating)
-            answer.milliseconds_taken = min(max(elapsed_ms, 500), 60000)
-            col.sched.answer_card(answer)
+
+            # Anki 26 的 build_answer 会读 card.timer_started 计算答题耗时；
+            # 没启动计时器时该值为 None，cards.py 的 time_taken 会直接抛 TypeError。
+            def _build_and_submit(target_card: Any) -> None:
+                if hasattr(target_card, "start_timer"):
+                    target_card.start_timer()
+                states = col._backend.get_scheduling_states(target_card.id)
+                answer = col.sched.build_answer(card=target_card, states=states, rating=native_rating)
+                answer.milliseconds_taken = min(max(elapsed_ms, 500), 60000)
+                col.sched.answer_card(answer)
+
+            try:
+                _build_and_submit(card)
+            except Exception as first_err:
+                # Anki v3 Rust scheduler caches the queue from `get_queued_cards()` and rejects
+                # out-of-order answers (e.g. after 30m Skip, custom/snoozed order, or a learning
+                # step becoming due mid-batch) with `InvalidInput("not at top of queue")`, which
+                # also clears the stale cached queue. Compensate `sched.reps` and retry once with
+                # fresh scheduling states so the official FSRS answer & revlog are recorded cleanly.
+                if "not at top of queue" not in str(first_err).lower():
+                    raise
+                if hasattr(col.sched, "reps") and isinstance(getattr(col.sched, "reps", None), int) and col.sched.reps > 0:
+                    col.sched.reps -= 1
+                fresh_card = col.get_card(card_id)
+                _build_and_submit(fresh_card)
         except Exception as e:
             # Never report a rating as recorded when the native scheduler failed:
             # the card would silently vanish from the queue without a revlog row.

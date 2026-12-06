@@ -283,7 +283,6 @@ export const OnboardingModal: React.FC = () => {
   ];
 
   const activeAccentName = t(`accentName_${accentColor}` as TranslationKey);
-  const activePaperName = t(`accentAtmoPaper_${accentColor}` as TranslationKey);
   const isMac = envInfo.platform === 'mac';
 
   return (
@@ -532,9 +531,7 @@ export const OnboardingModal: React.FC = () => {
                       {ACCENT_COLOR_LIST.map((a, swatchIdx) => {
                         const active = accentColor === a.id;
                         const modeScale = isDark ? a.dark : a.light;
-                        const fullLabel = t(`accentName_${a.id}` as TranslationKey);
-                        const paperLabel = t(`accentAtmoPaper_${a.id}` as TranslationKey);
-                        const tooltipText = `${fullLabel} · ${paperLabel}`;
+                        const tooltipText = t(`accentName_${a.id}` as TranslationKey);
                         return (
                           <Tooltip key={a.id} variant="compact" content={tooltipText}>
                             <button
@@ -657,7 +654,7 @@ export const OnboardingModal: React.FC = () => {
                     </span>
                     <span className="onboarding-preview-chrome-meta">
                       {slide.id === 'atmosphere'
-                        ? `${activeAccentName} · ${activePaperName}`
+                        ? activeAccentName
                         : answerButtonMode === 'binary'
                         ? t('answerButtonsBinary')
                         : t('answerButtonsFour')}

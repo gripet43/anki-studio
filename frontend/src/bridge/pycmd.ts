@@ -518,6 +518,16 @@ export interface UserPreferences {
   reviewSwipeLeftAction?: ReviewSwipeAction;
   /** 翻面后双指右滑对应的评分动作（默认 good）。 */
   reviewSwipeRightAction?: ReviewSwipeAction;
+  /** 选择题选项随机打乱（默认开启；"以上皆是/都不对"固定置底）。 */
+  mcqShuffleOptions?: boolean;
+  /** 卡片音频播放音量（0–100，默认 100）。 */
+  cardAudioVolume?: number;
+  /** 答题对错轻提示音效开关（默认关闭；禅模式下保持静音）。 */
+  reviewFeedbackSound?: boolean;
+  /** 学习提示音音量（0–100，默认 60）。 */
+  reviewFeedbackSoundVolume?: number;
+  /** 评分后显示顶部提示开关（默认开启；禅模式下保持静默）。 */
+  showReviewRatingToast?: boolean;
   /** 禅模式音效开关（默认开启）。 */
   zenSoundEnabled?: boolean;
   /** 禅模式音效音量（0–1，默认 0.5）。 */
@@ -532,6 +542,8 @@ export interface UserPreferences {
   lastSeenWhatsNewId?: string;
   /** 首次打开新手引导（Onboarding）完成状态（全局：'' / 'pending' / 'legacy' / 'v1'）。 */
   onboardingCompletedId?: string;
+  /** 当前 Profile 是否已见过首页倒计时一次性发现小红点（按 Profile 隔离持久化）。 */
+  studyGoalHintSeen?: boolean;
 }
 
 export interface SafetyWarning {
@@ -634,6 +646,15 @@ export interface StudyGoalsSnapshot {
   goals: StudyGoalItem[];
 }
 
+export interface StartupSyncState {
+  inProgress: boolean;
+  autoSyncExpected: boolean;
+  collectionReady?: boolean;
+  completed: boolean;
+  completedOk: boolean;
+  completedAt: number;
+}
+
 export interface DashboardData {
   userName: string;
   profileName?: string;
@@ -642,6 +663,7 @@ export interface DashboardData {
   dayBoundary?: DayBoundaryInfo;
   synced: boolean;
   syncedAt?: number;
+  startupSync?: StartupSyncState;
   language?: string;
   envInfo?: EnvInfo;
   preferences?: UserPreferences;
@@ -765,6 +787,23 @@ export interface ReviewCardItem {
     easy: string;
   };
   history: ReviewHistoryEntry[];
+  /** 选择题结构化元数据（单选/多选模板由 Track A 原生交互组件渲染）。 */
+  mcq?: McqCardData;
+}
+
+export interface McqOptionItem {
+  index: number;
+  html: string;
+  plain: string;
+  anchorLast: boolean;
+}
+
+export interface McqCardData {
+  mode: 'single' | 'multiple';
+  questionHtml: string;
+  options: McqOptionItem[];
+  correctIndices: number[];
+  explanationHtml: string;
 }
 
 export interface SandboxFontSpec {
@@ -973,6 +1012,7 @@ const NO_TIMEOUT_ACTIONS = new Set([
   'set_vacation',
   'rescue_backlog',
   'save_share_card_png',
+  'export_ai_card_skill',
 ]);
 
 export function isAnkiNativeEnv(): boolean {

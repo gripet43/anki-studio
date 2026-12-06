@@ -36,7 +36,15 @@ import {
 } from '../../../frontend/src/components/common/ThemeIllustrations';
 import { ACCENT_COLOR_LIST, defaultShowIllustrationsForAccent } from '../../../frontend/src/utils/themeTokens';
 import { translate } from '../../../frontend/src/i18n/translations';
-import { getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
+import { appActions, getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
+import {
+  resetReviewFeedbackAudioCache,
+  REVIEW_COMPLETE_SOUND_URL,
+  REVIEW_CORRECT_SOUND_URL,
+  REVIEW_FEEDBACK_AUDIO_VOLUME,
+  REVIEW_WRONG_SOUND_URL,
+  setReviewFeedbackAudioVolume,
+} from '../../../frontend/src/utils/reviewFeedbackAudio';
 import {
   ChartTooltipContent,
   ChartTooltipPortal,
@@ -552,9 +560,9 @@ test('showIllustrations=false suppresses all theme illustrations and appearance 
       'theme color swatches must not leak obsolete v1.6.0 per-theme illustration pack names'
     );
     ok(
-      modalHtml.includes('aria-label="Linear 靛蓝 · 净白默认画布"') &&
-        modalHtml.includes('aria-label="北欧青碧 · 清岚淡青和纸"'),
-      'theme color swatches should expose current color + paper canvas descriptions'
+      modalHtml.includes('aria-label="经典蓝"') &&
+        modalHtml.includes('aria-label="青瓷绿"'),
+      'theme color swatches should expose concise color names'
     );
   } finally {
     setAppState({
@@ -1293,5 +1301,343 @@ test('StatsView renders minimal headers, SVG retention spline, proportional bars
     });
   }
 });
+
+test('showReviewRatingToast preference controls post-rating toast in normal review while Zen Mode stays silent', () => {
+  const prev = getAppState();
+  const prevWindow = (globalThis as any).window;
+  const sampleCards = [
+    {
+      id: '9001',
+      noteId: '9001',
+      deckId: '1',
+      deckName: 'Test Deck',
+      fullDeckName: 'Test Deck',
+      front: 'Q1',
+      reading: '',
+      meaning: 'A1',
+      etymology: '',
+      example: '',
+      extraHint: '',
+      frontHtml: 'Q1',
+      backHtml: 'A1',
+      fields: { Front: 'Q1', Back: 'A1' },
+      tags: [],
+      reps: 1,
+      lapses: 0,
+      intervalDays: 1,
+      stability: 1,
+      difficulty: 5,
+      lastReviewText: '',
+      suspended: false,
+      flags: 0,
+      predictions: { again: '1m', hard: '6m', good: '10m', easy: '4d' },
+      history: [],
+    },
+    {
+      id: '9002',
+      noteId: '9002',
+      deckId: '1',
+      deckName: 'Test Deck',
+      fullDeckName: 'Test Deck',
+      front: 'Q2',
+      reading: '',
+      meaning: 'A2',
+      etymology: '',
+      example: '',
+      extraHint: '',
+      frontHtml: 'Q2',
+      backHtml: 'A2',
+      fields: { Front: 'Q2', Back: 'A2' },
+      tags: [],
+      reps: 1,
+      lapses: 0,
+      intervalDays: 1,
+      stability: 1,
+      difficulty: 5,
+      lastReviewText: '',
+      suspended: false,
+      flags: 0,
+      predictions: { again: '1m', hard: '6m', good: '10m', easy: '4d' },
+      history: [],
+    },
+  ];
+
+  try {
+    (globalThis as any).window = undefined;
+    setAppState({
+      resolvedLang: 'zh-CN',
+      settingsOpen: true,
+      settingsInitialTab: 'answer',
+      showReviewRatingToast: true,
+      toastMessage: null,
+      zenMode: false,
+      inReviewMode: true,
+      isSessionComplete: false,
+      isPreviewSession: false,
+      reviewQueue: sampleCards,
+      currentCardIndex: 0,
+      isCardFlipped: true,
+    });
+
+    const settingsHtml = render(React.createElement(SettingsModal));
+    ok(settingsHtml.includes('评分后显示提示'), 'Answer settings tab should render showReviewRatingToast toggle');
+    ok(
+      settingsHtml.includes('评分后在顶部显示评分与预计间隔；关闭后不再弹出提示。'),
+      'zh-CN description should be mode-agnostic for binary and four-button modes'
+    );
+
+    void appActions.answerCurrentCard(3);
+    ok(
+      typeof getAppState().toastMessage === 'string' && getAppState().toastMessage!.includes('10m'),
+      'grading with showReviewRatingToast=true should display interval toast'
+    );
+
+    setAppState({
+      showReviewRatingToast: false,
+      toastMessage: null,
+      reviewQueue: sampleCards,
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+
+    void appActions.answerCurrentCard(3);
+    equal(getAppState().toastMessage, null, 'grading with showReviewRatingToast=false must suppress rating toast');
+    equal(getAppState().currentCardIndex, 1, 'grading must still advance to next card when toast is hidden');
+
+    setAppState({
+      showReviewRatingToast: true,
+      zenMode: true,
+      toastMessage: null,
+      reviewQueue: sampleCards,
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+
+    void appActions.answerCurrentCard(3);
+    equal(getAppState().toastMessage, null, 'Zen Mode must remain silent even when showReviewRatingToast=true');
+  } finally {
+    (globalThis as any).window = prevWindow;
+    setAppState({
+      resolvedLang: prev.resolvedLang,
+      settingsOpen: prev.settingsOpen,
+      settingsInitialTab: prev.settingsInitialTab,
+      showReviewRatingToast: prev.showReviewRatingToast,
+      toastMessage: prev.toastMessage,
+      zenMode: prev.zenMode,
+      inReviewMode: prev.inReviewMode,
+      isSessionComplete: prev.isSessionComplete,
+      isPreviewSession: prev.isPreviewSession,
+      reviewQueue: prev.reviewQueue,
+      currentCardIndex: prev.currentCardIndex,
+      isCardFlipped: prev.isCardFlipped,
+      undoStack: prev.undoStack,
+      sessionStudiedCount: prev.sessionStudiedCount,
+      sessionCorrectCount: prev.sessionCorrectCount,
+    });
+  }
+});
+
+test('reviewFeedbackSound plays bundled WAV samples on normal card grading, skips built-in MCQ double-chime, and stays silent in Zen Mode', () => {
+  const prev = getAppState();
+  const prevWindow = (globalThis as any).window;
+  const playedUrls: string[] = [];
+  const playedVolumes: number[] = [];
+
+  class FakeAudio {
+    src: string;
+    preload = 'auto';
+    volume = 1;
+    currentTime = 0;
+    constructor(src: string) {
+      this.src = src;
+    }
+    pause() {}
+    play() {
+      playedUrls.push(this.src);
+      playedVolumes.push(this.volume);
+      return Promise.resolve();
+    }
+  }
+
+  const makeCard = (id: string, withMcq = false) =>
+    ({
+      id,
+      noteId: id,
+      deckId: '1',
+      deckName: 'Test Deck',
+      fullDeckName: 'Test Deck',
+      front: `Q-${id}`,
+      reading: '',
+      meaning: `A-${id}`,
+      etymology: '',
+      example: '',
+      extraHint: '',
+      frontHtml: `Q-${id}`,
+      backHtml: `A-${id}`,
+      fields: { Front: `Q-${id}`, Back: `A-${id}` },
+      tags: [],
+      reps: 1,
+      lapses: 0,
+      intervalDays: 1,
+      stability: 1,
+      difficulty: 5,
+      lastReviewText: '',
+      suspended: false,
+      flags: 0,
+      predictions: { again: '1m', hard: '6m', good: '10m', easy: '4d' },
+      history: [],
+      ...(withMcq
+        ? {
+            mcq: {
+              mode: 'single' as const,
+              questionHtml: 'Q',
+              options: [
+                { key: 'A', labelHtml: 'Opt A' },
+                { key: 'B', labelHtml: 'Opt B' },
+              ],
+              correctKeys: ['A'],
+              explanationHtml: '',
+            },
+          }
+        : {}),
+    }) as any;
+
+  try {
+    resetReviewFeedbackAudioCache();
+    (globalThis as any).window = { Audio: FakeAudio };
+
+    // 1. Normal card + reviewFeedbackSound=true + ease=3 (correct) -> review-correct.wav
+    playedUrls.length = 0;
+    setAppState({
+      reviewFeedbackSound: true,
+      zenMode: false,
+      inReviewMode: true,
+      isSessionComplete: false,
+      isPreviewSession: false,
+      reviewQueue: [makeCard('9101'), makeCard('9102')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedUrls.length, 1, 'grading remembered should trigger one audio play');
+    equal(playedUrls[0], REVIEW_CORRECT_SOUND_URL, 'grading remembered should play review-correct.wav');
+    equal(playedVolumes[0], REVIEW_FEEDBACK_AUDIO_VOLUME, 'feedback audio volume should be 0.51 (60% of 0.85)');
+
+    // 2. Normal card + reviewFeedbackSound=true + ease=1 (wrong/again) -> review-wrong.wav
+    playedUrls.length = 0;
+    setAppState({
+      reviewQueue: [makeCard('9103'), makeCard('9104')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(1);
+    equal(playedUrls.length, 1, 'grading again should trigger one audio play');
+    equal(playedUrls[0], REVIEW_WRONG_SOUND_URL, 'grading again should play review-wrong.wav');
+
+    // 3. Normal card + reviewFeedbackSound=false -> silent
+    playedUrls.length = 0;
+    setAppState({
+      reviewFeedbackSound: false,
+      reviewQueue: [makeCard('9105'), makeCard('9106')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedUrls.length, 0, 'grading with reviewFeedbackSound=false must stay silent');
+
+    // 4. Zen Mode + reviewFeedbackSound=true -> reviewFeedbackAudio must stay silent
+    playedUrls.length = 0;
+    setAppState({
+      reviewFeedbackSound: true,
+      zenMode: true,
+      zenSoundEnabled: false,
+      reviewQueue: [makeCard('9107'), makeCard('9108')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedUrls.length, 0, 'Zen Mode must never play reviewFeedbackSound');
+
+    // 5. Built-in MCQ card (not last) + reviewFeedbackSound=true -> answerCurrentCard must not double-chime
+    playedUrls.length = 0;
+    setAppState({
+      reviewFeedbackSound: true,
+      zenMode: false,
+      reviewQueue: [makeCard('9109', true), makeCard('9110')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedUrls.length, 0, 'built-in MCQ card must not double-chime during answerCurrentCard');
+
+    // 6. Final card completing deck -> plays review-complete.mp3 fanfare instead of normal chime
+    playedUrls.length = 0;
+    setAppState({
+      reviewFeedbackSound: true,
+      zenMode: false,
+      reviewQueue: [makeCard('9111')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+      isPreviewSession: true,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(getAppState().isSessionComplete, true, 'grading final card should complete session');
+    equal(playedUrls.length, 1, 'completing deck should trigger one completion fanfare');
+    equal(playedUrls[0], REVIEW_COMPLETE_SOUND_URL, 'completing deck should play review-complete.mp3');
+
+    // 7. Dynamic feedback volume scaling: 100% -> 0.85, 0% -> silent
+    playedUrls.length = 0;
+    playedVolumes.length = 0;
+    setReviewFeedbackAudioVolume(100);
+    setAppState({
+      reviewFeedbackSound: true,
+      zenMode: false,
+      reviewQueue: [makeCard('9112'), makeCard('9113')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedVolumes[0], 0.85, '100% feedback volume should restore 0.85 max gain');
+
+    playedUrls.length = 0;
+    setReviewFeedbackAudioVolume(0);
+    setAppState({
+      reviewQueue: [makeCard('9114'), makeCard('9115')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedUrls.length, 0, '0% feedback volume should stay silent');
+  } finally {
+    resetReviewFeedbackAudioCache();
+    (globalThis as any).window = prevWindow;
+    setAppState({
+      reviewFeedbackSound: prev.reviewFeedbackSound,
+      zenMode: prev.zenMode,
+      zenSoundEnabled: prev.zenSoundEnabled,
+      inReviewMode: prev.inReviewMode,
+      isSessionComplete: prev.isSessionComplete,
+      isPreviewSession: prev.isPreviewSession,
+      reviewQueue: prev.reviewQueue,
+      currentCardIndex: prev.currentCardIndex,
+      isCardFlipped: prev.isCardFlipped,
+      undoStack: prev.undoStack,
+      sessionStudiedCount: prev.sessionStudiedCount,
+      sessionCorrectCount: prev.sessionCorrectCount,
+      toastMessage: prev.toastMessage,
+    });
+  }
+});
+
+
 
 

@@ -56,6 +56,7 @@ PRIVATE_CONFIG_KEYS = {
     "last_sync_checked_map",
     "sandbox_notetype_ids",
     "study_goals",
+    "study_goal_hint_seen",
     "profile_states",
     "_legacy_unscoped_profile_state",
 }

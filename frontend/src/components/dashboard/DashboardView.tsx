@@ -89,6 +89,8 @@ export const DashboardView: React.FC = () => {
     resolvedLang,
     showShortcutHints,
     showIllustrations,
+    studyGoalHintSeen,
+    onboardingModalOpen,
   } = useAppStore();
 
   const isSyncPending = isInitialSyncing || syncing;
@@ -575,18 +577,34 @@ export const DashboardView: React.FC = () => {
                         </HoverCard>
                       </>
                     );
-                  })() : (
-                    <button
-                      type="button"
-                      tabIndex={isSyncPending || syncJustFinished ? -1 : undefined}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={() => appActions.openStudyGoalsModal(null, 'create')}
-                      aria-label={t('studyGoalAddTriggerAria')}
-                      className="dashboard-goal-empty-trigger"
-                    >
-                      {t('studyGoalAddInlineBtn')}
-                    </button>
-                  )
+                  })() : (() => {
+                    const showStudyGoalDiscoveryDot =
+                      !studyGoalHintSeen &&
+                      studyGoalsList.length === 0 &&
+                      !isSyncPending &&
+                      !syncJustFinished &&
+                      !isVacationActive &&
+                      !onboardingModalOpen;
+                    return (
+                      <button
+                        type="button"
+                        tabIndex={isSyncPending || syncJustFinished ? -1 : undefined}
+                        data-discovery={showStudyGoalDiscoveryDot ? 'true' : undefined}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          appActions.openStudyGoalsModal(null, 'create');
+                        }}
+                        aria-label={t('studyGoalAddTriggerAria')}
+                        className="dashboard-goal-empty-trigger"
+                      >
+                        <span>{t('studyGoalAddInlineBtn')}</span>
+                        {showStudyGoalDiscoveryDot && (
+                          <span aria-hidden="true" className="dashboard-goal-discovery-dot" />
+                        )}
+                      </button>
+                    );
+                  })()
                 )}
               </div>
 
@@ -594,7 +612,7 @@ export const DashboardView: React.FC = () => {
                 <div className="col-start-1 row-start-1 flex items-center gap-2 min-w-0">
                   <span className="w-2 h-2 rounded-full bg-[var(--status-warning)] motion-safe:animate-ping shrink-0" />
                   <span className="text-[12px] font-medium text-[var(--status-warning)] tracking-tight truncate">
-                    {syncing ? t('syncingAnkiWebAria') : t('loadingLocalCollection')}
+                    {t('syncingAnkiWebAria')}
                   </span>
                 </div>
               ) : syncJustFinished ? (
@@ -929,9 +947,7 @@ export const DashboardView: React.FC = () => {
                   repositionKey={`${isSyncPending}-${isVacationActive}-${completed}-${totalWorkload}-${vacRemaining}`}
                   content={
                     isSyncPending
-                      ? syncing
-                        ? t('syncingAnkiWebAria')
-                        : t('loadingLocalCollection')
+                      ? t('syncingAnkiWebAria')
                       : isVacationActive
                       ? `${t('vacationActiveBadge')} · ${vacRemaining}/${vacDays} ${t('daysUnit')}`
                       : t('todayProgressTooltip', {
@@ -1683,19 +1699,23 @@ export const DashboardView: React.FC = () => {
                     </div>
                   </div>
                   <div className="dashboard-heatmap-viewport my-3">
-                    <div className="dashboard-heatmap-content">
+                    <div className="dashboard-heatmap-content relative overflow-hidden rounded-lg">
                       <div dir="ltr" className="flex items-center justify-between gap-1.5">
                         {Array.from({ length: 26 }).map((_, colIdx) => (
                           <div key={colIdx} className="flex flex-col gap-[7px]">
                             {Array.from({ length: 7 }).map((__, rowIdx) => (
                               <div
                                 key={rowIdx}
-                                className="dashboard-heatmap-cell w-[11px] h-[11px] sm:w-[12px] sm:h-[12px] animate-skeleton-shimmer opacity-40"
+                                className="dashboard-heatmap-cell w-[11px] h-[11px] sm:w-[12px] sm:h-[12px] bg-black/[0.045] dark:bg-white/[0.06]"
                               />
                             ))}
                           </div>
                         ))}
                       </div>
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 animate-skeleton-shimmer !bg-transparent opacity-60"
+                      />
                     </div>
                   </div>
                   <div

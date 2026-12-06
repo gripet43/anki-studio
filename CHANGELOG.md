@@ -6,6 +6,11 @@
 
 ---
 
+## [v1.9.1] - 2026-12-02
+
+- **[Antigravity] 补齐「草稿纸（`scratchpad`）」与「成就分享卡片（`share_card`）」匿名功能埋点并同步统计看板**（改 [`frontend/src/components/reviewer/ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`frontend/src/components/stats/StatsView.tsx`](frontend/src/components/stats/StatsView.tsx) 与 [`scripts/analytics-worker/worker.js`](scripts/analytics-worker/worker.js)）：
+  - 在 `ReviewerView.tsx` 监听 `scratchpadOpen` 从关闭切为开启时上报 `scratchpad`；在 `StatsView.tsx` 点击打开成就分享卡片弹窗时上报 `share_card`（均按天每设备去重）；同步在看板 `FEATURE_NAMES` 补充中文映射并部署上线。
+
 ## [v1.9.0] - 2026-11-30
 
 - **[Gemini] v1.9.0「新版亮点 (What's New)」开屏引导更新**（改 [`frontend/src/utils/whatsNew.ts`](frontend/src/utils/whatsNew.ts)、[`frontend/src/components/common/ThemeIllustrations.tsx`](frontend/src/components/common/ThemeIllustrations.tsx)、全量 16 语种词典、[`tests/frontend/specs/whatsNew.spec.tsx`](tests/frontend/specs/whatsNew.spec.tsx) 与 [`tests/test_frontend_bundle.mjs`](tests/test_frontend_bundle.mjs)）：

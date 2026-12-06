@@ -139,6 +139,13 @@ import {
   resolveManualPlayAudioFiles,
 } from '../utils/reviewAudio';
 import {
+  playMcqCorrectChime,
+  playMcqWrongTone,
+  playReviewCompleteFanfare,
+  preloadReviewFeedbackSounds,
+  setReviewFeedbackAudioVolume,
+} from '../utils/reviewFeedbackAudio';
+import {
   playZenCompleteBell,
   playZenEnterBell,
   playZenPaperTouch,
@@ -341,12 +348,24 @@ export interface AppState {
   reviewSwipeLeftAction: ReviewSwipeAction;
   /** 翻面后双指右滑对应的评分动作（默认 good）。 */
   reviewSwipeRightAction: ReviewSwipeAction;
+  /** 选择题选项随机排序（默认开启；"以上皆是/都不对"固定置底）。 */
+  mcqShuffleOptions: boolean;
+  /** 卡片朗读音频音量（0–100，默认 100）。 */
+  cardAudioVolume: number;
+  /** 答题对错提示音（默认关闭；禅模式下静音）。 */
+  reviewFeedbackSound: boolean;
+  /** 学习提示音音量（0–100，默认 60）。 */
+  reviewFeedbackSoundVolume: number;
+  /** 评分后显示顶部提示（默认开启；禅模式下静默）。 */
+  showReviewRatingToast: boolean;
   /** AnkiWeb 支持引导弹窗全局持久化状态。 */
   supportPrompt: SupportPromptState;
   /** 最近一次查看的新版亮点弹窗 ID（全局持久化）。 */
   lastSeenWhatsNewId: string;
   /** 首次打开新手引导完成状态（全局持久化：'' / 'pending' / 'legacy' / 'v1'）。 */
   onboardingCompletedId: string;
+  /** 当前 Profile 是否已见过首页倒计时一次性发现小红点（默认 true 避免未水合前闪烁）。 */
+  studyGoalHintSeen: boolean;
   envInfo: EnvInfo;
 
   // Dashboard, Decks & Statistics
@@ -439,9 +458,29 @@ export interface AppState {
   toastMessage: string | null;
 }
 
+function detectBootAccent(): AccentColor {
+  try {
+    const qs = typeof window !== 'undefined' ? window.location?.search || '' : '';
+    const m = /(?:^|[?&])accent=(indigo|emerald|cyan|rose|amber|teal|violet|slate)(?:&|$)/.exec(qs);
+    if (m) return m[1] as AccentColor;
+  } catch {}
+  return 'indigo';
+}
+
+function detectBootTheme(): ThemeMode {
+  try {
+    const qs = typeof window !== 'undefined' ? window.location?.search || '' : '';
+    const m = /(?:^|[?&])theme=(auto|light|dark)(?:&|$)/.exec(qs);
+    if (m) return m[1] as ThemeMode;
+  } catch {}
+  return 'auto';
+}
+
 const initialPlatform = detectOSPlatform();
 const initialLang = detectBrowserLanguage();
 const initialBootOnboarding = detectBootOnboardingPending();
+const initialBootAccent = detectBootAccent();
+const initialBootTheme = detectBootTheme();
 
 export const DEFAULT_LIBRARY_SORT: LibrarySortOption = 'newest';
 export const LIBRARY_VISIBLE_STEP = 24;
@@ -548,9 +587,9 @@ const initialState: AppState = {
   lastSyncedTimestamp: Date.now(),
   lastSyncedText: translate(initialLang, 'syncing'),
 
-  theme: 'auto',
+  theme: initialBootTheme,
   systemDark: detectSystemDark(),
-  accentColor: 'indigo',
+  accentColor: initialBootAccent,
   languagePref: 'auto',
   resolvedLang: initialLang,
   customNickname: '',
@@ -564,15 +603,21 @@ const initialState: AppState = {
   answerButtonMode: 'binary',
   autoPlayFrontAudio: false,
   autoPlayBackAudio: true,
+  cardAudioVolume: 100,
   reviewStageWidth: 'auto',
   reviewContentScale: 100,
   reviewDockPosition: 'bottom',
   reviewSwipeGestures: initialPlatform === 'mac',
   reviewSwipeLeftAction: DEFAULT_SWIPE_LEFT_ACTION,
   reviewSwipeRightAction: DEFAULT_SWIPE_RIGHT_ACTION,
+  mcqShuffleOptions: true,
+  reviewFeedbackSound: false,
+  reviewFeedbackSoundVolume: 60,
+  showReviewRatingToast: true,
   supportPrompt: { ...DEFAULT_SUPPORT_PROMPT_STATE },
   lastSeenWhatsNewId: '',
   onboardingCompletedId: initialBootOnboarding ? ONBOARDING_PENDING_ID : '',
+  studyGoalHintSeen: true,
   envInfo: {
     platform: initialPlatform,
     osName: initialPlatform === 'mac' ? 'macOS' : initialPlatform === 'win' ? 'Windows' : 'Linux',
@@ -662,6 +707,8 @@ let librarySelectAllSeq = 0;
 let cmdKDebounceTimer: any = null;
 let cmdKRequestSeq = 0;
 let zenAudioSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let audioVolumeSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let feedbackVolumeSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let snoozeWakeTimer: ReturnType<typeof setTimeout> | null = null;
 let supportPromptSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSupportSearchTrackMs = 0;
@@ -1145,9 +1192,144 @@ interface NativeSyncFinishResult {
   reason?: string;
 }
 
+const MIN_INITIAL_SYNC_ANIMATION_MS = 1800;
+const STARTUP_SYNC_START_GRACE_MS = 5000;
+const STARTUP_SYNC_MAX_WAIT_MS = 25000;
+
+interface StartupSyncOutcome {
+  waited: boolean;
+  completed: boolean;
+  ok: boolean;
+  syncedAt?: number;
+  error?: string;
+}
+
+interface StartupSyncWaiter {
+  onStarted: () => void;
+  onFinished: (result: NativeSyncFinishResult) => void;
+  cancel: () => void;
+}
+
 let sessionVerifiedSyncTs = 0;
 let syncJustFinishedTimer: any = null;
 let pendingSyncFinishResolver: ((result: NativeSyncFinishResult) => void) | null = null;
+let activeStartupSyncWaiter: StartupSyncWaiter | null = null;
+let coldStartSyncFinishedResult: NativeSyncFinishResult | null = null;
+
+function waitForStartupSync(
+  startupSync: DashboardData['startupSync'],
+  reqGen: number
+): Promise<StartupSyncOutcome> {
+  if (coldStartSyncFinishedResult) {
+    const res = coldStartSyncFinishedResult;
+    coldStartSyncFinishedResult = null;
+    return Promise.resolve({
+      waited: true,
+      completed: true,
+      ok: res.ok,
+      syncedAt: res.syncedAt,
+      error: res.error,
+    });
+  }
+  if (!startupSync) {
+    return Promise.resolve({ waited: false, completed: false, ok: false });
+  }
+  if (startupSync.completed) {
+    return Promise.resolve({
+      waited: false,
+      completed: true,
+      ok: Boolean(startupSync.completedOk),
+      syncedAt: startupSync.completedAt || undefined,
+    });
+  }
+  const alreadyStarted = Boolean(startupSync.inProgress) || state.syncing;
+  const waitingForCollection = startupSync.collectionReady === false;
+  const shouldWait = alreadyStarted || Boolean(startupSync.autoSyncExpected) || waitingForCollection;
+  if (!shouldWait) {
+    return Promise.resolve({ waited: false, completed: false, ok: false });
+  }
+
+  return new Promise<StartupSyncOutcome>((resolve) => {
+    let settled = false;
+    let started = alreadyStarted;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    let maxTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+      if (maxTimer) {
+        clearTimeout(maxTimer);
+        maxTimer = null;
+      }
+      if (activeStartupSyncWaiter === waiter) {
+        activeStartupSyncWaiter = null;
+      }
+    };
+
+    const finish = (outcome: StartupSyncOutcome) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(outcome);
+    };
+
+    const armMaxTimer = () => {
+      if (maxTimer) return;
+      maxTimer = setTimeout(() => {
+        finish({ waited: true, completed: false, ok: false });
+      }, STARTUP_SYNC_MAX_WAIT_MS);
+      if (typeof (maxTimer as { unref?: () => void })?.unref === 'function') {
+        (maxTimer as { unref?: () => void }).unref!();
+      }
+    };
+
+    const waiter: StartupSyncWaiter = {
+      onStarted: () => {
+        if (settled || reqGen !== state.profileGeneration) return;
+        started = true;
+        if (graceTimer) {
+          clearTimeout(graceTimer);
+          graceTimer = null;
+        }
+        armMaxTimer();
+      },
+      onFinished: (result) => {
+        if (settled || reqGen !== state.profileGeneration) return;
+        finish({
+          waited: true,
+          completed: true,
+          ok: result.ok,
+          syncedAt: result.syncedAt,
+          error: result.error,
+        });
+      },
+      cancel: () => {
+        finish({ waited: false, completed: false, ok: false });
+      },
+    };
+
+    if (activeStartupSyncWaiter) {
+      activeStartupSyncWaiter.cancel();
+    }
+    activeStartupSyncWaiter = waiter;
+
+    if (started) {
+      armMaxTimer();
+    } else {
+      graceTimer = setTimeout(() => {
+        if (!started) {
+          finish({ waited: false, completed: false, ok: false });
+        }
+      }, STARTUP_SYNC_START_GRACE_MS);
+      if (typeof (graceTimer as { unref?: () => void })?.unref === 'function') {
+        (graceTimer as { unref?: () => void }).unref!();
+      }
+    }
+  });
+}
 
 function scheduleSyncJustFinishedClear(durationMs = 2600) {
   if (syncJustFinishedTimer) clearTimeout(syncJustFinishedTimer);
@@ -1410,11 +1592,6 @@ export const appActions = {
       skipLibraryRefresh?: boolean;
     }
   ) {
-    if (!isAnkiNativeEnv()) {
-      setAppState({ isLoading: false, isInitialSyncing: false });
-      return;
-    }
-
     if (coldStartInProgress && silent) {
       return;
     }
@@ -1423,17 +1600,33 @@ export const appActions = {
     if (!silent) {
       coldStartInProgress = true;
       coldStartStartTs = Date.now();
+      coldStartSyncFinishedResult = null;
       setAppState({ isLoading: true, isInitialSyncing: true, syncJustFinished: false, syncRevealCards: false });
     }
 
-    const startTs = coldStartStartTs || Date.now();
-    const MIN_INITIAL_SYNC_ANIMATION_MS = isFirstLaunch && !state.onboardingModalOpen ? 1800 : 0;
-    const reqGen = state.profileGeneration;
+    if (!isAnkiNativeEnv()) {
+      // On Anki 26 QtWebEngine, the SPA bundle can mount from file:// a few dozen ms before
+      // AnkiWebView finishes injecting window.pycmd. Wait briefly for pycmd instead of aborting
+      // cold-start sync into a premature non-native fallback.
+      const isFileHost = typeof window !== 'undefined' && window.location?.protocol === 'file:';
+      if (!silent && isFileHost) {
+        const deadline = Date.now() + 3000;
+        while (!isAnkiNativeEnv() && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      }
+      if (!isAnkiNativeEnv()) {
+        coldStartInProgress = false;
+        setAppState({ isLoading: false, isInitialSyncing: false });
+        return;
+      }
+    }
 
+    const reqGen = state.profileGeneration;
     const shouldRefreshLibrary = state.activeTab === 'library' && !options?.skipLibraryRefresh;
 
-    try {
-      const [dash, searchRes] = await Promise.all([
+    const fetchDashboardSnapshot = () =>
+      Promise.all([
         callAnki<DashboardData>('get_dashboard', {
           language: state.languagePref === 'auto' ? undefined : state.languagePref,
           customNickname: state.customNickname || undefined,
@@ -1460,15 +1653,91 @@ export const appActions = {
               includeFacets: true,
             })
           : Promise.resolve(null),
-        new Promise((resolve) => {
-          const elapsed = Date.now() - startTs;
-          const remaining = Math.max(0, MIN_INITIAL_SYNC_ANIMATION_MS - elapsed);
-          setTimeout(resolve, remaining);
-        }),
       ]);
+
+    try {
+      let dash: DashboardData | null = null;
+      let searchRes: { total: number; collectionTotal?: number; filteredCount: number; facetCounts?: LibraryFacetCounts | null; hasMore: boolean; cards: LibraryCardItem[]; allTags: string[] } | null = null;
+      let startupSyncCompletedOk = false;
+      let startupSyncCompletedTs = 0;
+
+      if (isFirstLaunch && !state.onboardingModalOpen) {
+        // Lightweight zero-SQL probe first so we wait for Anki's startup sync without
+        // running a redundant heavy get_dashboard SQL scan on the Qt main thread.
+        let probeSync: DashboardData['startupSync'] | undefined;
+        try {
+          const probed = await callAnki<DashboardData['startupSync']>('get_startup_sync_state');
+          if (probed && typeof probed === 'object' && 'inProgress' in probed) {
+            probeSync = probed;
+          }
+        } catch {
+          probeSync = undefined;
+        }
+        if (reqGen !== state.profileGeneration) {
+          return;
+        }
+        if (probeSync) {
+          const syncOutcome = await waitForStartupSync(probeSync, reqGen);
+          if (reqGen !== state.profileGeneration) {
+            return;
+          }
+          if (syncOutcome.completed) {
+            if (syncOutcome.ok) {
+              startupSyncCompletedOk = true;
+              startupSyncCompletedTs = syncOutcome.syncedAt || Date.now();
+              sessionVerifiedSyncTs = Math.max(sessionVerifiedSyncTs, startupSyncCompletedTs);
+            } else if (syncOutcome.error) {
+              showToast(syncOutcome.error);
+            }
+          }
+          if (syncOutcome.waited) {
+            // Let Anki's post-sync mw.reset() tick settle before querying dashboard
+            // so the loading animation keeps compositing smoothly without a Qt main-thread pile-up.
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            if (reqGen !== state.profileGeneration) {
+              return;
+            }
+          }
+        }
+      }
+
+      [dash, searchRes] = await fetchDashboardSnapshot();
 
       if (reqGen !== state.profileGeneration) {
         return;
+      }
+
+      if (isFirstLaunch && !state.onboardingModalOpen) {
+        const elapsedMs = Date.now() - coldStartStartTs;
+        if (elapsedMs < MIN_INITIAL_SYNC_ANIMATION_MS) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, MIN_INITIAL_SYNC_ANIMATION_MS - elapsedMs)
+          );
+          if (reqGen !== state.profileGeneration) {
+            return;
+          }
+          if (!startupSyncCompletedOk && coldStartSyncFinishedResult) {
+            const lateRes = coldStartSyncFinishedResult;
+            coldStartSyncFinishedResult = null;
+            if (lateRes.ok) {
+              startupSyncCompletedOk = true;
+              startupSyncCompletedTs = lateRes.syncedAt || Date.now();
+              sessionVerifiedSyncTs = Math.max(sessionVerifiedSyncTs, startupSyncCompletedTs);
+              const [freshDash, freshSearchRes] = await fetchDashboardSnapshot();
+              if (reqGen !== state.profileGeneration) {
+                return;
+              }
+              if (freshDash) {
+                dash = freshDash;
+              }
+              if (freshSearchRes) {
+                searchRes = freshSearchRes;
+              }
+            } else if (lateRes.error) {
+              showToast(lateRes.error);
+            }
+          }
+        }
       }
 
       const dashValid = Boolean(dash && dash.todayStats && Array.isArray(dash.decks));
@@ -1487,6 +1756,7 @@ export const appActions = {
       );
 
       coldStartInProgress = false;
+      coldStartSyncFinishedResult = null;
       if (!analyticsStarted && isAnkiNativeEnv()) {
         analyticsStarted = true;
         callAnki('analytics_start', { locale: effectiveLang }).catch(() => {});
@@ -1544,10 +1814,17 @@ export const appActions = {
         state.advancedStats.summary?.deckId === state.statsDeckId &&
         (state.advancedStats.summary?.period || '30d') === state.statsPeriod;
 
+      const fallbackSyncJustFinished = silent ? state.syncJustFinished : false;
+      const nextSyncJustFinished = startupSyncCompletedOk ? true : fallbackSyncJustFinished;
+      if (startupSyncCompletedOk) {
+        scheduleSyncJustFinishedClear(2600);
+      }
+
       setAppState({
         isLoading: false,
         isInitialSyncing: false,
-        syncJustFinished: silent ? state.syncJustFinished : false,
+        syncing: silent ? state.syncing : false,
+        syncJustFinished: nextSyncJustFinished,
         syncRevealCards: silent ? state.syncRevealCards : false,
         decks: orderedDecks,
         activeDeckId: nextActiveDeckId,
@@ -1645,6 +1922,27 @@ export const appActions = {
           prefs?.reviewSwipeRightAction !== undefined
             ? normalizeReviewSwipeAction(prefs.reviewSwipeRightAction, DEFAULT_SWIPE_RIGHT_ACTION)
             : state.reviewSwipeRightAction,
+        mcqShuffleOptions:
+          prefs?.mcqShuffleOptions !== undefined
+            ? Boolean(prefs.mcqShuffleOptions)
+            : state.mcqShuffleOptions,
+        cardAudioVolume:
+          typeof prefs?.cardAudioVolume === 'number' && Number.isFinite(prefs.cardAudioVolume)
+            ? Math.max(0, Math.min(100, Math.round(prefs.cardAudioVolume)))
+            : state.cardAudioVolume,
+        reviewFeedbackSound:
+          prefs?.reviewFeedbackSound !== undefined
+            ? Boolean(prefs.reviewFeedbackSound)
+            : state.reviewFeedbackSound,
+        reviewFeedbackSoundVolume:
+          typeof prefs?.reviewFeedbackSoundVolume === 'number' &&
+          Number.isFinite(prefs.reviewFeedbackSoundVolume)
+            ? Math.max(0, Math.min(100, Math.round(prefs.reviewFeedbackSoundVolume)))
+            : state.reviewFeedbackSoundVolume,
+        showReviewRatingToast:
+          prefs?.showReviewRatingToast !== undefined
+            ? Boolean(prefs.showReviewRatingToast)
+            : state.showReviewRatingToast,
         zenSoundEnabled:
           prefs?.zenSoundEnabled !== undefined
             ? Boolean(prefs.zenSoundEnabled)
@@ -1675,6 +1973,12 @@ export const appActions = {
             ? normalizeOnboardingId(prefs.onboardingCompletedId)
             : state.onboardingCompletedId,
         onboardingHydrated: dashValid ? true : state.onboardingHydrated,
+        studyGoalHintSeen:
+          dashValid && (dash!.studyGoals?.goals?.length ?? 0) > 0
+            ? true
+            : prefs?.studyGoalHintSeen !== undefined
+            ? Boolean(prefs.studyGoalHintSeen)
+            : state.studyGoalHintSeen,
         ...(dashValid &&
         prefs?.onboardingCompletedId !== undefined &&
         isOnboardingCompleted(prefs.onboardingCompletedId) &&
@@ -1727,6 +2031,7 @@ export const appActions = {
 
       setZenSfxVolume(state.zenSfxVolume);
       setZenAmbienceVolume(state.zenAmbienceVolume);
+      setReviewFeedbackAudioVolume(state.reviewFeedbackSoundVolume);
 
       if (rolledOver) {
         clearSnoozeWakeTimer();
@@ -1862,8 +2167,15 @@ export const appActions = {
         showToast(tState('autoSaved'));
       }
 
-      // Fetch comprehensive statistics asynchronously after first-screen Dashboard paint
-      appActions.refreshStatistics(effectiveLang);
+      // Fetch comprehensive statistics after first-screen Dashboard paint & reveal animation settle
+      if (!silent) {
+        setTimeout(() => {
+          if (reqGen !== state.profileGeneration) return;
+          appActions.refreshStatistics(effectiveLang);
+        }, 450);
+      } else {
+        appActions.refreshStatistics(effectiveLang);
+      }
     } catch {
       if (reqGen !== state.profileGeneration) return;
       coldStartInProgress = false;
@@ -2069,15 +2381,21 @@ export const appActions = {
     answerButtonMode?: 'binary' | 'four';
     autoPlayFrontAudio?: boolean;
     autoPlayBackAudio?: boolean;
+    cardAudioVolume?: number;
     reviewStageWidth?: ReviewStageWidth;
     reviewContentScale?: ReviewContentScale;
     reviewDockPosition?: ReviewDockPosition;
     reviewSwipeGestures?: boolean;
     reviewSwipeLeftAction?: ReviewSwipeAction;
     reviewSwipeRightAction?: ReviewSwipeAction;
+    mcqShuffleOptions?: boolean;
+    reviewFeedbackSound?: boolean;
+    reviewFeedbackSoundVolume?: number;
+    showReviewRatingToast?: boolean;
     supportPrompt?: SupportPromptState;
     lastSeenWhatsNewId?: string;
     onboardingCompletedId?: string;
+    studyGoalHintSeen?: boolean;
   }): Promise<boolean> {
     const normalizedTheme = patch.theme !== undefined ? normalizeThemeMode(patch.theme) : undefined;
     const nextLangPref = patch.language !== undefined ? patch.language : state.languagePref;
@@ -2159,6 +2477,31 @@ export const appActions = {
             ),
           }
         : {}),
+      ...(patch.mcqShuffleOptions !== undefined
+        ? { mcqShuffleOptions: Boolean(patch.mcqShuffleOptions) }
+        : {}),
+      ...(patch.cardAudioVolume !== undefined
+        ? {
+            cardAudioVolume: Math.max(
+              0,
+              Math.min(100, Math.round(Number(patch.cardAudioVolume) || 0))
+            ),
+          }
+        : {}),
+      ...(patch.reviewFeedbackSound !== undefined
+        ? { reviewFeedbackSound: Boolean(patch.reviewFeedbackSound) }
+        : {}),
+      ...(patch.reviewFeedbackSoundVolume !== undefined
+        ? {
+            reviewFeedbackSoundVolume: Math.max(
+              0,
+              Math.min(100, Math.round(Number(patch.reviewFeedbackSoundVolume) || 0))
+            ),
+          }
+        : {}),
+      ...(patch.showReviewRatingToast !== undefined
+        ? { showReviewRatingToast: Boolean(patch.showReviewRatingToast) }
+        : {}),
       ...(patch.supportPrompt !== undefined
         ? { supportPrompt: normalizeSupportPromptState(patch.supportPrompt) }
         : {}),
@@ -2168,7 +2511,14 @@ export const appActions = {
       ...(patch.onboardingCompletedId !== undefined
         ? { onboardingCompletedId: normalizeOnboardingId(patch.onboardingCompletedId) }
         : {}),
+      ...(patch.studyGoalHintSeen !== undefined
+        ? { studyGoalHintSeen: Boolean(patch.studyGoalHintSeen) }
+        : {}),
     });
+
+    if (patch.reviewFeedbackSoundVolume !== undefined) {
+      setReviewFeedbackAudioVolume(state.reviewFeedbackSoundVolume);
+    }
 
     if (isAnkiNativeEnv()) {
       const reqGen = state.profileGeneration;
@@ -2214,6 +2564,9 @@ export const appActions = {
           patch.reviewSwipeGestures !== undefined ||
           patch.reviewSwipeLeftAction !== undefined ||
           patch.reviewSwipeRightAction !== undefined ||
+          patch.mcqShuffleOptions !== undefined ||
+          patch.reviewFeedbackSound !== undefined ||
+          patch.showReviewRatingToast !== undefined ||
           patch.answerButtonMode !== undefined
         ) {
           trackAnalytics('feature_use', { feature: 'view_tuning' });
@@ -2655,6 +3008,23 @@ export const appActions = {
     }
   },
 
+  handleNativeSyncStarted() {
+    if (coldStartInProgress || state.isInitialSyncing) {
+      activeStartupSyncWaiter?.onStarted();
+      return;
+    }
+    if (state.syncing || pendingSyncFinishResolver) {
+      return;
+    }
+    const lang = state.resolvedLang;
+    setAppState({
+      syncing: true,
+      syncJustFinished: false,
+      syncRevealCards: false,
+      lastSyncedText: translate(lang, 'syncing'),
+    });
+  },
+
   handleNativeSyncFinished(detail?: {
     synced?: boolean;
     syncedAt?: number;
@@ -2683,8 +3053,30 @@ export const appActions = {
       return;
     }
 
+    if (activeStartupSyncWaiter) {
+      const waiter = activeStartupSyncWaiter;
+      activeStartupSyncWaiter = null;
+      waiter.onFinished({
+        ok,
+        syncedAt: detail?.syncedAt,
+        error: detail?.error,
+        reason: detail?.reason,
+      });
+      return;
+    }
+
+    if (coldStartInProgress || state.isInitialSyncing) {
+      coldStartSyncFinishedResult = {
+        ok,
+        syncedAt: detail?.syncedAt,
+        error: detail?.error,
+        reason: detail?.reason,
+      };
+      setAppState({ syncing: false });
+      return;
+    }
+
     setAppState({ syncing: false });
-    if (state.isInitialSyncing) return;
 
     if (!ok) {
       resetSyncIndicatorToSnapshot();
@@ -2811,6 +3203,10 @@ export const appActions = {
           : Date.now();
       sessionVerifiedSyncTs = Math.max(sessionVerifiedSyncTs, verifiedTs);
 
+      if (isAnkiNativeEnv()) {
+        await appActions.initFromAnki(true);
+      }
+
       setAppState({
         syncing: false,
         syncJustFinished: true,
@@ -2821,10 +3217,6 @@ export const appActions = {
       });
 
       scheduleSyncJustFinishedClear(2600);
-
-      if (isAnkiNativeEnv()) {
-        appActions.initFromAnki(true);
-      }
     } catch (err: any) {
       if (safetyTimer) clearTimeout(safetyTimer);
       pendingSyncFinishResolver = null;
@@ -2875,6 +3267,65 @@ export const appActions = {
       }
     } else {
       showToast(tState('settingsExportApkgTitle'));
+    }
+  },
+
+  async ensureMcqNoteTypes(modes?: Array<'single' | 'multiple'>) {
+    if (!isAnkiNativeEnv()) {
+      showToast(tState('mcqTemplatesReadyToast'));
+      return { success: true, models: [] };
+    }
+    try {
+      const res = await callAnki<{ success?: boolean; models?: unknown[]; error?: string }>(
+        'ensure_mcq_notetypes',
+        modes && modes.length ? { modes } : {}
+      );
+      if (!res || res.success === false) {
+        showToast(res?.error || tState('operationFailedToast'));
+        return res;
+      }
+      void callAnki('get_note_types', {}).catch(() => {});
+      showToast(tState('mcqTemplatesReadyToast'));
+      return res;
+    } catch (err: any) {
+      showToast(err?.message || tState('operationFailedToast'));
+      return { success: false, error: String(err) };
+    }
+  },
+
+  async exportAiCardSkill(language?: string) {
+    if (!isAnkiNativeEnv()) {
+      showToast(tState('aiSkillExportDesktopOnlyToast'));
+      return { saved: false, unsupported: true };
+    }
+    try {
+      const res = await callAnki<{
+        saved?: boolean;
+        path?: string;
+        canceled?: boolean;
+        unsupported?: boolean;
+        error?: string;
+      }>('export_ai_card_skill', {
+        filename: 'anki-studio-card-maker.zip',
+        language: language || state.resolvedLang,
+      });
+      if (res?.saved) {
+        trackAnalytics('feature_use', { feature: 'ai_skill_export' });
+        showToast(tState('aiSkillExportedToast'));
+        return res;
+      }
+      if (res?.canceled) {
+        return res;
+      }
+      if (res?.unsupported) {
+        showToast(tState('aiSkillExportDesktopOnlyToast'));
+        return res;
+      }
+      showToast(res?.error || tState('operationFailedToast'));
+      return res;
+    } catch (err: any) {
+      showToast(err?.message || tState('operationFailedToast'));
+      return { saved: false, error: String(err) };
     }
   },
 
@@ -3038,6 +3489,9 @@ export const appActions = {
       studyGoalsModalMode: mode,
       studyGoalsInitialGoalId: goalId,
     });
+    if (!state.studyGoalHintSeen) {
+      void appActions.updatePreferences({ studyGoalHintSeen: true });
+    }
   },
 
   closeStudyGoalsModal() {
@@ -3060,6 +3514,7 @@ export const appActions = {
         if (state.profileGeneration !== gen) return false;
         if (res?.saved && res.studyGoals) {
           setAppState((prev) => ({
+            studyGoalHintSeen: true,
             dashboard: {
               ...prev.dashboard,
               studyGoals: res.studyGoals,
@@ -3085,6 +3540,7 @@ export const appActions = {
       state.dashboard.vacation
     );
     setAppState((prev) => ({
+      studyGoalHintSeen: true,
       dashboard: {
         ...prev.dashboard,
         studyGoals: offlineSnapshot,
@@ -4168,6 +4624,81 @@ export const appActions = {
     showToast(`${tState('batchDelete')}: ${target.fullName}`);
   },
 
+  async setDeckSuspended(deckId: string, suspended: boolean) {
+    const target = state.decks.find((d) => d.id === deckId);
+    if (!target) return;
+
+    if (isAnkiNativeEnv() && /^\d+$/.test(deckId)) {
+      const reqGen = state.profileGeneration;
+      try {
+        const res = await callAnki<{
+          success?: boolean;
+          affected?: number;
+          error?: string;
+        }>('set_deck_suspended', { deckId, suspended });
+        if (reqGen !== state.profileGeneration) return;
+        if (!res || res.success === false) {
+          showToast(res?.error || tState('operationFailedToast'));
+          return;
+        }
+        const affected = Number(res.affected || 0);
+        await appActions.initFromAnki(false);
+        trackAnalytics('feature_use', { feature: 'deck_manage' });
+        if (affected === 0) {
+          showToast(tState('deckSuspendNoChangeToast', { name: target.name }));
+        } else {
+          showToast(
+            tState(suspended ? 'deckSuspendedToast' : 'deckUnsuspendedToast', {
+              name: target.name,
+              count: affected.toLocaleString(),
+            })
+          );
+        }
+      } catch (err: any) {
+        showToast(err?.message || tState('operationFailedToast'));
+      }
+      return;
+    }
+
+    const prefix = `${target.fullName}::`;
+    const matchesDeck = (fullName: string) => fullName === target.fullName || fullName.startsWith(prefix);
+    const affected = suspended
+      ? typeof target.activeCards === 'number'
+        ? target.activeCards
+        : target.totalCards
+      : Math.max(0, target.totalCards - (typeof target.activeCards === 'number' ? target.activeCards : target.totalCards));
+
+    setAppState((prev) => ({
+      decks: prev.decks.map((d) => {
+        if (!matchesDeck(d.fullName)) return d;
+        return {
+          ...d,
+          activeCards: suspended ? 0 : d.totalCards,
+          dueNew: suspended ? 0 : d.dueNew,
+          dueReview: suspended ? 0 : d.dueReview,
+        };
+      }),
+      libraryCards: prev.libraryCards.map((c) => {
+        if (!matchesDeck(c.deckName)) return c;
+        return {
+          ...c,
+          suspended,
+          status: suspended ? 'suspended' : c.status === 'suspended' ? 'review' : c.status,
+        };
+      }),
+    }));
+    if (affected === 0) {
+      showToast(tState('deckSuspendNoChangeToast', { name: target.name }));
+    } else {
+      showToast(
+        tState(suspended ? 'deckSuspendedToast' : 'deckUnsuspendedToast', {
+          name: target.name,
+          count: affected.toLocaleString(),
+        })
+      );
+    }
+  },
+
   async prefetchReviewQueue(
     deckId?: string,
     includePreview = false
@@ -4207,6 +4738,9 @@ export const appActions = {
     const targetDeckId = deckId || state.activeDeckId || state.decks[0]?.id || '';
     const nextScopedIds = options?.scopedSessionCardIds ?? null;
     appActions.stopAudio();
+    if (state.reviewFeedbackSound && !state.zenMode) {
+      preloadReviewFeedbackSounds();
+    }
     const epoch = ++reviewTransitionEpoch;
     const sessionSeq = resetReviewQueueHydration();
     const reqGen = state.profileGeneration;
@@ -4797,6 +5331,9 @@ export const appActions = {
     const nextFlipped = !state.isCardFlipped;
     setAppState({ isCardFlipped: nextFlipped });
     if (nextFlipped) {
+      if (state.reviewFeedbackSound && !state.zenMode) {
+        preloadReviewFeedbackSounds();
+      }
       if (state.zenMode) {
         const backWillAutoPlay =
           resolveAutoPlayAudioFiles(currentCard, 'back', {
@@ -4811,6 +5348,37 @@ export const appActions = {
     } else {
       appActions.stopAudio();
     }
+  },
+
+  setCardAudioVolume(volumePct: number) {
+    const clamped = Number.isFinite(volumePct)
+      ? Math.max(0, Math.min(100, Math.round(volumePct)))
+      : 100;
+    setAppState({ cardAudioVolume: clamped });
+    if (audioVolumeSaveTimer) clearTimeout(audioVolumeSaveTimer);
+    audioVolumeSaveTimer = setTimeout(() => {
+      audioVolumeSaveTimer = null;
+      if (isAnkiNativeEnv()) {
+        callAnki('save_preferences', { cardAudioVolume: state.cardAudioVolume }).catch(() => {});
+      }
+    }, 160);
+  },
+
+  setReviewFeedbackSoundVolume(volumePct: number) {
+    const clamped = Number.isFinite(volumePct)
+      ? Math.max(0, Math.min(100, Math.round(volumePct)))
+      : 60;
+    setReviewFeedbackAudioVolume(clamped);
+    setAppState({ reviewFeedbackSoundVolume: clamped });
+    if (feedbackVolumeSaveTimer) clearTimeout(feedbackVolumeSaveTimer);
+    feedbackVolumeSaveTimer = setTimeout(() => {
+      feedbackVolumeSaveTimer = null;
+      if (isAnkiNativeEnv()) {
+        callAnki('save_preferences', {
+          reviewFeedbackSoundVolume: state.reviewFeedbackSoundVolume,
+        }).catch(() => {});
+      }
+    }, 160);
   },
 
   async playAudio(target?: string | string[], silentToast = false) {
@@ -4838,7 +5406,11 @@ export const appActions = {
     setAppState({ playingAudioFile: targetFile });
     if (isAnkiNativeEnv()) {
       try {
-        await callAnki('play_audio', { filename: targetFile, filenames: files });
+        await callAnki('play_audio', {
+          filename: targetFile,
+          filenames: files,
+          volume: state.cardAudioVolume,
+        });
         if (!silentToast) {
           trackAnalytics('feature_use', { feature: 'audio_play' });
         }
@@ -5208,7 +5780,10 @@ export const appActions = {
     return cards.length;
   },
 
-  async answerCurrentCard(ease: 1 | 2 | 3 | 4, options?: { skipZenTouchSound?: boolean }) {
+  async answerCurrentCard(
+    ease: 1 | 2 | 3 | 4,
+    options?: { skipZenTouchSound?: boolean; skipFeedbackSound?: boolean }
+  ) {
     const currentCard = state.reviewQueue[state.currentCardIndex];
     if (!currentCard) return;
 
@@ -5440,6 +6015,20 @@ export const appActions = {
 
     scheduleNextSnoozeWakeTimer();
 
+    // 开启学习提示音时：普通卡评分播放答对/答错提示音，完成当前牌组时播放通关庆祝音；
+    // 内置选择题卡已在提交时播放答对/答错音，仅在最后一张完成牌组时播放庆祝音；禅模式始终静音。
+    if (state.reviewFeedbackSound && !state.zenMode) {
+      if (state.isSessionComplete) {
+        playReviewCompleteFanfare();
+      } else if (!currentCard.mcq && !options?.skipFeedbackSound) {
+        if (isCorrect) {
+          playMcqCorrectChime();
+        } else {
+          playMcqWrongTone();
+        }
+      }
+    }
+
     if (!isPreview && state.sessionStudiedCount === 1) {
       trackSupportWorkspaceActivity({ actionDelta: 1, markTaskCompleted: false });
     }
@@ -5490,23 +6079,25 @@ export const appActions = {
       return;
     }
 
-    const dynamicIvl =
-      ease === 1
-        ? currentCard.predictions.again
-        : ease === 2
-        ? currentCard.predictions.hard
-        : ease === 3
-        ? currentCard.predictions.good
-        : currentCard.predictions.easy;
+    if (state.showReviewRatingToast) {
+      const dynamicIvl =
+        ease === 1
+          ? currentCard.predictions.again
+          : ease === 2
+          ? currentCard.predictions.hard
+          : ease === 3
+          ? currentCard.predictions.good
+          : currentCard.predictions.easy;
 
-    const ratingName = {
-      1: tState('rateAgain'),
-      2: tState('rateHard'),
-      3: tState('rateGood'),
-      4: tState('rateEasy'),
-    }[ease];
+      const ratingName = {
+        1: tState('rateAgain'),
+        2: tState('rateHard'),
+        3: tState('rateGood'),
+        4: tState('rateEasy'),
+      }[ease];
 
-    showToast(`${ratingName} · ${dynamicIvl}`);
+      showToast(`${ratingName} · ${dynamicIvl}`);
+    }
   },
 
   async undoLastReview() {
@@ -6315,6 +6906,7 @@ export const appActions = {
     tags: string[];
     modelId?: string;
     createReverseCard?: boolean;
+    notePreset?: string;
     fields?: Record<string, string>;
     /** 图片遮挡：交给后端写 Anki 原生 Image Occlusion 笔记（1 张笔记 = 1 张卡）。 */
     imageOcclusion?: {
@@ -6848,6 +7440,11 @@ export const appActions = {
     reviewTransitionEpoch += 1;
     resetReviewQueueHydration();
     clearSnoozeWakeTimer();
+    if (activeStartupSyncWaiter) {
+      activeStartupSyncWaiter.cancel();
+      activeStartupSyncWaiter = null;
+    }
+    coldStartSyncFinishedResult = null;
     sessionVerifiedSyncTs = 0;
     coldStartInProgress = false;
     cancelPendingCmdKSearch();
@@ -6901,6 +7498,7 @@ export const appActions = {
       studyGoalsModalOpen: false,
       studyGoalsModalMode: 'overview',
       studyGoalsInitialGoalId: null,
+      studyGoalHintSeen: true,
       pendingDeckOptionsId: null,
       inspectorOpen: false,
       scratchpadOpen: false,
@@ -6942,7 +7540,7 @@ export const appActions = {
       ...EMPTY_CMDK_STATE,
       ...createEmptyLibraryState(),
     }));
-    await appActions.initFromAnki(true);
+    await appActions.initFromAnki(false);
   },
 };
 

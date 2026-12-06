@@ -32,7 +32,14 @@ import {
   collectAndCopyCardDebugInfo,
 } from '../../utils/cardDebugInfo';
 import { getClosestFromTarget, isTypingTarget } from '../../utils/domTarget';
+import { buildShuffledMcqOptions, evaluateMcqSelection } from '../../utils/mcq';
+import {
+  playMcqCorrectChime,
+  playMcqWrongTone,
+  preloadReviewFeedbackSounds,
+} from '../../utils/reviewFeedbackAudio';
 import { shouldTriggerSupportPromptModal } from '../../utils/supportPrompt';
+import { McqReviewCard } from './McqReviewCard';
 import {
   resolveManualPlayAudioFiles,
   resolveVisibleAudioFiles,
@@ -274,12 +281,16 @@ export const ReviewerView: React.FC = () => {
     sandboxNoteTypeIds,
     autoPlayFrontAudio,
     autoPlayBackAudio,
+    cardAudioVolume,
     reviewStageWidth,
     reviewContentScale,
     reviewDockPosition,
     reviewSwipeGestures,
     reviewSwipeLeftAction,
     reviewSwipeRightAction,
+    mcqShuffleOptions,
+    reviewFeedbackSound,
+    reviewFeedbackSoundVolume,
     supportPrompt,
     whatsNewModalOpen,
     whatsNewShownThisSession,
@@ -335,7 +346,93 @@ export const ReviewerView: React.FC = () => {
       ? 'ui-card-enter-alt'
       : 'ui-card-enter';
 
+  const isExplicitlySandboxedMcq = Boolean(
+    currentCard?.notetypeId && sandboxNoteTypeIds.includes(String(currentCard.notetypeId))
+  );
+  const isMcqCard = Boolean(currentCard?.mcq && !isExplicitlySandboxedMcq);
+  const [mcqSelectedIndices, setMcqSelectedIndices] = useState<number[]>([]);
+  const [mcqSubmitted, setMcqSubmitted] = useState<boolean>(false);
+  const [mcqOutcome, setMcqOutcome] = useState<{
+    isCorrect: boolean;
+    recommendedEase: 1 | 3;
+  } | null>(null);
+  const mcqRevealGuardUntilRef = useRef<number>(0);
+
   useEffect(() => {
+    setMcqSelectedIndices([]);
+    setMcqSubmitted(false);
+    setMcqOutcome(null);
+    mcqRevealGuardUntilRef.current = 0;
+  }, [cardInstanceKey]);
+
+  useEffect(() => {
+    if (!isCardFlipped && mcqSubmitted) {
+      setMcqSelectedIndices([]);
+      setMcqSubmitted(false);
+      setMcqOutcome(null);
+      mcqRevealGuardUntilRef.current = 0;
+    }
+  }, [isCardFlipped, mcqSubmitted]);
+
+  const mcqDisplayedOptions = useMemo(() => {
+    if (!isMcqCard || !currentCard?.mcq) return [];
+    return buildShuffledMcqOptions(
+      currentCard.mcq.options,
+      cardInstanceKey || String(currentCard.id),
+      mcqShuffleOptions
+    );
+  }, [isMcqCard, currentCard, cardInstanceKey, mcqShuffleOptions]);
+
+  const finalizeMcqSubmission = useCallback(
+    (selected: number[]) => {
+      if (!isMcqCard || !currentCard?.mcq || mcqSubmitted) return;
+      const outcome = evaluateMcqSelection(
+        currentCard.mcq.mode,
+        selected,
+        currentCard.mcq.correctIndices
+      );
+      setMcqSelectedIndices(selected);
+      setMcqSubmitted(true);
+      setMcqOutcome({
+        isCorrect: outcome.isCorrect,
+        recommendedEase: outcome.recommendedEase,
+      });
+      mcqRevealGuardUntilRef.current = Date.now() + 350;
+      appActions.flipCard();
+      appActions.trackFeature('mcq_review');
+      if (reviewFeedbackSound && !zenMode) {
+        if (outcome.isCorrect) playMcqCorrectChime();
+        else playMcqWrongTone();
+      }
+    },
+    [isMcqCard, currentCard, mcqSubmitted, reviewFeedbackSound, zenMode]
+  );
+
+  const handleMcqSelectOption = useCallback(
+    (origIndex: number) => {
+      if (!isMcqCard || !currentCard?.mcq || mcqSubmitted) return;
+      if (currentCard.mcq.mode === 'single') {
+        finalizeMcqSubmission([origIndex]);
+      } else {
+        setMcqSelectedIndices((prev) =>
+          prev.includes(origIndex)
+            ? prev.filter((idx) => idx !== origIndex)
+            : [...prev, origIndex]
+        );
+      }
+    },
+    [isMcqCard, currentCard, mcqSubmitted, finalizeMcqSubmission]
+  );
+
+  const handleMcqConfirmMultiple = useCallback(() => {
+    if (!isMcqCard || !currentCard?.mcq || mcqSubmitted || mcqSelectedIndices.length === 0) {
+      return;
+    }
+    finalizeMcqSubmission(mcqSelectedIndices);
+  }, [isMcqCard, currentCard, mcqSubmitted, mcqSelectedIndices, finalizeMcqSubmission]);
+
+  useEffect(() => {
+    if (isMcqCard) return;
     if (!currentCard || (!compatMode && !currentCard.needsSandbox)) return;
     if (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml) {
       prefetchSandboxKatexFontCss();
@@ -391,6 +488,7 @@ export const ReviewerView: React.FC = () => {
   const reducedMotionRef = useRef<boolean>(false);
   const lastPinchTsRef = useRef<number>(0);
   const prevLightboxOpenRef = useRef<boolean>(false);
+  const prevScratchpadOpenRef = useRef<boolean>(false);
   const stageScrollRef = useRef<HTMLDivElement>(null);
   const cardShellRef = useRef<HTMLDivElement>(null);
   const cardGlowGoodRef = useRef<HTMLDivElement>(null);
@@ -523,6 +621,13 @@ export const ReviewerView: React.FC = () => {
   }, [cardInstanceKey, setScratchpadOpen]);
 
   useEffect(() => {
+    if (!prevScratchpadOpenRef.current && scratchpadOpen) {
+      appActions.trackFeature('scratchpad');
+    }
+    prevScratchpadOpenRef.current = scratchpadOpen;
+  }, [scratchpadOpen]);
+
+  useEffect(() => {
     return () => {
       setAppState({ scratchpadOpen: false });
     };
@@ -531,6 +636,7 @@ export const ReviewerView: React.FC = () => {
   const audioPopoverId = useId();
   const autoFrontSwitchId = useId();
   const autoBackSwitchId = useId();
+  const feedbackSoundSwitchId = useId();
   const flagPopoverId = useId();
   const displayPopoverId = useId();
   const compatSwitchId = useId();
@@ -1030,6 +1136,31 @@ export const ReviewerView: React.FC = () => {
       if (fromGesture) {
         appActions.trackFeature('swipe_gesture');
       }
+
+      // 松手/点击当下立即播放对错提示音，避免等待飞出动效（115–260ms）与 Anki IPC 落库造成声画延迟；
+      // 疑似最后一张且答对时留给 answerCurrentCard 统一播通关庆祝音，防止双音重叠。
+      const liveState = getAppState();
+      const activeCard = liveState.reviewQueue[liveState.currentCardIndex] || liveState.reviewQueue[0];
+      const isLikelyLastCard =
+        ease > 1 && liveState.currentCardIndex + 1 >= liveState.reviewQueue.length;
+      let playedFeedbackNow = false;
+      if (
+        liveState.reviewFeedbackSound &&
+        !liveState.zenMode &&
+        !activeCard?.mcq &&
+        !isLikelyLastCard
+      ) {
+        if (liveState.playingAudioFile) {
+          appActions.stopAudio();
+        }
+        if (ease > 1) {
+          playMcqCorrectChime();
+        } else {
+          playMcqWrongTone();
+        }
+        playedFeedbackNow = true;
+      }
+
       if (reducedMotionRef.current) {
         resetDragDomImmediate();
         if (fromGesture) {
@@ -1038,7 +1169,7 @@ export const ReviewerView: React.FC = () => {
         answerInFlightRef.current = true;
         void (async () => {
           try {
-            await appActions.answerCurrentCard(ease);
+            await appActions.answerCurrentCard(ease, { skipFeedbackSound: playedFeedbackNow });
           } finally {
             if (mountedRef.current && swipeAttemptSeqRef.current === attemptId) {
               answerInFlightRef.current = false;
@@ -1091,7 +1222,7 @@ export const ReviewerView: React.FC = () => {
         answerInFlightRef.current = true;
         void (async () => {
           try {
-            await appActions.answerCurrentCard(ease);
+            await appActions.answerCurrentCard(ease, { skipFeedbackSound: playedFeedbackNow });
           } finally {
             if (mountedRef.current && swipeAttemptSeqRef.current === attemptId) {
               answerInFlightRef.current = false;
@@ -1100,6 +1231,7 @@ export const ReviewerView: React.FC = () => {
               setSwipeFromGesture(false);
               setGestureFlyPose(null);
               setGestureFlyDurMs(175);
+              resetDragDomImmediate();
             }
           }
         })();
@@ -1855,11 +1987,46 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
+      if (
+        isMcqCard &&
+        !isCardFlipped &&
+        !mcqSubmitted &&
+        !scratchpadOpen &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        if (/^[1-6]$/.test(e.key)) {
+          const optIdx = parseInt(e.key, 10) - 1;
+          const targetOpt = mcqDisplayedOptions[optIdx];
+          if (targetOpt) {
+            e.preventDefault();
+            handleMcqSelectOption(targetOpt.index);
+            return;
+          }
+        } else if (/^[a-d]$/i.test(e.key)) {
+          const optIdx = e.key.toLowerCase().charCodeAt(0) - 97;
+          const targetOpt = mcqDisplayedOptions[optIdx];
+          if (targetOpt) {
+            e.preventDefault();
+            handleMcqSelectOption(targetOpt.index);
+            return;
+          }
+        }
+      }
+
       if (e.key === ' ') {
         e.preventDefault();
         // 原生 Anki：空格在正面显示答案，在背面等于「良好」。
         if (isCardFlipped) {
+          if (isMcqCard && Date.now() < mcqRevealGuardUntilRef.current) return;
           triggerRateWithSwipe(3);
+        } else if (isMcqCard) {
+          if (currentCard.mcq?.mode === 'multiple' && mcqSelectedIndices.length > 0) {
+            handleMcqConfirmMultiple();
+          } else {
+            finalizeMcqSubmission([]);
+          }
         } else {
           appActions.flipCard();
         }
@@ -1940,8 +2107,25 @@ export const ReviewerView: React.FC = () => {
       if (!isCardFlipped) {
         if (e.key === 'Enter') {
           e.preventDefault();
-          appActions.flipCard();
+          if (isMcqCard) {
+            if (currentCard.mcq?.mode === 'multiple' && mcqSelectedIndices.length > 0) {
+              handleMcqConfirmMultiple();
+            } else {
+              finalizeMcqSubmission([]);
+            }
+          } else {
+            appActions.flipCard();
+          }
         }
+        return;
+      }
+
+      if (
+        isMcqCard &&
+        Date.now() < mcqRevealGuardUntilRef.current &&
+        (e.key === 'Enter' || e.key === '1' || e.key === '2' || e.key === '3' || e.key === '4')
+      ) {
+        e.preventDefault();
         return;
       }
 
@@ -2014,6 +2198,13 @@ export const ReviewerView: React.FC = () => {
     toggleScratchpad,
     handleScratchpadUndo,
     handleScratchpadRedo,
+    isMcqCard,
+    mcqSubmitted,
+    mcqDisplayedOptions,
+    mcqSelectedIndices,
+    handleMcqSelectOption,
+    handleMcqConfirmMultiple,
+    finalizeMcqSubmission,
   ]);
 
   useEffect(() => {
@@ -2599,10 +2790,12 @@ export const ReviewerView: React.FC = () => {
   const activeFlagNum = ((currentCard.flags || 0) & 7) as CardFlagColor;
   const activeFlagSpec = activeFlagNum !== 0 ? ANKI_FLAG_PALETTE[activeFlagNum] : null;
 
-  const isSandboxCard = Boolean(
-    (compatMode || currentCard.needsSandbox) &&
-      (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml)
-  );
+  const isSandboxCard =
+    !isMcqCard &&
+    Boolean(
+      (compatMode || currentCard.needsSandbox) &&
+        (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml)
+    );
   const combinedCardMarkup = [
     currentCard.frontHtml,
     currentCard.frontAnswerHtml,
@@ -2785,6 +2978,43 @@ export const ReviewerView: React.FC = () => {
 
   const renderRatingControls = (vertical: boolean) => {
     if (!isCardFlipped) {
+      if (isMcqCard) {
+        const isMultiReady =
+          currentCard.mcq?.mode === 'multiple' && mcqSelectedIndices.length > 0;
+        return (
+          <button
+            type="button"
+            onClick={() =>
+              isMultiReady ? handleMcqConfirmMultiple() : finalizeMcqSubmission([])
+            }
+            style={isMultiReady ? { backgroundColor: brandHex } : undefined}
+            className={`reviewer-cta-btn ${
+              isMultiReady
+                ? 'reviewer-cta-btn--solid text-white shadow-md'
+                : 'border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            } ${
+              vertical ? 'reviewer-side-cta-flip px-4' : 'h-[48px] px-5'
+            } w-full rounded-xl font-semibold text-[14px] flex items-center ${
+              showShortcutHints ? 'justify-between' : 'justify-center'
+            } cursor-pointer transition-[transform,opacity,filter,color,background-color] duration-[var(--dur-fast)]`}
+          >
+            {showShortcutHints ? (
+              <>
+                <span>{isMultiReady ? t('mcqConfirmBtn') : t('mcqRevealAnswerBtn')}</span>
+                <kbd
+                  className={`reviewer-badge-trim px-2 py-0.5 rounded-md text-[11px] font-mono shrink-0 ${
+                    isMultiReady ? 'bg-white/20' : 'bg-black/5 dark:bg-white/[0.08]'
+                  }`}
+                >
+                  {vertical ? 'Space' : 'Space / Enter'}
+                </kbd>
+              </>
+            ) : (
+              <span>{isMultiReady ? t('mcqConfirmBtn') : t('mcqRevealAnswerBtn')}</span>
+            )}
+          </button>
+        );
+      }
       /* Unflipped: Full width so clicking lands cleanly in the primary action zone */
       return (
         <button
@@ -2811,6 +3041,8 @@ export const ReviewerView: React.FC = () => {
       );
     }
 
+    const recommendedEase = isMcqCard ? mcqOutcome?.recommendedEase ?? null : null;
+
     if (optionKeyHeld || answerButtonMode === 'four') {
       /* 4-Level FSRS Mode: horizontal 4-col bar or vertical two-line spacious stack */
       return (
@@ -2827,6 +3059,8 @@ export const ReviewerView: React.FC = () => {
               type="button"
               onClick={() => triggerRateWithSwipe(item.grade)}
               className={`reviewer-cta-btn ${item.extraClass} ${
+                recommendedEase === item.grade ? 'reviewer-cta-recommended' : ''
+              } ${
                 vertical ? 'reviewer-side-cta-btn w-full px-4' : 'h-[48px] px-3'
               } rounded-xl border flex items-center ${
                 showShortcutHints ? 'justify-between' : 'justify-center text-center'
@@ -2859,6 +3093,9 @@ export const ReviewerView: React.FC = () => {
       );
     }
 
+    const againRecCls = recommendedEase === 1 ? 'reviewer-cta-recommended' : '';
+    const goodRecCls = recommendedEase === 3 ? 'reviewer-cta-recommended' : '';
+
     /* Binary Mode: horizontal asymmetric 520px bar or vertical two-line spacious stack */
     return (
       <div
@@ -2873,7 +3110,7 @@ export const ReviewerView: React.FC = () => {
           onClick={() => triggerRateWithSwipe(1)}
           className={`reviewer-cta-btn reviewer-cta-again reviewer-cta-binary-again h-[48px] px-4 rounded-xl border flex items-center ${
             showShortcutHints ? 'justify-between' : 'justify-center text-center'
-          } cursor-pointer transition-[transform,border-color,background-color] duration-[var(--dur-fast)] bg-[var(--status-danger-soft)] border-[var(--status-danger)]/35 hover:border-[var(--status-danger)] text-[var(--status-danger-text)]`}
+          } cursor-pointer transition-[transform,border-color,background-color] duration-[var(--dur-fast)] bg-[var(--status-danger-soft)] border-[var(--status-danger)]/35 hover:border-[var(--status-danger)] text-[var(--status-danger-text)] ${againRecCls}`}
         >
           <div className={showShortcutHints ? 'text-start min-w-0' : 'text-center min-w-0'}>
             <div className="text-[13.5px] font-semibold leading-tight">{t('rateAgain')}</div>
@@ -2899,7 +3136,7 @@ export const ReviewerView: React.FC = () => {
             vertical ? 'px-4' : 'px-5'
           } rounded-xl border flex items-center ${
             showShortcutHints ? 'justify-between' : 'justify-center text-center'
-          } cursor-pointer transition-[transform,border-color,background-color] duration-[var(--dur-fast)] bg-[var(--status-success-soft)] border-[var(--status-success)]/35 hover:border-[var(--status-success)] text-[var(--status-success)]`}
+          } cursor-pointer transition-[transform,border-color,background-color] duration-[var(--dur-fast)] bg-[var(--status-success-soft)] border-[var(--status-success)]/35 hover:border-[var(--status-success)] text-[var(--status-success)] ${goodRecCls}`}
         >
           <div className={showShortcutHints ? 'text-start min-w-0' : 'text-center min-w-0'}>
             <div className={`${vertical ? 'text-[14.5px]' : 'text-[14px]'} font-bold leading-tight`}>{t('rateGood')}</div>
@@ -2948,48 +3185,121 @@ export const ReviewerView: React.FC = () => {
                 }`}
               >
                 <div className="flex flex-col gap-3">
-                <div
-                  className={`flex items-center justify-between gap-2 h-9 pb-3 border-b ${
-                    isDark ? 'border-white/[0.08]' : 'border-[var(--border-subtle)]'
-                  }`}
-                >
-                  <span className="text-[12px] font-semibold tracking-tight text-[var(--text-primary)]">
-                    {t('reviewAudioQuickTitle')}
-                  </span>
-                  <span
-                    className={`inline-flex items-center h-6 px-2 rounded-lg font-mono tabular-nums text-[11px] font-medium ${
-                      autoPlayFrontAudio || autoPlayBackAudio
-                        ? 'text-[var(--brand-text)] bg-[var(--brand-soft)]'
-                        : isDark
-                        ? 'text-[var(--text-secondary)] bg-white/[0.06]'
-                        : 'text-[var(--text-secondary)] bg-[var(--bg-subtle)]'
+                  {/* Unified Popover Header matching Display Popover */}
+                  <div
+                    className={`flex items-center justify-between gap-2 h-9 pb-3 border-b ${
+                      isDark ? 'border-white/[0.08]' : 'border-[var(--border-subtle)]'
                     }`}
                   >
-                    {autoPlayFrontAudio && autoPlayBackAudio
-                      ? 'Q + A'
-                      : autoPlayFrontAudio
-                      ? 'Q'
-                      : autoPlayBackAudio
-                      ? 'A'
-                      : 'OFF'}
-                  </span>
-                </div>
+                    <span className="text-[12px] font-semibold tracking-tight text-[var(--text-primary)]">
+                      {t('reviewAudioQuickTitle')}
+                    </span>
+                  </div>
 
-                {isSideDock && manualAudioFiles.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => appActions.playAudio(manualAudioFiles)}
-                    className={`reviewer-popover-item w-full h-9 px-3 rounded-xl border text-[12px] font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                      playingAudioFile
-                        ? 'bg-[var(--brand-soft)] border-[var(--brand-border)] text-[var(--brand-text)]'
-                        : isDark
-                        ? 'bg-white/[0.04] border-white/[0.08] text-[var(--text-primary)] hover:bg-white/[0.08]'
-                        : 'bg-[var(--bg-subtle)]/70 border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
+                  {isSideDock && manualAudioFiles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => appActions.playAudio(manualAudioFiles)}
+                      className={`reviewer-popover-item w-full h-9 px-3 rounded-xl border text-[12px] font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                        playingAudioFile
+                          ? 'bg-[var(--brand-soft)] border-[var(--brand-border)] text-[var(--brand-text)]'
+                          : isDark
+                          ? 'bg-white/[0.04] border-white/[0.08] text-[var(--text-primary)] hover:bg-white/[0.08]'
+                          : 'bg-[var(--bg-subtle)]/70 border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <svg
+                          className="w-3.5 h-3.5 opacity-85 shrink-0"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                          <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                        </svg>
+                        <span className="truncate">{t('readAloud')}</span>
+                      </span>
+                      {showShortcutHints && <kbd className="text-[10px] opacity-70 font-mono shrink-0">R</kbd>}
+                    </button>
+                  )}
+
+                  {/* Section 1: Card Audio (matching Display Popover flat section typography) */}
+                  <div className="flex flex-col gap-2.5">
+                    <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                      {t('reviewAudioCardSectionTitle')}
+                    </span>
+
+                    <div className="flex items-center justify-between gap-3">
+                      <label
+                        htmlFor={autoFrontSwitchId}
+                        className="min-w-0 flex-1 cursor-pointer select-none"
+                      >
+                        <span className="block text-[12px] font-medium text-[var(--text-primary)] leading-snug">
+                          {t('autoPlayFrontAudioTitle')}
+                        </span>
+                      </label>
+                      <input
+                        id={autoFrontSwitchId}
+                        type="checkbox"
+                        checked={autoPlayFrontAudio}
+                        onChange={() => {
+                          const next = !autoPlayFrontAudio;
+                          appActions.updatePreferences({ autoPlayFrontAudio: next });
+                          if (!next && !isCardFlipped) {
+                            appActions.stopAudio();
+                          }
+                        }}
+                        {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                        {...(supportsNativeSwitch
+                          ? {}
+                          : { role: 'switch', 'aria-checked': autoPlayFrontAudio })}
+                        data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                        className="anki-switch anki-switch-sm shrink-0"
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-3">
+                        <label
+                          htmlFor={autoBackSwitchId}
+                          className="min-w-0 flex-1 cursor-pointer select-none"
+                        >
+                          <span className="block text-[12px] font-medium text-[var(--text-primary)] leading-snug">
+                            {t('autoPlayBackAudioTitle')}
+                          </span>
+                        </label>
+                        <input
+                          id={autoBackSwitchId}
+                          type="checkbox"
+                          checked={autoPlayBackAudio}
+                          onChange={() => {
+                            const next = !autoPlayBackAudio;
+                            appActions.updatePreferences({ autoPlayBackAudio: next });
+                            if (!next && isCardFlipped) {
+                              appActions.stopAudio();
+                            }
+                          }}
+                          {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                          {...(supportsNativeSwitch
+                            ? {}
+                            : { role: 'switch', 'aria-checked': autoPlayBackAudio })}
+                          data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                          className="anki-switch anki-switch-sm shrink-0"
+                        />
+                      </div>
+                      <p className="m-0 text-[11px] leading-snug text-[var(--text-secondary)]">
+                        {t('autoPlayBackFallbackNote')}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-0.5">
                       <svg
-                        className="w-3.5 h-3.5 opacity-85 shrink-0"
+                        className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]"
                         viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
@@ -2999,112 +3309,162 @@ export const ReviewerView: React.FC = () => {
                         aria-hidden="true"
                       >
                         <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                        {cardAudioVolume > 0 ? (
+                          <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                        ) : (
+                          <line x1="22" y1="9" x2="16" y2="15" />
+                        )}
                       </svg>
-                      <span className="truncate">{t('readAloud')}</span>
-                    </span>
-                    {showShortcutHints && <kbd className="text-[10px] opacity-70 font-mono shrink-0">R</kbd>}
-                  </button>
-                )}
-
-                <div className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <label
-                      htmlFor={autoFrontSwitchId}
-                      className="min-w-0 flex-1 cursor-pointer select-none"
-                    >
-                      <span className="block text-[12px] font-medium text-[var(--text-primary)] leading-snug">
-                        {t('autoPlayFrontAudioTitle')}
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={cardAudioVolume}
+                        aria-label={`${t('reviewAudioCardSectionTitle')} ${t('reviewAudioVolumeLabel')}`}
+                        aria-valuetext={`${cardAudioVolume}%`}
+                        data-card-audio-volume-slider="true"
+                        style={{ '--vol-pct': `${cardAudioVolume}%` } as React.CSSProperties}
+                        onChange={(e) => appActions.setCardAudioVolume(Number(e.target.value))}
+                        className="reviewer-volume-slider"
+                      />
+                      <span className="text-[11px] font-medium tabular-nums text-[var(--text-secondary)] w-8 text-end shrink-0">
+                        {cardAudioVolume}%
                       </span>
-                    </label>
-                    <input
-                      id={autoFrontSwitchId}
-                      type="checkbox"
-                      checked={autoPlayFrontAudio}
-                      onChange={() => {
-                        const next = !autoPlayFrontAudio;
-                        appActions.updatePreferences({ autoPlayFrontAudio: next });
-                        if (!next && !isCardFlipped) {
-                          appActions.stopAudio();
-                        }
-                      }}
-                      {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
-                      {...(supportsNativeSwitch
-                        ? {}
-                        : { role: 'switch', 'aria-checked': autoPlayFrontAudio })}
-                      data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
-                      className="anki-switch anki-switch-sm shrink-0"
-                    />
+                    </div>
                   </div>
 
+                  {/* Section 2: Study Feedback Sound (matching Display Popover bottom toggle divider) */}
                   <div
-                    className={`pt-3 border-t flex flex-col gap-1.5 ${
+                    className={`pt-3 border-t flex flex-col gap-2 ${
                       isDark ? 'border-white/[0.08]' : 'border-[var(--border-subtle)]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-3">
-                      <label
-                        htmlFor={autoBackSwitchId}
-                        className="min-w-0 flex-1 cursor-pointer select-none"
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-3">
+                        <label
+                          htmlFor={feedbackSoundSwitchId}
+                          className="min-w-0 flex-1 cursor-pointer select-none"
+                        >
+                          <span className="block text-[12px] font-medium text-[var(--text-primary)] leading-snug">
+                            {t('settingsReviewFeedbackSoundTitle')}
+                          </span>
+                        </label>
+                        <input
+                          id={feedbackSoundSwitchId}
+                          type="checkbox"
+                          checked={reviewFeedbackSound}
+                          onChange={() => {
+                            const next = !reviewFeedbackSound;
+                            appActions.updatePreferences({ reviewFeedbackSound: next });
+                            if (next && !zenMode) {
+                              preloadReviewFeedbackSounds();
+                              playMcqCorrectChime();
+                            }
+                          }}
+                          {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                          {...(supportsNativeSwitch
+                            ? {}
+                            : { role: 'switch', 'aria-checked': reviewFeedbackSound })}
+                          data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                          className="anki-switch anki-switch-sm shrink-0"
+                        />
+                      </div>
+                      <p className="m-0 text-[11px] leading-snug text-[var(--text-secondary)]">
+                        {t('reviewFeedbackSoundQuickSub')}
+                      </p>
+                    </div>
+
+                    <div
+                      className={`flex items-center gap-2 pt-0.5 transition-opacity duration-150 ${
+                        reviewFeedbackSound ? '' : 'opacity-45'
+                      }`}
+                    >
+                      <svg
+                        className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
                       >
-                        <span className="block text-[12px] font-medium text-[var(--text-primary)] leading-snug">
-                          {t('autoPlayBackAudioTitle')}
-                        </span>
-                      </label>
+                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                        {reviewFeedbackSound && reviewFeedbackSoundVolume > 0 ? (
+                          <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                        ) : (
+                          <line x1="22" y1="9" x2="16" y2="15" />
+                        )}
+                      </svg>
                       <input
-                        id={autoBackSwitchId}
-                        type="checkbox"
-                        checked={autoPlayBackAudio}
-                        onChange={() => {
-                          const next = !autoPlayBackAudio;
-                          appActions.updatePreferences({ autoPlayBackAudio: next });
-                          if (!next && isCardFlipped) {
-                            appActions.stopAudio();
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={reviewFeedbackSoundVolume}
+                        disabled={!reviewFeedbackSound}
+                        aria-label={`${t('settingsReviewFeedbackSoundTitle')} ${t('reviewAudioVolumeLabel')}`}
+                        aria-valuetext={`${reviewFeedbackSoundVolume}%`}
+                        data-feedback-sound-volume-slider="true"
+                        style={{ '--vol-pct': `${reviewFeedbackSoundVolume}%` } as React.CSSProperties}
+                        onChange={(e) => appActions.setReviewFeedbackSoundVolume(Number(e.target.value))}
+                        onPointerUp={() => {
+                          if (reviewFeedbackSound && !zenMode && reviewFeedbackSoundVolume > 0) {
+                            playMcqCorrectChime();
                           }
                         }}
-                        {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
-                        {...(supportsNativeSwitch
-                          ? {}
-                          : { role: 'switch', 'aria-checked': autoPlayBackAudio })}
-                        data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
-                        className="anki-switch anki-switch-sm shrink-0"
+                        onKeyUp={(e) => {
+                          if (
+                            (e.key === 'ArrowLeft' ||
+                              e.key === 'ArrowRight' ||
+                              e.key === 'ArrowUp' ||
+                              e.key === 'ArrowDown') &&
+                            reviewFeedbackSound &&
+                            !zenMode &&
+                            reviewFeedbackSoundVolume > 0
+                          ) {
+                            playMcqCorrectChime();
+                          }
+                        }}
+                        className="reviewer-volume-slider"
                       />
+                      <span className="text-[11px] font-medium tabular-nums text-[var(--text-secondary)] w-8 text-end shrink-0">
+                        {reviewFeedbackSoundVolume}%
+                      </span>
                     </div>
-                    <p className="m-0 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                      {t('autoPlayBackFallbackNote')}
-                    </p>
                   </div>
-                </div>
 
-                <div
-                  className={`pt-3 border-t ${
-                    isDark ? 'border-white/[0.08]' : 'border-[var(--border-subtle)]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      closePopoverEl(audioPopoverRef.current);
-                      setAudioPopoverOpen(false);
-                      setAppState({ settingsInitialTab: 'answer', settingsOpen: true });
-                    }}
-                    className="reviewer-popover-item reviewer-popover-link w-full px-3 py-2 rounded-xl border text-[11.5px] font-medium flex items-center justify-between gap-2 cursor-pointer"
+                  {/* Subtle Footer Action */}
+                  <div
+                    className={`pt-2.5 border-t ${
+                      isDark ? 'border-white/[0.08]' : 'border-[var(--border-subtle)]'
+                    }`}
                   >
-                    <span className="truncate">{t('openAnswerSettingsLink')}</span>
-                    <svg
-                      className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)] rtl:rotate-180"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closePopoverEl(audioPopoverRef.current);
+                        setAudioPopoverOpen(false);
+                        setAppState({ settingsInitialTab: 'answer', settingsOpen: true });
+                      }}
+                      className="reviewer-popover-item w-full h-8 px-2 -mx-2 rounded-lg text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2 cursor-pointer transition-colors"
                     >
-                      <polyline points="9 18 15 12 9 6" />
-                    </svg>
-                  </button>
-                </div>
+                      <span className="truncate">{t('openAnswerSettingsLink')}</span>
+                      <svg
+                        className="w-3.5 h-3.5 shrink-0 opacity-75 rtl:rotate-180"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <polyline points="9 18 15 12 9 6" />
+                      </svg>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -3647,7 +4007,7 @@ export const ReviewerView: React.FC = () => {
                         >
                           <svg
                             className={`w-3.5 h-3.5 shrink-0 transition-opacity ${
-                              autoPlayFrontAudio || autoPlayBackAudio || audioPopoverOpen
+                              autoPlayFrontAudio || autoPlayBackAudio || reviewFeedbackSound || audioPopoverOpen
                                 ? 'opacity-90'
                                 : 'opacity-55'
                             }`}
@@ -3698,7 +4058,7 @@ export const ReviewerView: React.FC = () => {
                           aria-hidden="true"
                         >
                           <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                          {autoPlayFrontAudio || autoPlayBackAudio ? (
+                          {autoPlayFrontAudio || autoPlayBackAudio || reviewFeedbackSound ? (
                             <>
                               <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
                               <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
@@ -3931,6 +4291,7 @@ export const ReviewerView: React.FC = () => {
             accentColor={accentColor}
             isDark={isDark}
             inspectorOpen={inspectorOpen}
+            scratchpadOpen={scratchpadOpen}
           />
           <div
             ref={pullPillRef}
@@ -4214,7 +4575,7 @@ export const ReviewerView: React.FC = () => {
                 {/* Top Card Meta */}
                 <div
                   ref={cardHeaderMetaRef}
-                  className={`flex items-center justify-between ${
+                  className={`flex items-center justify-between gap-2 ${
                     isSandboxCard ? 'mb-2.5' : isStageWidened ? 'mb-3.5' : 'mb-4'
                   }`}
                 >
@@ -4275,14 +4636,40 @@ export const ReviewerView: React.FC = () => {
                       ))}
                   </div>
 
-                  <span className="text-[11px] text-[var(--text-secondary)]">
-                    {t('fsrsPredictHeader', {
-                      ivl: (currentCard.predictions?.good || '').replace(/[后後]$/, ''),
-                    })}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      {t('fsrsPredictHeader', {
+                        ivl: (currentCard.predictions?.good || '').replace(/[后後]$/, ''),
+                      })}
+                    </span>
+                    {currentCard.cardType === 'new' && (
+                      <span className="reviewer-badge-trim px-2 py-0.5 rounded-md bg-[var(--status-warning-soft)] text-[var(--status-warning-text)] text-[11px] font-medium shrink-0 inline-flex items-center gap-1">
+                        <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[var(--status-warning)]" />
+                        <span>{t('statusNew')}</span>
+                      </span>
+                    )}
+                  </div>
                 </div>
 
-                {isSandboxCard ? (
+                {isMcqCard && currentCard.mcq ? (
+                  <div className="my-1">
+                    <McqReviewCard
+                      mcq={currentCard.mcq}
+                      cardKey={cardInstanceKey || String(currentCard.id)}
+                      language={resolvedLang}
+                      shuffleOptions={mcqShuffleOptions}
+                      showShortcutHints={showShortcutHints}
+                      selectedIndices={mcqSelectedIndices}
+                      submitted={mcqSubmitted || isCardFlipped}
+                      onSelectOption={handleMcqSelectOption}
+                      onConfirmMultiple={handleMcqConfirmMultiple}
+                      scaleFactor={scaleFactor}
+                      onImageZoom={(target) =>
+                        setLightboxTarget({ mode: 'img', src: target.src, alt: target.alt || undefined })
+                      }
+                    />
+                  </div>
+                ) : isSandboxCard ? (
                   <div className="my-1">
                     <SandboxCardFrame
                       cardId={currentCard.id}
@@ -4688,7 +5075,7 @@ export const ReviewerView: React.FC = () => {
                     aria-hidden="true"
                   >
                     <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                    {autoPlayFrontAudio || autoPlayBackAudio || manualAudioFiles.length > 0 ? (
+                    {autoPlayFrontAudio || autoPlayBackAudio || reviewFeedbackSound || manualAudioFiles.length > 0 ? (
                       <>
                         <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
                         <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />

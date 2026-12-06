@@ -49,6 +49,13 @@
   学习页面触控板双指滑动快捷手势开关（未翻面下拉翻面、翻面后左右滑动评分）。关闭后仅保留常规上下滚动与按钮/键盘操作。
 - `review_swipe_left_action` / `review_swipe_right_action`：`"again"` | `"hard"` | `"good"` | `"easy"`（默认左滑 `"again"`、右滑 `"good"`）
   自定义学习页面翻面后双指左滑与右滑各自对应的评分动作（支持四档评分，左右可独立选择相同或不同动作）。
+- `mcq_shuffle_options`：`true` / `false`（默认 `true`）
+  单选 / 多选题卡片复习时是否确定性随机打乱选项顺序（自动保护「以上皆是 / 以上均正确 / All of the above」等末尾固定项；可在「设置 → 答题设置」开关）。
+- `review_feedback_sound`：`true` / `false`（默认 `false`）
+- `card_audio_volume`：`0` ~ `100`（默认 `100`，控制卡片朗读音频播放音量）
+- `review_feedback_sound_volume`：`0` ~ `100`（默认 `60`，控制答对、答错及牌组完成学习提示音音量）
+- `show_review_rating_toast`：`true` / `false`（默认 `true`，控制普通复习模式下评分后是否显示顶部提示）
+  选择题作答后是否播放离线轻音效提示（默认关闭保持书房安静，可在「设置 → 答题设置」开启；禅模式静音态下始终静默）。
 - `zen_sound_enabled`：`true` / `false`（默认 `true`）
   禅模式仪式与触感音效开关（燃香、颂钵、法鼓、和纸翻面与落卡声），与环境声景独立控制。
 - `zen_sfx_volume` / `zen_ambience_volume`：`0.0` ~ `1.0`（默认 `0.5`）

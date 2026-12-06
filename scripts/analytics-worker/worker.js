@@ -798,6 +798,8 @@ const DASHBOARD_HTML = `<!doctype html>
       card_flag: "旗标标记",
       card_suspend: "暂停/恢复卡片",
       card_bury: "搁置卡片",
+      mcq_review: "选择题作答",
+      ai_skill_export: "导出 AI 制卡 Skill",
       card_forget: "重置卡片进度",
       card_delete: "删除卡片",
       sandbox_compat: "原生兼容沙盒",
@@ -816,6 +818,8 @@ const DASHBOARD_HTML = `<!doctype html>
       onboarding_open: "打开新手引导",
       onboarding_complete: "完成新手引导",
       native_editor_open: "原生编辑器",
+      scratchpad: "草稿纸",
+      share_card: "成就分享卡片",
       skip_card_30m: "跳过卡片（30 分钟）"
     };
     const ACCENT_META = {

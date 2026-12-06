@@ -3,6 +3,8 @@ import { translate } from '../../i18n/translations';
 import { appActions, setAppState, useAppStore } from '../../stores/useAppStore';
 import { getClosestFromTarget, isTypingTarget } from '../../utils/domTarget';
 import { renderMathAndRichHtml } from '../../utils/mathRenderer';
+import { buildShuffledMcqOptions, evaluateMcqSelection } from '../../utils/mcq';
+import { McqReviewCard } from '../reviewer/McqReviewCard';
 import {
   resolveAutoPlayAudioFiles,
   resolveManualPlayAudioFiles,
@@ -69,6 +71,8 @@ export const ZenReviewView: React.FC = () => {
     reviewStageWidth,
     reviewContentScale,
     compatMode,
+    sandboxNoteTypeIds,
+    mcqShuffleOptions,
     dashboard,
     decks,
     dayBoundary,
@@ -128,7 +132,89 @@ export const ZenReviewView: React.FC = () => {
     ? 'zen-paper-enter-alt'
     : 'zen-paper-enter';
 
+  const isExplicitlySandboxedMcq = Boolean(
+    currentCard?.notetypeId && sandboxNoteTypeIds.includes(String(currentCard.notetypeId))
+  );
+  const isMcqCard = Boolean(currentCard?.mcq && !isExplicitlySandboxedMcq);
+  const [mcqSelectedIndices, setMcqSelectedIndices] = useState<number[]>([]);
+  const [mcqSubmitted, setMcqSubmitted] = useState<boolean>(false);
+  const [mcqOutcome, setMcqOutcome] = useState<{
+    isCorrect: boolean;
+    recommendedEase: 1 | 3;
+  } | null>(null);
+  const mcqRevealGuardUntilRef = useRef<number>(0);
+
   useEffect(() => {
+    setMcqSelectedIndices([]);
+    setMcqSubmitted(false);
+    setMcqOutcome(null);
+    mcqRevealGuardUntilRef.current = 0;
+  }, [cardInstanceKey]);
+
+  useEffect(() => {
+    if (!isCardFlipped && mcqSubmitted) {
+      setMcqSelectedIndices([]);
+      setMcqSubmitted(false);
+      setMcqOutcome(null);
+      mcqRevealGuardUntilRef.current = 0;
+    }
+  }, [isCardFlipped, mcqSubmitted]);
+
+  const mcqDisplayedOptions = useMemo(() => {
+    if (!isMcqCard || !currentCard?.mcq) return [];
+    return buildShuffledMcqOptions(
+      currentCard.mcq.options,
+      cardInstanceKey || String(currentCard.id),
+      mcqShuffleOptions
+    );
+  }, [isMcqCard, currentCard, cardInstanceKey, mcqShuffleOptions]);
+
+  const finalizeMcqSubmission = useCallback(
+    (selected: number[]) => {
+      if (!isMcqCard || !currentCard?.mcq || mcqSubmitted) return;
+      const outcome = evaluateMcqSelection(
+        currentCard.mcq.mode,
+        selected,
+        currentCard.mcq.correctIndices
+      );
+      setMcqSelectedIndices(selected);
+      setMcqSubmitted(true);
+      setMcqOutcome({
+        isCorrect: outcome.isCorrect,
+        recommendedEase: outcome.recommendedEase,
+      });
+      mcqRevealGuardUntilRef.current = Date.now() + 350;
+      appActions.flipCard();
+      appActions.trackFeature('mcq_review');
+    },
+    [isMcqCard, currentCard, mcqSubmitted]
+  );
+
+  const handleMcqSelectOption = useCallback(
+    (origIndex: number) => {
+      if (!isMcqCard || !currentCard?.mcq || mcqSubmitted) return;
+      if (currentCard.mcq.mode === 'single') {
+        finalizeMcqSubmission([origIndex]);
+      } else {
+        setMcqSelectedIndices((prev) =>
+          prev.includes(origIndex)
+            ? prev.filter((idx) => idx !== origIndex)
+            : [...prev, origIndex]
+        );
+      }
+    },
+    [isMcqCard, currentCard, mcqSubmitted, finalizeMcqSubmission]
+  );
+
+  const handleMcqConfirmMultiple = useCallback(() => {
+    if (!isMcqCard || !currentCard?.mcq || mcqSubmitted || mcqSelectedIndices.length === 0) {
+      return;
+    }
+    finalizeMcqSubmission(mcqSelectedIndices);
+  }, [isMcqCard, currentCard, mcqSubmitted, mcqSelectedIndices, finalizeMcqSubmission]);
+
+  useEffect(() => {
+    if (isMcqCard) return;
     if (!currentCard || (!compatMode && !currentCard.needsSandbox)) return;
     if (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml) {
       prefetchSandboxKatexFontCss();
@@ -402,11 +488,47 @@ export const ZenReviewView: React.FC = () => {
 
       if (isSessionComplete || !currentCard) return;
 
+      if (
+        isMcqCard &&
+        !isCardFlipped &&
+        !mcqSubmitted &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        if (/^[1-6]$/.test(e.key)) {
+          const optIdx = parseInt(e.key, 10) - 1;
+          const targetOpt = mcqDisplayedOptions[optIdx];
+          if (targetOpt) {
+            e.preventDefault();
+            scheduleCursorIdle();
+            handleMcqSelectOption(targetOpt.index);
+            return;
+          }
+        } else if (/^[a-d]$/i.test(e.key)) {
+          const optIdx = e.key.toLowerCase().charCodeAt(0) - 97;
+          const targetOpt = mcqDisplayedOptions[optIdx];
+          if (targetOpt) {
+            e.preventDefault();
+            scheduleCursorIdle();
+            handleMcqSelectOption(targetOpt.index);
+            return;
+          }
+        }
+      }
+
       if (e.key === ' ') {
         e.preventDefault();
         scheduleCursorIdle();
         if (isCardFlipped) {
+          if (isMcqCard && Date.now() < mcqRevealGuardUntilRef.current) return;
           triggerRateWithInkPulse(3);
+        } else if (isMcqCard) {
+          if (currentCard.mcq?.mode === 'multiple' && mcqSelectedIndices.length > 0) {
+            handleMcqConfirmMultiple();
+          } else {
+            finalizeMcqSubmission([]);
+          }
         } else {
           appActions.flipCard();
         }
@@ -437,12 +559,29 @@ export const ZenReviewView: React.FC = () => {
         if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey) {
           e.preventDefault();
           scheduleCursorIdle();
-          appActions.flipCard();
+          if (isMcqCard) {
+            if (currentCard.mcq?.mode === 'multiple' && mcqSelectedIndices.length > 0) {
+              handleMcqConfirmMultiple();
+            } else {
+              finalizeMcqSubmission([]);
+            }
+          } else {
+            appActions.flipCard();
+          }
         }
         return;
       }
 
       if (e.metaKey || e.ctrlKey) return;
+
+      if (
+        isMcqCard &&
+        Date.now() < mcqRevealGuardUntilRef.current &&
+        (e.key === 'Enter' || e.key === '1' || e.key === '2' || e.key === '3' || e.key === '4')
+      ) {
+        e.preventDefault();
+        return;
+      }
 
       if (answerButtonMode === 'four' || optionKeyHeld || e.altKey) {
         if (e.key === '1') {
@@ -506,6 +645,13 @@ export const ZenReviewView: React.FC = () => {
     isDissolvingCard,
     showIncenseSheet,
     zenSoundEnabled,
+    isMcqCard,
+    mcqSubmitted,
+    mcqDisplayedOptions,
+    mcqSelectedIndices,
+    handleMcqSelectOption,
+    handleMcqConfirmMultiple,
+    finalizeMcqSubmission,
   ]);
 
   const sessionCrossedDay = Boolean(
@@ -758,10 +904,12 @@ export const ZenReviewView: React.FC = () => {
   }
 
   // ============== PURE PAPER ACTIVE REVIEW ==============
-  const isSandboxCard = Boolean(
-    (compatMode || currentCard.needsSandbox) &&
-      (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml)
-  );
+  const isSandboxCard =
+    !isMcqCard &&
+    Boolean(
+      (compatMode || currentCard.needsSandbox) &&
+        (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml)
+    );
   const combinedCardMarkup = [
     currentCard.frontHtml,
     currentCard.frontAnswerHtml,
@@ -1038,7 +1186,25 @@ export const ZenReviewView: React.FC = () => {
               </div>
             )}
 
-            {isSandboxCard ? (
+            {isMcqCard && currentCard.mcq ? (
+              <div className="my-1">
+                <McqReviewCard
+                  mcq={currentCard.mcq}
+                  cardKey={cardInstanceKey || String(currentCard.id)}
+                  language={resolvedLang}
+                  shuffleOptions={mcqShuffleOptions}
+                  showShortcutHints={false}
+                  selectedIndices={mcqSelectedIndices}
+                  submitted={mcqSubmitted || isCardFlipped}
+                  onSelectOption={handleMcqSelectOption}
+                  onConfirmMultiple={handleMcqConfirmMultiple}
+                  scaleFactor={scaleFactor}
+                  onImageZoom={(target) =>
+                    setLightboxTarget({ mode: 'img', src: target.src, alt: target.alt || undefined })
+                  }
+                />
+              </div>
+            ) : isSandboxCard ? (
               <div className="my-1">
                 <SandboxCardFrame
                   cardId={currentCard.id}
@@ -1178,19 +1344,35 @@ export const ZenReviewView: React.FC = () => {
       <footer className="zen-review-dock relative z-10 shrink-0 px-6 pt-2 pb-10 flex items-center justify-center">
         <div className="w-[440px] max-w-full">
           {!isCardFlipped ? (
-            <button
-              type="button"
-              onClick={() => appActions.flipCard()}
-              className="zen-reveal-btn zen-serif w-full"
-            >
-              {t('showAnswerBtn')}
-            </button>
+            isMcqCard ? (
+              <button
+                type="button"
+                onClick={() =>
+                  currentCard.mcq?.mode === 'multiple' && mcqSelectedIndices.length > 0
+                    ? handleMcqConfirmMultiple()
+                    : finalizeMcqSubmission([])
+                }
+                className="zen-reveal-btn zen-serif w-full"
+              >
+                {currentCard.mcq?.mode === 'multiple' && mcqSelectedIndices.length > 0
+                  ? t('mcqConfirmBtn')
+                  : t('mcqRevealAnswerBtn')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => appActions.flipCard()}
+                className="zen-reveal-btn zen-serif w-full"
+              >
+                {t('showAnswerBtn')}
+              </button>
+            )
           ) : showFourButtons ? (
             <div className="grid grid-cols-4 gap-2.5 w-full">
               <button
                 type="button"
                 onClick={() => triggerRateWithInkPulse(1)}
-                className={`zen-rate-btn zen-rate-btn--danger ${pulsingEase === 1 ? 'zen-rate-btn--pulsing' : ''}`}
+                className={`zen-rate-btn zen-rate-btn--danger ${pulsingEase === 1 ? 'zen-rate-btn--pulsing' : ''} ${isMcqCard && mcqOutcome?.recommendedEase === 1 ? 'reviewer-cta-recommended' : ''}`}
               >
                 {t('rateAgain')}
               </button>
@@ -1204,7 +1386,7 @@ export const ZenReviewView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => triggerRateWithInkPulse(3)}
-                className={`zen-rate-btn zen-rate-btn--success ${pulsingEase === 3 ? 'zen-rate-btn--pulsing' : ''}`}
+                className={`zen-rate-btn zen-rate-btn--success ${pulsingEase === 3 ? 'zen-rate-btn--pulsing' : ''} ${isMcqCard && mcqOutcome?.recommendedEase === 3 ? 'reviewer-cta-recommended' : ''}`}
               >
                 {t('rateGood')}
               </button>
@@ -1221,14 +1403,14 @@ export const ZenReviewView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => triggerRateWithInkPulse(1)}
-                className={`zen-rate-btn zen-rate-btn--danger ${pulsingEase === 1 ? 'zen-rate-btn--pulsing' : ''}`}
+                className={`zen-rate-btn zen-rate-btn--danger ${pulsingEase === 1 ? 'zen-rate-btn--pulsing' : ''} ${isMcqCard && mcqOutcome?.recommendedEase === 1 ? 'reviewer-cta-recommended' : ''}`}
               >
                 {t('rateAgain')}
               </button>
               <button
                 type="button"
                 onClick={() => triggerRateWithInkPulse(3)}
-                className={`zen-rate-btn zen-rate-btn--success ${pulsingEase === 3 ? 'zen-rate-btn--pulsing' : ''}`}
+                className={`zen-rate-btn zen-rate-btn--success ${pulsingEase === 3 ? 'zen-rate-btn--pulsing' : ''} ${isMcqCard && mcqOutcome?.recommendedEase === 3 ? 'reviewer-cta-recommended' : ''}`}
               >
                 {t('rateGood')}
               </button>

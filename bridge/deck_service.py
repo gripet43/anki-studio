@@ -345,6 +345,21 @@ class DeckService:
         )
 
     @classmethod
+    def _normalize_audio_volume_prefs(cls, cfg: Dict[str, Any]) -> Tuple[int, int]:
+        """Normalizes card audio volume (0-100, default 100) and feedback sound volume (0-100, default 60)."""
+        if not isinstance(cfg, dict):
+            return 100, 60
+        try:
+            card_vol = int(round(float(cfg.get("card_audio_volume", 100))))
+        except (TypeError, ValueError):
+            card_vol = 100
+        try:
+            fb_vol = int(round(float(cfg.get("review_feedback_sound_volume", 60))))
+        except (TypeError, ValueError):
+            fb_vol = 60
+        return max(0, min(100, card_vol)), max(0, min(100, fb_vol))
+
+    @classmethod
     def _normalize_zen_audio_prefs(cls, cfg: Dict[str, Any]) -> Tuple[bool, float, float, str]:
         """Normalizes Zen Mode SFX and ambient soundscape preferences with safe defaults."""
         if not isinstance(cfg, dict):
@@ -363,6 +378,15 @@ class DeckService:
         raw_scene = str(cfg.get("zen_ambience") or "silent").strip().lower()
         scene = raw_scene if raw_scene in ("silent", "rain", "wind", "warmth") else "silent"
         return sound_enabled, sfx_vol, amb_vol, scene
+
+    @classmethod
+    def _normalize_mcq_prefs(cls, cfg: Dict[str, Any]) -> Tuple[bool, bool]:
+        """Normalizes MCQ option shuffle (default ON) and review feedback sound (default OFF)."""
+        if not isinstance(cfg, dict):
+            return True, False
+        shuffle_opts = cls._coerce_bool(cfg.get("mcq_shuffle_options"), True)
+        feedback_sound = cls._coerce_bool(cfg.get("review_feedback_sound"), False)
+        return shuffle_opts, feedback_sound
 
     @staticmethod
     def _normalize_review_display_prefs(cfg: Dict[str, Any]) -> Tuple[str, int]:
@@ -434,6 +458,19 @@ class DeckService:
         if not isinstance(cfg, dict):
             return ""
         return str(cfg.get("onboarding_completed_id") or "").strip()[:64]
+
+    @classmethod
+    def _resolve_study_goal_hint_seen(cls, cfg: Dict[str, Any]) -> bool:
+        """Resolves per-profile one-time study countdown discovery hint state.
+
+        Automatically resolves to True when the profile already has any study goals
+        (including archived ones) so users who already know the feature are never nudged.
+        """
+        if not isinstance(cfg, dict):
+            return False
+        if cls._coerce_bool(cfg.get("study_goal_hint_seen"), False):
+            return True
+        return bool(cls.normalize_study_goals(cfg.get("study_goals")))
 
     @classmethod
     def _has_existing_studio_footprint(cls, cfg: Dict[str, Any]) -> bool:
@@ -815,12 +852,19 @@ class DeckService:
                     "answerButtonMode": str(cfg.get("answer_button_mode") or "binary"),
                     "autoPlayFrontAudio": auto_play_front_audio,
                     "autoPlayBackAudio": auto_play_back_audio,
+                    "cardAudioVolume": self._normalize_audio_volume_prefs(cfg)[0],
                     "reviewStageWidth": review_stage_width,
                     "reviewContentScale": review_content_scale,
                     "reviewDockPosition": review_dock_position,
                     "reviewSwipeGestures": self._resolve_review_swipe_gestures(cfg),
                     "reviewSwipeLeftAction": self._normalize_review_swipe_actions(cfg)[0],
                     "reviewSwipeRightAction": self._normalize_review_swipe_actions(cfg)[1],
+                    "mcqShuffleOptions": self._normalize_mcq_prefs(cfg)[0],
+                    "reviewFeedbackSound": self._normalize_mcq_prefs(cfg)[1],
+                    "reviewFeedbackSoundVolume": self._normalize_audio_volume_prefs(cfg)[1],
+                    "showReviewRatingToast": self._coerce_bool(
+                        cfg.get("show_review_rating_toast", True), True
+                    ),
                     "zenSoundEnabled": zen_sound_enabled,
                     "zenSfxVolume": zen_sfx_volume,
                     "zenAmbienceVolume": zen_ambience_volume,
@@ -828,6 +872,7 @@ class DeckService:
                     "supportPrompt": self._normalize_support_prompt(cfg),
                     "lastSeenWhatsNewId": self._normalize_whats_new_id(cfg),
                     "onboardingCompletedId": self._normalize_onboarding_id(cfg),
+                    "studyGoalHintSeen": self._resolve_study_goal_hint_seen(cfg),
                     "debugMode": bool(cfg.get("debug_mode", False)),
                 },
                 "vacation": {
@@ -2861,6 +2906,48 @@ class DeckService:
             col.decks.remove([int(deck_id_raw)])
         return {"deleted": True, "deckId": deck_id_raw}
 
+    def set_deck_suspended(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Batch-suspends or unsuspends all cards in a deck (and its sub-decks) via official Anki APIs."""
+        deck_id_raw = str((data or {}).get("deckId", "")).strip()
+        suspended = bool((data or {}).get("suspended", True))
+        col = self.col
+        if not col or not deck_id_raw.isdigit():
+            return {
+                "success": False,
+                "deckId": deck_id_raw,
+                "suspended": suspended,
+                "affected": 0,
+                "error": "Collection unavailable or invalid deckId",
+            }
+
+        did = int(deck_id_raw)
+        deck_obj = col.decks.get(did, default=False)
+        if not deck_obj:
+            return {
+                "success": False,
+                "deckId": deck_id_raw,
+                "suspended": suspended,
+                "affected": 0,
+                "error": "Deck not found",
+            }
+
+        deck_name = str(deck_obj.get("name") or "")
+        escaped = deck_name.replace("\\", "\\\\").replace('"', '\\"')
+        state_filter = "-is:suspended" if suspended else "is:suspended"
+        cids = list(col.find_cards(f'deck:"{escaped}" {state_filter}'))
+        if cids:
+            if suspended:
+                col.sched.suspend_cards(cids)
+            else:
+                col.sched.unsuspend_cards(cids)
+        return {
+            "success": True,
+            "deckId": deck_id_raw,
+            "deckName": deck_name,
+            "suspended": suspended,
+            "affected": len(cids),
+        }
+
     # ---- Import / Export & System Maintenance Tools ----
 
     def trigger_native_import(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
@@ -3604,9 +3691,16 @@ class DeckService:
                 "tipsHiddenOn": str(cfg.get("dashboard_tips_hidden_on") or "").strip(),
                 "autoPlayFrontAudio": cls._normalize_review_audio_prefs(cfg)[0],
                 "autoPlayBackAudio": cls._normalize_review_audio_prefs(cfg)[1],
+                "cardAudioVolume": cls._normalize_audio_volume_prefs(cfg)[0],
                 "reviewSwipeGestures": cls._resolve_review_swipe_gestures(cfg),
                 "reviewSwipeLeftAction": cls._normalize_review_swipe_actions(cfg)[0],
                 "reviewSwipeRightAction": cls._normalize_review_swipe_actions(cfg)[1],
+                "mcqShuffleOptions": cls._normalize_mcq_prefs(cfg)[0],
+                "reviewFeedbackSound": cls._normalize_mcq_prefs(cfg)[1],
+                "reviewFeedbackSoundVolume": cls._normalize_audio_volume_prefs(cfg)[1],
+                "showReviewRatingToast": cls._coerce_bool(
+                    cfg.get("show_review_rating_toast", True), True
+                ),
                 "zenSoundEnabled": cls._normalize_zen_audio_prefs(cfg)[0],
                 "zenSfxVolume": cls._normalize_zen_audio_prefs(cfg)[1],
                 "zenAmbienceVolume": cls._normalize_zen_audio_prefs(cfg)[2],
@@ -3614,6 +3708,7 @@ class DeckService:
                 "supportPrompt": cls._normalize_support_prompt(cfg),
                 "lastSeenWhatsNewId": cls._normalize_whats_new_id(cfg),
                 "onboardingCompletedId": cls._normalize_onboarding_id(cfg),
+                "studyGoalHintSeen": cls._resolve_study_goal_hint_seen(cfg),
                 "debugMode": bool(cfg.get("debug_mode", False)),
             },
             "vacation": {

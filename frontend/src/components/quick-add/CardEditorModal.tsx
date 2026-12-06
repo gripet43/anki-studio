@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { callAnki, isAnkiNativeEnv, type CardSandboxPreviewData } from '../../bridge/pycmd';
 import { SandboxCardFrame } from '../reviewer/SandboxCardFrame';
+import { McqReviewCard } from '../reviewer/McqReviewCard';
 import { Tooltip } from '../common/Tooltip';
 import {
   AlertTriangleIcon,
@@ -34,6 +35,11 @@ import {
   getDistinctClozeOrdinals,
   rewriteClozeModeInFieldMap,
 } from '../../utils/clozeMode';
+import {
+  formatMcqAnswerLetters,
+  isAnchoredLastOption,
+  parseMcqOptionsInput,
+} from '../../utils/mcq';
 
 const FRONT_ALIASES = [
   '正面',
@@ -140,12 +146,19 @@ function pickEditorFrontAndBackKeys(
   return { fKey, bKey };
 }
 
-export type NoteCreationPreset = 'basic' | 'reversed' | 'cloze' | string;
+export type NoteCreationPreset =
+  | 'basic'
+  | 'reversed'
+  | 'cloze'
+  | 'mcq_single'
+  | 'mcq_multiple'
+  | string;
 
 interface NoteTypeOption {
   id: string;
   name: string;
   isCloze: boolean;
+  mcqMode?: 'single' | 'multiple' | null;
   fields: string[];
   isReversed?: boolean;
 }
@@ -209,6 +222,14 @@ export const CardEditorModal: React.FC = () => {
   const [noteTypeDropdownOpen, setNoteTypeDropdownOpen] = useState(false);
   const [selectedPreset, setSelectedPreset] = useState<NoteCreationPreset>('basic');
   const [customNoteTypes, setCustomNoteTypes] = useState<NoteTypeOption[]>([]);
+
+  // Structured MCQ Authoring State (create mode for mcq_single / mcq_multiple)
+  const [mcqQuestionText, setMcqQuestionText] = useState('');
+  const [mcqOptionsText, setMcqOptionsText] = useState('');
+  const [mcqAnswerIndices, setMcqAnswerIndices] = useState<number[]>([]);
+  const [mcqExplanationText, setMcqExplanationText] = useState('');
+  const [mcqPreviewSelected, setMcqPreviewSelected] = useState<number[]>([]);
+  const [mcqPreviewSubmitted, setMcqPreviewSubmitted] = useState(false);
 
   // Fields State
   const [front, setFront] = useState('');
@@ -422,6 +443,12 @@ export const CardEditorModal: React.FC = () => {
       setBackFieldName('背面');
       setFront('');
       setBack('');
+      setMcqQuestionText('');
+      setMcqOptionsText('');
+      setMcqAnswerIndices([]);
+      setMcqExplanationText('');
+      setMcqPreviewSelected([]);
+      setMcqPreviewSubmitted(false);
       setAdditionalFields({});
       setNoteFieldOrder([]);
       setAllFieldsMap({});
@@ -547,10 +574,52 @@ export const CardEditorModal: React.FC = () => {
 
   const isMultiFieldEdit = isEditMode && noteFieldOrder.length >= 3;
 
+  const selectedCustomNoteType = useMemo(
+    () => customNoteTypes.find((m) => `model:${m.id}` === selectedPreset) || null,
+    [customNoteTypes, selectedPreset]
+  );
+
+  const activeMcqCreateMode = useMemo<'single' | 'multiple' | null>(() => {
+    if (isEditMode) return null;
+    if (selectedPreset === 'mcq_single') return 'single';
+    if (selectedPreset === 'mcq_multiple') return 'multiple';
+    return selectedCustomNoteType?.mcqMode || null;
+  }, [isEditMode, selectedPreset, selectedCustomNoteType]);
+
+  const parsedMcqOptions = useMemo(() => parseMcqOptionsInput(mcqOptionsText), [mcqOptionsText]);
+
+  const validMcqAnswerIndices = useMemo(
+    () =>
+      mcqAnswerIndices
+        .filter((idx) => idx >= 0 && idx < parsedMcqOptions.length)
+        .sort((a, b) => a - b),
+    [mcqAnswerIndices, parsedMcqOptions.length]
+  );
+
+  const mcqAnswerFormatted = useMemo(
+    () => formatMcqAnswerLetters(validMcqAnswerIndices),
+    [validMcqAnswerIndices]
+  );
+
+  const mcqValidationError = useMemo(() => {
+    if (!activeMcqCreateMode) return null;
+    if (!mcqQuestionText.trim()) return t('mcqEditorNeedQuestion');
+    if (parsedMcqOptions.length < 2) return t('mcqEditorNeedTwoOptions');
+    if (validMcqAnswerIndices.length === 0) return t('mcqEditorNeedAnswer');
+    return null;
+  }, [
+    activeMcqCreateMode,
+    mcqQuestionText,
+    parsedMcqOptions.length,
+    validMcqAnswerIndices.length,
+    resolvedLang,
+  ]);
+
   // Dirty state computation
   const hasChanges = useMemo(() => {
     if (!isEditMode) {
       if (front.trim() || back.trim()) return true;
+      if (mcqQuestionText.trim() || mcqOptionsText.trim() || mcqExplanationText.trim()) return true;
       if (tags.length !== originalSnapshot.tags.length) return true;
       return tags.some((tItem, idx) => tItem !== originalSnapshot.tags[idx]);
     }
@@ -579,6 +648,9 @@ export const CardEditorModal: React.FC = () => {
     noteFieldOrder,
     allFieldsMap,
     originalFieldsMap,
+    mcqQuestionText,
+    mcqOptionsText,
+    mcqExplanationText,
   ]);
 
   // Cloze indicator, span count, distinct ordinals (c1, c2...) & grouping mode ('combined' vs 'split')
@@ -686,11 +758,21 @@ export const CardEditorModal: React.FC = () => {
   const hasAnyEditorContent = useMemo(
     () =>
       Boolean(
-        front.trim() ||
-          back.trim() ||
-          Object.values(editorFieldsPayload).some((v) => Boolean(v && v.trim()))
+        activeMcqCreateMode
+          ? mcqQuestionText.trim() || mcqOptionsText.trim() || mcqExplanationText.trim()
+          : front.trim() ||
+              back.trim() ||
+              Object.values(editorFieldsPayload).some((v) => Boolean(v && v.trim()))
       ),
-    [front, back, editorFieldsPayload]
+    [
+      activeMcqCreateMode,
+      mcqQuestionText,
+      mcqOptionsText,
+      mcqExplanationText,
+      front,
+      back,
+      editorFieldsPayload,
+    ]
   );
 
   useEffect(() => {
@@ -699,6 +781,7 @@ export const CardEditorModal: React.FC = () => {
       !compatMode ||
       !isAnkiNativeEnv() ||
       readOnlyImageOcclusion ||
+      Boolean(activeMcqCreateMode) ||
       ioPayload ||
       !hasAnyEditorContent
     ) {
@@ -858,7 +941,16 @@ export const CardEditorModal: React.FC = () => {
   const handleSelectNotePreset = (presetId: NoteCreationPreset, customModel?: NoteTypeOption) => {
     setSelectedPreset(presetId);
     setNoteTypeDropdownOpen(false);
-    if (customModel && customModel.fields.length >= 1) {
+    setMcqPreviewSelected([]);
+    setMcqPreviewSubmitted(false);
+    if (presetId === 'mcq_single' || customModel?.mcqMode === 'single') {
+      setFrontFieldName('Question');
+      setBackFieldName('Explanation');
+      setMcqAnswerIndices((prev) => (prev.length > 1 ? [prev[0]] : prev));
+    } else if (presetId === 'mcq_multiple' || customModel?.mcqMode === 'multiple') {
+      setFrontFieldName('Question');
+      setBackFieldName('Explanation');
+    } else if (customModel && customModel.fields.length >= 1) {
       const dummyFields: Record<string, string> = {};
       for (const f of customModel.fields) dummyFields[f] = '';
       const { fKey, bKey } = pickEditorFrontAndBackKeys(customModel.fields, dummyFields);
@@ -893,6 +985,12 @@ export const CardEditorModal: React.FC = () => {
   const activePresetLabel = useMemo(() => {
     if (front.includes('anki-io-wrap')) {
       return t('ioButtonLabel');
+    }
+    if (selectedPreset === 'mcq_single') {
+      return t('notePresetMcqSingleTitle');
+    }
+    if (selectedPreset === 'mcq_multiple') {
+      return t('notePresetMcqMultipleTitle');
     }
     if (selectedPreset === 'reversed') {
       return t('notePresetReversedTitle');
@@ -1040,14 +1138,24 @@ export const CardEditorModal: React.FC = () => {
       ...Object.keys(additionalFields),
     ]);
 
-  const canSubmit = !readOnlyImageOcclusion && !isIoModelSelected && (isMultiFieldEdit
-    ? noteFieldOrder.some((k) => Boolean((allFieldsMap[k] || '').trim()))
-    : (IMAGE_OCCLUSION_AUTHORING_ENABLED && Boolean(ioPayload?.occlusions)) || Boolean(front.trim()));
+  const canSubmit = !readOnlyImageOcclusion && !isIoModelSelected && (
+    activeMcqCreateMode
+      ? mcqValidationError === null
+      : isMultiFieldEdit
+      ? noteFieldOrder.some((k) => Boolean((allFieldsMap[k] || '').trim()))
+      : (IMAGE_OCCLUSION_AUTHORING_ENABLED && Boolean(ioPayload?.occlusions)) || Boolean(front.trim())
+  );
 
   // 连续制卡：保存成功后保留窗口，清空正文，保留牌组、卡型与标签。
   const resetComposerForNextCard = () => {
     setFront('');
     setBack('');
+    setMcqQuestionText('');
+    setMcqOptionsText('');
+    setMcqAnswerIndices([]);
+    setMcqExplanationText('');
+    setMcqPreviewSelected([]);
+    setMcqPreviewSubmitted(false);
     setAdditionalFields({});
     setAllFieldsMap({});
     setNoteFieldOrder([]);
@@ -1142,6 +1250,44 @@ export const CardEditorModal: React.FC = () => {
           tags: effectiveTags,
           fields: mergedFields,
         });
+        return savedOk;
+      } else if (activeMcqCreateMode) {
+        const customModelId = selectedPreset.startsWith('model:')
+          ? selectedPreset.slice('model:'.length)
+          : undefined;
+        const matchedMcqModel = customNoteTypes.find(
+          (m) => m.mcqMode === activeMcqCreateMode
+        );
+        const notePreset =
+          activeMcqCreateMode === 'multiple' ? 'mcq_multiple' : 'mcq_single';
+        const questionClean = mcqQuestionText.trim();
+        const optionsClean = parsedMcqOptions.join('\n');
+        const explanationClean = mcqExplanationText.trim();
+
+        const savedOk = await appActions.quickAddCard({
+          deckId: currentDeck.id,
+          deckName: currentDeck.name,
+          front: questionClean,
+          back: explanationClean,
+          tags: effectiveTags,
+          modelId: customModelId || matchedMcqModel?.id || undefined,
+          createReverseCard: false,
+          notePreset,
+          fields: {
+            Question: questionClean,
+            Options: optionsClean,
+            Answer: mcqAnswerFormatted,
+            Explanation: explanationClean,
+          },
+        });
+
+        if (savedOk) {
+          if (continuousCardCreation) {
+            resetComposerForNextCard();
+          } else {
+            setAppState({ quickAddOpen: false });
+          }
+        }
         return savedOk;
       } else {
         const formattedFront = front.trim();
@@ -1393,6 +1539,16 @@ export const CardEditorModal: React.FC = () => {
                         title: t('notePresetClozeTitle'),
                         desc: t('notePresetClozeDesc'),
                       },
+                      {
+                        id: 'mcq_single',
+                        title: t('notePresetMcqSingleTitle'),
+                        desc: t('notePresetMcqSingleDesc'),
+                      },
+                      {
+                        id: 'mcq_multiple',
+                        title: t('notePresetMcqMultipleTitle'),
+                        desc: t('notePresetMcqMultipleDesc'),
+                      },
                     ] as const
                   ).map((opt) => {
                     const isSel = selectedPreset === opt.id;
@@ -1420,11 +1576,11 @@ export const CardEditorModal: React.FC = () => {
                     );
                   })}
 
-                  {customNoteTypes.filter((m) => m.fields.length > 2).length > 0 && (
+                  {customNoteTypes.filter((m) => m.fields.length > 2 && !m.mcqMode).length > 0 && (
                     <>
                       <div className="my-1 border-t border-black/5 dark:border-white/5" />
                       {customNoteTypes
-                        .filter((m) => m.fields.length > 2)
+                        .filter((m) => m.fields.length > 2 && !m.mcqMode)
                         .map((m) => {
                           const pKey = `model:${m.id}`;
                           const isSel = selectedPreset === pKey;
@@ -1744,6 +1900,119 @@ export const CardEditorModal: React.FC = () => {
                   </div>
                 );
               })()
+            ) : activeMcqCreateMode ? (
+              <div className="space-y-4">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[12px] font-semibold text-[#6E6E73] dark:text-[#A0A2B2]">
+                      {t('mcqEditorQuestionLabel')}
+                    </label>
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)] text-[10px] font-semibold">
+                      {t('requiredBadge')}
+                    </span>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={mcqQuestionText}
+                    onChange={(e) => {
+                      setMcqQuestionText(e.target.value);
+                      setMcqPreviewSubmitted(false);
+                    }}
+                    placeholder={t('mcqEditorQuestionPlaceholder')}
+                    className={`w-full py-2.5 px-3 rounded-xl border text-[13.5px] leading-relaxed focus:outline-none focus:border-[var(--brand)] resize-y ${inputBg} ${cardBorder}`}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[12px] font-semibold text-[#6E6E73] dark:text-[#A0A2B2]">
+                      {t('mcqEditorOptionsLabel')}
+                    </label>
+                    <span className="text-[11px] text-[#8E8E93]">
+                      {t('mcqEditorOptionsCountHint', { count: parsedMcqOptions.length })}
+                    </span>
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={mcqOptionsText}
+                    onChange={(e) => {
+                      setMcqOptionsText(e.target.value);
+                      setMcqPreviewSelected([]);
+                      setMcqPreviewSubmitted(false);
+                    }}
+                    placeholder={t('mcqEditorOptionsPlaceholder')}
+                    className={`w-full py-2.5 px-3 rounded-xl border text-[13px] leading-relaxed focus:outline-none focus:border-[var(--brand)] resize-y ${inputBg} ${cardBorder}`}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[12px] font-semibold text-[#6E6E73] dark:text-[#A0A2B2]">
+                      {t('mcqEditorAnswerLabel')}
+                    </label>
+                    <span className="text-[11px] font-mono text-[var(--brand-text)]">
+                      {mcqAnswerFormatted || t('mcqEditorAnswerUnset')}
+                    </span>
+                  </div>
+                  {parsedMcqOptions.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {parsedMcqOptions.map((optText, idx) => {
+                        const letter = String.fromCharCode(65 + (idx % 26));
+                        const isChecked = validMcqAnswerIndices.includes(idx);
+                        return (
+                          <button
+                            key={`${idx}-${optText.slice(0, 16)}`}
+                            type="button"
+                            onClick={() => {
+                              setMcqPreviewSubmitted(false);
+                              if (activeMcqCreateMode === 'single') {
+                                setMcqAnswerIndices([idx]);
+                              } else {
+                                setMcqAnswerIndices((prev) =>
+                                  prev.includes(idx)
+                                    ? prev.filter((x) => x !== idx)
+                                    : [...prev, idx].sort((a, b) => a - b)
+                                );
+                              }
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg border text-[12px] font-medium flex items-center gap-1.5 max-w-[230px] cursor-pointer transition-colors ${
+                              isChecked
+                                ? 'bg-[var(--status-success-soft)] border-[var(--status-success)] text-[var(--status-success-text)]'
+                                : `${inputBg} ${cardBorder} text-[var(--text-secondary)] hover:border-[var(--brand)]`
+                            }`}
+                          >
+                            <span className="font-mono font-bold shrink-0">{letter}</span>
+                            <span className="truncate">{optText.replace(/<[^>]+>/g, '')}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="text-[11.5px] text-[#8E8E93]">
+                      {t('mcqEditorNeedTwoOptions')}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-[12px] font-semibold text-[#6E6E73] dark:text-[#A0A2B2]">
+                    {t('mcqEditorExplanationLabel')}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={mcqExplanationText}
+                    onChange={(e) => setMcqExplanationText(e.target.value)}
+                    placeholder={t('mcqEditorExplanationPlaceholder')}
+                    className={`w-full py-2.5 px-3 rounded-xl border text-[13px] leading-relaxed focus:outline-none focus:border-[var(--brand)] resize-y ${inputBg} ${cardBorder}`}
+                  />
+                </div>
+
+                {mcqValidationError && hasAnyEditorContent && (
+                  <div className="rounded-xl border border-[var(--status-warning)]/40 bg-[var(--status-warning-soft)] px-3 py-2 text-[12px] text-[var(--status-warning-text)]">
+                    {mcqValidationError}
+                  </div>
+                )}
+              </div>
             ) : (
               <>
                 {/* Front WYSIWYG Box (Tower Editor — with Image Occlusion integrated in toolbar row) */}
@@ -2139,8 +2408,12 @@ export const CardEditorModal: React.FC = () => {
 
             {/* Reviewer-Grade Flashcard Simulation Stage */}
             <div
-              onClick={() => setPreviewFlipped((prev) => !prev)}
-              className={`flex-1 min-h-[340px] rounded-2xl border p-6 sm:p-8 flex flex-col justify-between transition-[background-color,border-color,box-shadow] cursor-pointer select-text ui-card-enter ${
+              onClick={() => {
+                if (!activeMcqCreateMode) setPreviewFlipped((prev) => !prev);
+              }}
+              className={`flex-1 min-h-[340px] rounded-2xl border p-6 sm:p-8 flex flex-col justify-between transition-[background-color,border-color,box-shadow] ${
+                activeMcqCreateMode ? '' : 'cursor-pointer'
+              } select-text ui-card-enter ${
                 isDark
                   ? 'bg-[#1A1B25] border-[#2A2C3B] shadow-[0_14px_38px_rgba(0,0,0,0.36)]'
                   : 'bg-white border-[#E6E8EF] shadow-[0_10px_30px_rgba(15,23,42,0.05)]'
@@ -2185,7 +2458,70 @@ export const CardEditorModal: React.FC = () => {
 
               {/* Main Card Body */}
               <div className="my-auto flex flex-col items-center justify-center w-full py-2">
-                {compatMode &&
+                {activeMcqCreateMode ? (
+                  <div
+                    className="w-full space-y-3"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <McqReviewCard
+                      previewMode
+                      mcq={{
+                        mode: activeMcqCreateMode,
+                        questionHtml:
+                          mcqQuestionText.trim() || t('mcqEditorQuestionPlaceholder'),
+                        options: (parsedMcqOptions.length > 0
+                          ? parsedMcqOptions
+                          : ['Option A', 'Option B']
+                        ).map((opt, idx) => ({
+                          index: idx,
+                          html: opt,
+                          plain: opt,
+                          anchorLast: isAnchoredLastOption(opt),
+                        })),
+                        correctIndices:
+                          validMcqAnswerIndices.length > 0 ? validMcqAnswerIndices : [0],
+                        explanationHtml: mcqExplanationText.trim(),
+                      }}
+                      cardKey={`preview-${activeMcqCreateMode}`}
+                      language={resolvedLang}
+                      shuffleOptions={false}
+                      showShortcutHints={false}
+                      selectedIndices={mcqPreviewSelected}
+                      submitted={mcqPreviewSubmitted}
+                      onSelectOption={(origIndex) => {
+                        if (activeMcqCreateMode === 'single') {
+                          setMcqPreviewSelected([origIndex]);
+                          setMcqPreviewSubmitted(true);
+                        } else {
+                          setMcqPreviewSelected((prev) =>
+                            prev.includes(origIndex)
+                              ? prev.filter((x) => x !== origIndex)
+                              : [...prev, origIndex]
+                          );
+                        }
+                      }}
+                      onConfirmMultiple={() => {
+                        if (mcqPreviewSelected.length > 0) {
+                          setMcqPreviewSubmitted(true);
+                        }
+                      }}
+                    />
+                    {(mcqPreviewSubmitted || mcqPreviewSelected.length > 0) && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMcqPreviewSelected([]);
+                            setMcqPreviewSubmitted(false);
+                          }}
+                          className="text-[11.5px] font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
+                        >
+                          {t('mcqPreviewResetBtn')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : compatMode &&
                 hasAnyEditorContent &&
                 !readOnlyImageOcclusion &&
                 !ioPayload &&

@@ -617,8 +617,13 @@ export const LibraryView: React.FC = () => {
     () => libraryCards.filter((c) => selectedIdSet.has(c.id)),
     [libraryCards, selectedIdSet]
   );
+  const anySelectedSuspended = selectedObjects.some((c) => c.suspended);
+  const anySelectedUnsuspended = selectedObjects.some((c) => !c.suspended);
   const allSelectedSuspended =
-    selectedObjects.length > 0 && selectedObjects.every((c) => c.suspended);
+    selectedObjects.length > 0 && !libraryAllFilteredSelected && !anySelectedUnsuspended;
+  const isMixedSuspendSelection =
+    selectedCardIds.length > 0 &&
+    (libraryAllFilteredSelected || (anySelectedSuspended && anySelectedUnsuspended));
   const allSelectedBuried =
     selectedObjects.length > 0 && selectedObjects.every((c) => c.buried || c.status === 'buried');
 
@@ -705,6 +710,22 @@ export const LibraryView: React.FC = () => {
         return;
       }
 
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'j' &&
+        selectedCardIds.length > 0 &&
+        activeBatchModal === 'none' &&
+        !typing &&
+        !isSyncPending
+      ) {
+        e.preventDefault();
+        closeBatchMorePopover();
+        appActions.executeBatchAction(allSelectedSuspended ? 'unsuspend' : 'suspend');
+        return;
+      }
+
       if (e.key === 'Escape') {
         const hasLocalDropdown =
           statusDropdownOpen ||
@@ -787,6 +808,7 @@ export const LibraryView: React.FC = () => {
     batchMoreOpen,
     closeBatchMorePopover,
     selectedCardIds.length,
+    allSelectedSuspended,
     resolvedLang,
   ]);
 
@@ -846,6 +868,7 @@ export const LibraryView: React.FC = () => {
     selectedCardIds.length,
     allSelectedBuried,
     allSelectedSuspended,
+    isMixedSuspendSelection,
     selectionState.allVisibleSelected,
     selectionState.canSelectAllMatching,
     librarySelectingAllMatching,
@@ -3403,6 +3426,31 @@ export const LibraryView: React.FC = () => {
                 >
                   {t('batchUnbury')}
                 </button>
+              ) : isMixedSuspendSelection ? (
+                <>
+                  <button
+                    type="button"
+                    data-batch-toolbar-item="true"
+                    onClick={() => {
+                      closeBatchMorePopover();
+                      appActions.executeBatchAction('unsuspend');
+                    }}
+                    className="library-batch-action font-medium transition-colors"
+                  >
+                    {t('batchUnsuspend')}
+                  </button>
+                  <button
+                    type="button"
+                    data-batch-toolbar-item="true"
+                    onClick={() => {
+                      closeBatchMorePopover();
+                      appActions.executeBatchAction('suspend');
+                    }}
+                    className="library-batch-action font-medium transition-colors"
+                  >
+                    {t('batchSuspend')}
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"

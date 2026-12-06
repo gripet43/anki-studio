@@ -177,9 +177,7 @@ export const SyncStatusPill: React.FC = () => {
         <div className="flex items-center shrink-0 whitespace-nowrap py-0.5">
           {isSyncActive ? (
             <span className="text-[12.5px] font-medium text-[var(--status-warning)] tracking-tight leading-[1.4] whitespace-nowrap motion-safe:animate-pulse">
-              {isInitialSyncing && !syncing
-                ? t('loadingLocalCollection')
-                : t('syncing')}
+              {t('syncing')}
             </span>
           ) : syncJustFinished ? (
             <span className="text-[12.5px] font-semibold text-[var(--status-success)] tracking-tight leading-[1.4] whitespace-nowrap flex items-center gap-1 animate-sync-reveal">

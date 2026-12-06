@@ -1090,4 +1090,95 @@ class TestTrackASmartDarkModeCss(unittest.TestCase):
         self.assertIn('content: "{hello, }"', scoped_quoted)
         self.assertIn(".dark .anki-native-card .card{", scoped_quoted)
 
+    def test_answer_card_retries_once_on_not_at_top_of_queue(self):
+        """Anki v3 'not at top of queue' invalidates the stale queue and succeeds on a single fresh retry."""
+        from types import ModuleType, SimpleNamespace
+        from unittest.mock import patch
+        from bridge.review_service import ReviewService
+
+        class _FakeCardAnswer:
+            AGAIN = 1
+            HARD = 2
+            GOOD = 3
+            EASY = 4
+
+        fake_v3 = ModuleType("anki.scheduler.v3")
+        fake_v3.CardAnswer = _FakeCardAnswer
+        fake_sched_pkg = ModuleType("anki.scheduler")
+        fake_sched_pkg.v3 = fake_v3
+        fake_anki_pkg = ModuleType("anki")
+        fake_anki_pkg.scheduler = fake_sched_pkg
+
+        attempts = []
+
+        class _FakeSched:
+            def __init__(self):
+                self.reps = 0
+
+            def build_answer(self, *, card, states, rating):
+                return SimpleNamespace(card_id=card.id, rating=rating, milliseconds_taken=0)
+
+            def answer_card(self, answer):
+                self.reps += 1
+                attempts.append(answer.card_id)
+                if len(attempts) == 1:
+                    raise RuntimeError("not at top of queue")
+
+        class _FakeCol:
+            def __init__(self):
+                self.sched = _FakeSched()
+                self._backend = SimpleNamespace(get_scheduling_states=lambda cid: {"cid": cid})
+
+            def get_card(self, cid):
+                return SimpleNamespace(id=cid, queue=1, type=2, due=100, start_timer=lambda: None)
+
+        col = _FakeCol()
+        svc = ReviewService(col_getter=lambda: col)
+        with patch.dict(
+            sys.modules,
+            {"anki": fake_anki_pkg, "anki.scheduler": fake_sched_pkg, "anki.scheduler.v3": fake_v3},
+        ):
+            res = svc.answer_card({"cardId": "42", "ease": 1, "elapsedMs": 1200})
+
+        self.assertTrue(res["answered"])
+        self.assertEqual(attempts, [42, 42])
+        self.assertEqual(col.sched.reps, 1, "failed first attempt must not double-count sched.reps")
+
+    def test_audio_volume_preferences_and_native_mpv_sync(self):
+        """Card audio & feedback sound volumes clamp to 0-100 and sync to mpvManager."""
+        from types import ModuleType
+        from unittest.mock import patch
+        from bridge.review_service import ReviewService
+        from bridge.router import BridgeRouter
+
+        mpv_calls = []
+
+        class _FakeMpv:
+            def set_property(self, name, value):
+                mpv_calls.append((name, value))
+
+        fake_sound = ModuleType("aqt.sound")
+        fake_sound.mpvManager = _FakeMpv()
+        fake_aqt = ModuleType("aqt")
+        fake_aqt.sound = fake_sound
+
+        cfg = {}
+        router = BridgeRouter(
+            col_getter=lambda: None,
+            mw_getter=lambda: None,
+            config_getter=lambda: dict(cfg),
+            config_writer=lambda patch: cfg.update(patch) or dict(cfg),
+        )
+        with patch.dict(sys.modules, {"aqt": fake_aqt, "aqt.sound": fake_sound}):
+            saved = router.action_save_preferences(
+                {"cardAudioVolume": 72, "reviewFeedbackSoundVolume": 140}
+            )
+            self.assertEqual(saved["preferences"]["cardAudioVolume"], 72)
+            self.assertEqual(saved["preferences"]["reviewFeedbackSoundVolume"], 100)
+            self.assertEqual(mpv_calls, [("volume", 72)])
+            self.assertTrue(ReviewService.apply_native_audio_volume(-10))
+            self.assertEqual(mpv_calls[-1], ("volume", 0))
+
+
+
 

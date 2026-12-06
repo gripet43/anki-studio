@@ -14,6 +14,7 @@
   "continuous_card_creation": false,
   "auto_play_front_audio": false,
   "auto_play_back_audio": true,
+  "card_audio_volume": 100,
   "zen_sound_enabled": true,
   "zen_sfx_volume": 0.5,
   "zen_ambience_volume": 0.5,
@@ -24,6 +25,10 @@
   "review_swipe_gestures": "auto",
   "review_swipe_left_action": "again",
   "review_swipe_right_action": "good",
+  "mcq_shuffle_options": true,
+  "review_feedback_sound": false,
+  "review_feedback_sound_volume": 60,
+  "show_review_rating_toast": true,
   "support_prompt": {
     "status": "idle",
     "prompt_count": 0,

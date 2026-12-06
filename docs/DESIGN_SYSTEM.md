@@ -284,6 +284,13 @@ Windows 平台运行在 Qt6 WebEngine（Chromium ANGLE D3D11）之上，对 GPU 
 - **滚动隔离**：所有弹窗遮罩与可滚动内容区必须加 `.modal-contain-scroll`（`overscroll-behavior: contain`），防止滚动穿透到主工作区。
 - **嵌套弹窗防误关**：当主弹窗内打开子弹窗（如 `SettingsModal` 内打开 `AvatarCropModal`）时，父弹窗的全局 `Escape` 监听器必须检测子弹窗状态并让权，禁止一次按 `Esc` 同时关闭两层弹窗。
 - **标准弹窗结构**：Header（标题 + 右上关闭 `×`）+ Body（主内容）+ Footer（左侧辅助动作如「更换图片」，右侧「取消 + 主操作」）。
+- **工具栏设置浮层规范（Toolbar Popover，以「视图与字号」为视觉基准）**：
+  > 标杆实现：[`ReviewerView.tsx`](../frontend/src/components/reviewer/ReviewerView.tsx) 中的「视图与字号」（`displayPopoverId`）与「声音与朗读」（`audioPopoverId`）
+  1. **统一外壳与表面**：固定宽度 `w-[300px]`、`rounded-2xl border p-3.5`，内层单列 `flex flex-col gap-3`；浅色严格使用 `bg-[var(--bg-card)] border-[var(--border-subtle)]`，禁止 `backdrop-blur` 或半透明底。
+  2. **准确的总标题栏**：顶部固定 `h-9 pb-3 border-b`，标题为 `text-[12px] font-semibold tracking-tight text-[var(--text-primary)]`。标题必须准确涵盖弹层内所有独立功能区（例如同时控制卡片朗读与学习提示音时标题为「声音与朗读」，不得用单一子项标题造成信息归属错位）。
+  3. **去套框扁平分区**：弹层内各功能组直接平铺于 `var(--bg-card)` 净底上，**严禁在 `300px` 窄弹层内再嵌套灰色圆角子卡片框**；分组眉标统一采用 `text-[11px] font-medium text-[var(--text-secondary)]`（如「学习卡片内容缩放」「操作栏位置」「卡片朗读」），不同独立功能区之间用一条 `pt-3 border-t` 细横线清晰区隔。
+  4. **紧凑控件与音量条**：开关行统一使用 `.anki-switch.anki-switch-sm` + 显式 `<label htmlFor>`（主标签 `12px font-medium`，辅助说明 `11px leading-snug text-[var(--text-secondary)]`）；音量/数值滑块使用 `.reviewer-volume-slider`（`[14px 图标] + 原生 <input type="range">（品牌色填充 + RTL 镜像）+ [tabular-nums 读数]`），主开关关闭时附属滑块通过 `opacity-45` + `disabled` 降权。
+  5. **底部跳转行降权**：底部「前往某设置页 >」等次级入口采用 `pt-2.5 border-t` + 轻量幽灵行（`h-8 px-2 -mx-2 rounded-lg text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]`），禁止做成重边框大胶囊抢夺主体控件焦点。
 
 ### 6.4 表单与设置项规范
 
@@ -351,6 +358,7 @@ Windows 平台运行在 Qt6 WebEngine（Chromium ANGLE D3D11）之上，对 GPU 
 2. **第三方卡片模板与原生等价沙盒（Track B 默认）**：
    - 复习模式（`ReviewerView` / `ZenReviewView`）、编辑器实时预览（`CardEditorModal`）与搜索预览（`CommandPaletteModal`）默认启用 **原生沙盒高保真引擎（`compatMode: true` / `cardRenderMode: "native"`）**，通过 `<SandboxCardFrame>` 在 `<iframe sandbox="allow-scripts">` 内完整还原 Anki 原生 `@font-face`、脚本、MathJax/KaTeX（含 `mhchem`）、`[[type:...]]` 与 TTS 音频，并可在显示设置中切换为「极简统一排版（`minimal`）」。
    - `.anki-native-card` 与卡片库预览容器内的第三方 HTML 已通过 `index.css` 还原 `border-style: none` 和 `img, svg { display: inline-block }`，避免 Tailwind Preflight 破坏极简/静态模式下的词典与卡片模板样式。在非兼容模式（Track A）深色主题下，`build_card_css` 会按三档智能分级：显式声明 `.nightMode` / `.night_mode` / `.night-mode` 的模板（`dark-aware`）与仅含默认白底黑字根样式的极简模板（`basic`）自动撤除 `#ffffff` 白纸兜底并将夜色选择器接入宿主 `.dark`；未适配深色的硬编码浅色老模板（`light-only`）继续保留白纸兜底以保障对比度。
+   - **Track A 优先覆盖（内置选择题组件）**：Anki Studio 内置的单选/多选模板（`Anki Studio Single Choice` `1795790001` 与 `Anki Studio Multiple Choice` `1795790002`）默认绕过全局 `compatMode: true` 沙盒并走 `<McqReviewCard>` 原生 Track A 交互渲染（`.mcq-*` 语义样式与 `.reviewer-cta-recommended` 静止边框高亮，遵守 §5.4 防闪烁与逻辑方向约束），仅当用户在管理面板中把该模板显式加入 `sandboxNoteTypeIds` 时才回退至 Track B 沙盒。
 3. **笔记数据纯净**：
    - 富文本挖空序列化必须走 `serializeFromWysiwyg` 并保留 `innerHTML`，禁止退回 `textContent`。
    - 编辑器生成的表格内联样式（[`editorTable.ts`](../frontend/src/utils/editorTable.ts)）禁止引用 `isDark`，必须自带独立高对比表头文字色，避免在 Anki 原生白底中不可见。
