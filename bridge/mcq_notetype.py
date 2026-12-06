@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import html as _html
 import re
+import unicodedata
 from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Sequence, Tuple
 
 from .media_utils import plain_text_of, sanitize_card_fragment_html
@@ -48,12 +49,34 @@ _FIELD_ALIASES: Dict[str, Tuple[str, ...]] = {
         "explanation",
         "Analysis",
         "Notes",
+        "notes",
         "Back Extra",
         "解析",
         "详解",
         "詳解",
         "解释",
         "解釋",
+        "addnote",
+        "笔记",
+        "筆記",
+        "备注",
+        "備註",
+    ),
+    "Type": (
+        "Type",
+        "type",
+        "QType",
+        "qtype",
+        "QuestionType",
+        "question_type",
+        "Kind",
+        "Mode",
+        "题型",
+        "題型",
+        "题目类型",
+        "題目類型",
+        "类型",
+        "類型",
     ),
 }
 
@@ -66,14 +89,32 @@ _ANCHORED_LAST_PATTERNS = (
 )
 
 _OPTION_PREFIX_RE = re.compile(
-    r"^\s*(?:[\(（]\s*)?(?:[A-Fa-f]|[1-6])(?:\s*[\)）\.．、:：]\s*|\s+)"
+    r"^\s*(?:[\(（]\s*)?(?:[A-Ha-h]|[1-8])(?:\s*[\)）\.．、:：]\s*|\s+)"
 )
 _BLOCK_SPLIT_RE = re.compile(
     r"(?:<br\s*/?>|</?(?:div|p|li|tr)\b[^>]*>|\r?\n)+",
     re.I,
 )
-_ANSWER_LETTER_RE = re.compile(r"[A-Fa-f]")
-_ANSWER_DIGIT_RE = re.compile(r"[1-6]")
+_ANSWER_PREFIX_RE = re.compile(
+    r"^(?:correct\s+answers?|correct|answers?|key|正确答案|正確答案|参考答案|參考答案|标准答案|標準答案|答案)\s*[:：=]\s*",
+    re.I,
+)
+_ANSWER_TOKEN_SPLIT_RE = re.compile(r"[\s,;，；、/|]+")
+_ANSWER_LEADING_OPT_RE = re.compile(
+    r"^\s*[\(（\[【]?\s*([A-Ha-h]|[1-8])\s*[\)）\]】\.．、:：\s]"
+)
+_ANSWER_STANDALONE_LETTER_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])([A-Ha-h])(?=$|[^A-Za-z0-9])"
+)
+_ANSWER_DIGIT_RE = re.compile(r"[1-8]")
+_MULTI_TYPE_HINT_RE = re.compile(
+    r"(?:多选|多项|多選|多項|不定项|不定項|\bmultiple\b|\bmulti(?:[-_\s]?select|[-_\s]?choice)?\b|\bkprim\b)",
+    re.I,
+)
+_MULTI_STEM_TAG_RE = re.compile(
+    r"(?:[\(（\[【]\s*(?:多选(?:题)?|多项选择(?:题)?|多選(?:題)?|不定项(?:选择)?(?:题)?|不定項(?:選擇)?(?:題)?|multiple\s+choice|multi[-_\s]?select)\s*[\)）\]】]|^\s*(?:多选题|多项选择题|多選題|不定项选择题)\s*[:：、.\s])",
+    re.I,
+)
 
 
 MCQ_SHARED_CSS = """\
@@ -347,18 +388,30 @@ def _build_runtime_script(mode: McqMode, side: Literal["front", "back"]) -> str:
 
   function parseAnswer(rawText, total) {{
     var txt = String(rawText || "").replace(/<[^>]+>/g, " ").trim();
+    txt = txt.replace(/^(?:correct\\s+answers?|correct|answers?|key|正确答案|正確答案|答案)\\s*[:：=]\\s*/i, "");
     var out = [];
     var seen = {{}};
-    var letters = txt.match(/[A-Fa-f]/g) || [];
-    for (var i = 0; i < letters.length; i++) {{
-      var idx = letters[i].toUpperCase().charCodeAt(0) - 65;
-      if (idx >= 0 && idx < total && !seen[idx]) {{ seen[idx] = true; out.push(idx); }}
+    var tokens = txt.split(/[\\s,;，；、\\/|]+/);
+    for (var i = 0; i < tokens.length; i++) {{
+      var tok = tokens[i].replace(/^[\\(（\\[【'"]+|[\\)）\\]】'"\\.]+$/g, "");
+      if (!tok) continue;
+      if (/^[A-Ha-h]+$/.test(tok)) {{
+        for (var c = 0; c < tok.length; c++) {{
+          var idx = tok.toUpperCase().charCodeAt(c) - 65;
+          if (idx >= 0 && idx < total && !seen[idx]) {{ seen[idx] = true; out.push(idx); }}
+        }}
+      }} else if (/^[1-8]+$/.test(tok)) {{
+        for (var d = 0; d < tok.length; d++) {{
+          var nidx = parseInt(tok.charAt(d), 10) - 1;
+          if (nidx >= 0 && nidx < total && !seen[nidx]) {{ seen[nidx] = true; out.push(nidx); }}
+        }}
+      }}
     }}
     if (out.length === 0) {{
-      var nums = txt.match(/[1-6]/g) || [];
+      var nums = txt.match(/[1-8]/g) || [];
       for (var j = 0; j < nums.length; j++) {{
-        var nidx = parseInt(nums[j], 10) - 1;
-        if (nidx >= 0 && nidx < total && !seen[nidx]) {{ seen[nidx] = true; out.push(nidx); }}
+        var fidx = parseInt(nums[j], 10) - 1;
+        if (fidx >= 0 && fidx < total && !seen[fidx]) {{ seen[fidx] = true; out.push(fidx); }}
       }}
     }}
     out.sort(function(a, b) {{ return a - b; }});
@@ -382,6 +435,21 @@ def _build_runtime_script(mode: McqMode, side: Literal["front", "back"]) -> str:
   var options = splitOptions(optsRawEl.innerHTML);
   if (options.length === 0) return;
   var correctIndices = parseAnswer(ansRawEl ? ansRawEl.textContent : "", options.length);
+  if (correctIndices.length > 1 && MODE !== "multiple") {{
+    MODE = "multiple";
+    var badgeEl = root.querySelector(".as-mcq-badge");
+    if (badgeEl) badgeEl.textContent = "Multi-Select · 多选";
+    if (SIDE === "front" && !confirmBtn) {{
+      var actionsEl = document.createElement("div");
+      actionsEl.className = "as-mcq-actions";
+      confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "as-mcq-confirm";
+      confirmBtn.textContent = "Confirm / 确认答案";
+      actionsEl.appendChild(confirmBtn);
+      listEl.parentNode.insertBefore(actionsEl, listEl.nextSibling);
+    }}
+  }}
   var keySeed = "anki_studio_mcq:" + hashStr((root.querySelector(".as-mcq-question") || root).textContent + "|" + options.length + "|" + MODE);
 
   var storage = null;
@@ -602,8 +670,8 @@ def _find_field_value(fields_dict: Dict[str, str], canonical_key: str) -> str:
     return ""
 
 
-def detect_mcq_mode(model: Optional[Dict[str, Any]]) -> Optional[McqMode]:
-    """Detects whether a note type dictionary is an Anki Studio Single/Multiple Choice model."""
+def detect_canonical_mcq_mode(model: Optional[Dict[str, Any]]) -> Optional[McqMode]:
+    """Detects whether a note type is one of Anki Studio's own canonical MCQ templates."""
     if not isinstance(model, dict):
         return None
     if int(model.get("type", 0) or 0) == 1:
@@ -631,6 +699,22 @@ def detect_mcq_mode(model: Optional[Dict[str, Any]]) -> Optional[McqMode]:
     if mid == SINGLE_CHOICE_MODEL_ID:
         return "single"
 
+    name = str(model.get("name") or "").strip()
+    if name == MULTIPLE_CHOICE_MODEL_NAME:
+        return "multiple"
+    if name == SINGLE_CHOICE_MODEL_NAME:
+        return "single"
+    return None
+
+
+def detect_mcq_mode(model: Optional[Dict[str, Any]]) -> Optional[McqMode]:
+    """Detects whether a note type dictionary is an Anki Studio or compatible MCQ model."""
+    canonical = detect_canonical_mcq_mode(model)
+    if canonical is not None:
+        return canonical
+    if not isinstance(model, dict) or int(model.get("type", 0) or 0) == 1:
+        return None
+
     flds = [
         str(f.get("name") or "").strip().lower()
         for f in (model.get("flds") or [])
@@ -653,6 +737,7 @@ def detect_mcq_mode(model: Optional[Dict[str, Any]]) -> Optional[McqMode]:
 
 
 def _resolve_existing_mcq_model(models: Iterable[Dict[str, Any]], mode: McqMode) -> Optional[Dict[str, Any]]:
+    """Finds an existing canonical Anki Studio MCQ model without hijacking third-party templates."""
     target_id = MULTIPLE_CHOICE_MODEL_ID if mode == "multiple" else SINGLE_CHOICE_MODEL_ID
     target_name = MULTIPLE_CHOICE_MODEL_NAME if mode == "multiple" else SINGLE_CHOICE_MODEL_NAME
 
@@ -664,10 +749,10 @@ def _resolve_existing_mcq_model(models: Iterable[Dict[str, Any]], mode: McqMode)
             except (TypeError, ValueError):
                 pass
     for m in models:
-        if isinstance(m, dict) and detect_mcq_mode(m) == mode and str(m.get("name") or "").strip() == target_name:
+        if isinstance(m, dict) and detect_canonical_mcq_mode(m) == mode and str(m.get("name") or "").strip() == target_name:
             return m
     for m in models:
-        if isinstance(m, dict) and detect_mcq_mode(m) == mode:
+        if isinstance(m, dict) and detect_canonical_mcq_mode(m) == mode:
             return m
     return None
 
@@ -769,21 +854,62 @@ def split_mcq_options_raw(raw_html: str) -> List[str]:
 
 
 def parse_mcq_answer_indices(raw_answer: str, option_count: int) -> List[int]:
-    """Parses 'B', 'A, C', 'AC', '2', or '1,3' into sorted 0-based unique indices within [0, option_count)."""
+    """Parses 'B', 'A, C', 'AC', '2||4||5', '245', 'Ａ、Ｃ', or 'Answer: B, D' into sorted 0-based indices."""
     if option_count <= 0:
         return []
     cleaned = _html.unescape(plain_text_of(str(raw_answer or ""))).strip()
     if not cleaned:
         return []
+    cleaned = unicodedata.normalize("NFKC", cleaned).strip()
+    cleaned = _ANSWER_PREFIX_RE.sub("", cleaned).strip()
+    if not cleaned:
+        return []
 
     out: List[int] = []
     seen = set()
-    for ch in _ANSWER_LETTER_RE.findall(cleaned):
-        idx = ord(ch.upper()) - 65
-        if 0 <= idx < option_count and idx not in seen:
-            seen.add(idx)
-            out.append(idx)
 
+    tokens = [
+        tok.strip("()（）[]【】'\".,。:：")
+        for tok in _ANSWER_TOKEN_SPLIT_RE.split(cleaned)
+    ]
+    tokens = [tok for tok in tokens if tok]
+
+    # Pass 1: pure option-letter tokens (e.g. 'B', 'AC', 'A', 'C', 'D' — never swallows letters inside words like 'Answer')
+    for tok in tokens:
+        if re.fullmatch(r"[A-Ha-h]+", tok):
+            for ch in tok:
+                idx = ord(ch.upper()) - 65
+                if 0 <= idx < option_count and idx not in seen:
+                    seen.add(idx)
+                    out.append(idx)
+
+    # Pass 2: pure 1-based digit tokens (e.g. '2||4||5', '1 3', '245')
+    if not out:
+        for tok in tokens:
+            if re.fullmatch(r"[1-8]+", tok):
+                for ch in tok:
+                    idx = int(ch) - 1
+                    if 0 <= idx < option_count and idx not in seen:
+                        seen.add(idx)
+                        out.append(idx)
+
+    # Pass 3: standalone bracketed/delimited option letters (e.g. '(A)(C)' or 'A. xxx')
+    if not out:
+        for ch in _ANSWER_STANDALONE_LETTER_RE.findall(cleaned):
+            idx = ord(ch.upper()) - 65
+            if 0 <= idx < option_count and idx not in seen:
+                seen.add(idx)
+                out.append(idx)
+
+    # Pass 4: leading option marker (e.g. 'B. 劳务派遣服务') or standalone digits
+    if not out:
+        lead = _ANSWER_LEADING_OPT_RE.match(cleaned)
+        if lead:
+            sym = lead.group(1)
+            idx = (int(sym) - 1) if sym.isdigit() else (ord(sym.upper()) - 65)
+            if 0 <= idx < option_count and idx not in seen:
+                seen.add(idx)
+                out.append(idx)
     if not out:
         for ch in _ANSWER_DIGIT_RE.findall(cleaned):
             idx = int(ch) - 1
@@ -855,7 +981,40 @@ def parse_mcq_fields(
     if not plain_text_of(exp_html) and "<img" not in exp_html.lower() and "<svg" not in exp_html.lower():
         exp_html = ""
 
+    # Preserve secondary user note field (`addnote`) when primary `notes`/`Explanation` is also filled.
+    if isinstance(fields_dict, dict):
+        addnote_raw = ""
+        for k, v in fields_dict.items():
+            if str(k).strip().lower() == "addnote" and str(v or "").strip():
+                addnote_raw = str(v)
+                break
+        if addnote_raw and addnote_raw.strip() != exp_raw.strip():
+            addnote_html = _clean_fragment(addnote_raw)
+            if plain_text_of(addnote_html) or "<img" in addnote_html.lower() or "<svg" in addnote_html.lower():
+                exp_html = f"{exp_html}<br><br>{addnote_html}" if exp_html else addnote_html
+
     normalized_mode: McqMode = "multiple" if mode == "multiple" else "single"
+    # Auto-promote to multiple choice whenever:
+    #   1. The card has 2+ correct answers (single-choice mode can never answer it correctly),
+    #   2. A per-card Type / 题型 / QType field explicitly indicates multiple / indeterminate choice, or
+    #   3. The question stem carries an explicit multiple-choice tag like 【多选】 / (多选题).
+    if normalized_mode == "single":
+        if len(correct_indices) > 1:
+            normalized_mode = "multiple"
+        else:
+            type_raw = _find_field_value(fields_dict, "Type")
+            type_plain = plain_text_of(type_raw).strip()
+            has_qtype_multi = False
+            if type_plain and _MULTI_TYPE_HINT_RE.search(type_plain):
+                has_qtype_multi = True
+            elif type_plain in ("0", "1") and isinstance(fields_dict, dict):
+                has_qtype_multi = any(
+                    str(k).strip().lower() == "qtype" and str(v or "").strip() == type_plain
+                    for k, v in fields_dict.items()
+                )
+            if has_qtype_multi or _MULTI_STEM_TAG_RE.search(plain_text_of(q_html)):
+                normalized_mode = "multiple"
+
     return {
         "mode": normalized_mode,
         "questionHtml": q_html,

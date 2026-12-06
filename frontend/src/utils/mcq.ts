@@ -39,25 +39,39 @@ export function parseMcqAnswerInput(raw: string, optionCount: number): number[] 
   const plain = raw
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
-    .trim();
+    .normalize('NFKC')
+    .trim()
+    .replace(
+      /^(?:correct\s+answers?|correct|answers?|key|正确答案|正確答案|参考答案|參考答案|标准答案|標準答案|答案)\s*[:：=]\s*/i,
+      ''
+    );
   if (!plain) return [];
 
   const tokens = plain
     .split(/[\s,;，；、/|]+/)
-    .map((t) => t.trim())
+    .map((t) => t.replace(/^[()（）[\]【】'".,。:：]+|[()（）[\]【】'".,。:：]+$/g, '').trim())
     .filter(Boolean);
 
   const out = new Set<number>();
   for (const token of tokens) {
     if (/^\d+$/.test(token)) {
-      const idx = parseInt(token, 10) - 1;
-      if (idx >= 0 && idx < optionCount) {
-        out.add(idx);
+      if (token.length > 1 && optionCount <= 9) {
+        for (const ch of token) {
+          const idx = parseInt(ch, 10) - 1;
+          if (idx >= 0 && idx < optionCount) {
+            out.add(idx);
+          }
+        }
+      } else {
+        const idx = parseInt(token, 10) - 1;
+        if (idx >= 0 && idx < optionCount) {
+          out.add(idx);
+        }
       }
       continue;
     }
     const upper = token.toUpperCase();
-    if (/^[A-Z]+$/.test(upper)) {
+    if (/^[A-H]+$/.test(upper)) {
       for (const ch of upper) {
         const idx = ch.charCodeAt(0) - 65;
         if (idx >= 0 && idx < optionCount) {

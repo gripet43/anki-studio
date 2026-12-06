@@ -25,8 +25,11 @@ from anki_modern_os.bridge.mcq_notetype import (  # noqa: E402
     MCQ_FIELDS,
     MCQ_SHARED_CSS,
     MULTIPLE_CHOICE_MODEL_ID,
+    MULTIPLE_CHOICE_MODEL_NAME,
     SINGLE_CHOICE_MODEL_ID,
+    SINGLE_CHOICE_MODEL_NAME,
     build_mcq_template_bundle,
+    detect_canonical_mcq_mode,
     detect_mcq_mode,
     ensure_mcq_notetypes,
     format_mcq_library_summary,
@@ -566,6 +569,80 @@ class TestMcqAndSkill(unittest.TestCase):
                 self.assertEqual(len(col2.find_cards('deck:"AI" is:suspended')), 0)
             finally:
                 col2.close()
+
+
+    def test_issue14_shared_mcq_model_auto_promotes_multiple_answers_and_isolates_canonical(self) -> None:
+        """Regression for GitHub Issue #14:
+        1. Shared third-party MCQ model (id/question/options/answer/notes/addnote/num) with `answer = 2||4||5`
+           must auto-promote `mode` from 'single' to 'multiple' in both review payload and library summary.
+        2. Per-card `题型` / `Type` field and `【多选】` stem tag promote single-answer indeterminate cards to 'multiple'.
+        3. Answer parser handles 'Answer: B, C' (without swallowing A/E from 'Answer'), full-width 'Ａ、Ｃ', '245', and G/H.
+        4. `ensure_mcq_notetypes` and `detect_canonical_mcq_mode` must NOT hijack third-party MCQ models.
+        """
+        third_party_model = {
+            "id": 998877,
+            "name": "税务师选择题",
+            "type": 0,
+            "flds": [
+                {"name": n}
+                for n in ("id", "question", "options", "answer", "notes", "addnote", "num")
+            ],
+            "tmpls": [{"qfmt": "{{question}}{{options}}", "afmt": "{{answer}}{{notes}}"}],
+        }
+        # Model-level detection recognizes it as compatible MCQ, NOT canonical Anki Studio template
+        self.assertEqual(detect_mcq_mode(third_party_model), "single")
+        self.assertIsNone(detect_canonical_mcq_mode(third_party_model))
+
+        # Exact Issue #14 card: 5 '||' options, answer '2||4||5', notes + optional addnote
+        issue14_fields = {
+            "id": "234145",
+            "question": "增值税一般纳税人发生的下列应税行为中，可按照扣除规定项目后的余额确定销售额计征增值税的有（ ）。",
+            "options": "提供住宿餐饮服务||劳务派遣服务||提供鉴证咨询服务||客运场站服务||人力资源外包服务",
+            "answer": "2||4||5",
+            "notes": "AC×，没有差额纳税的规定。",
+            "addnote": "个人补充笔记",
+            "num": "",
+        }
+        payload = parse_mcq_fields(issue14_fields, detect_mcq_mode(third_party_model))
+        self.assertIsNotNone(payload)
+        assert payload is not None
+        self.assertEqual(payload["mode"], "multiple")
+        self.assertEqual(payload["correctIndices"], [1, 3, 4])
+        self.assertEqual(len(payload["options"]), 5)
+        self.assertIn("AC×", payload["explanationHtml"])
+        self.assertIn("个人补充笔记", payload["explanationHtml"])
+
+        summary = format_mcq_library_summary(issue14_fields, "single", lang="zh-CN")
+        self.assertIsNotNone(summary)
+        assert summary is not None
+        self.assertIn("[多选]", summary["backPlain"])
+
+        # Single-answer card in a shared template with explicit 题型=多选题 or 【多选】 stem tag
+        indeterminate_by_type = parse_mcq_fields(
+            {"question": "下列说法正确的是", "options": "甲||乙||丙", "answer": "1", "题型": "不定项选择题"},
+            "single",
+        )
+        self.assertEqual(indeterminate_by_type["mode"], "multiple")
+        indeterminate_by_stem = parse_mcq_fields(
+            {"question": "【多选题】下列属于资产的是", "options": "现金||应付账款||存货", "answer": "A"},
+            "single",
+        )
+        self.assertEqual(indeterminate_by_stem["mode"], "multiple")
+
+        # Answer parser edge cases: English prefix words, full-width chars, compact digits, G/H
+        self.assertEqual(parse_mcq_answer_indices("Answer: B, C", 5), [1, 2])
+        self.assertEqual(parse_mcq_answer_indices("Correct Answer: D", 5), [3])
+        self.assertEqual(parse_mcq_answer_indices("正确答案：Ａ、Ｃ、Ｅ", 5), [0, 2, 4])
+        self.assertEqual(parse_mcq_answer_indices("245", 5), [1, 3, 4])
+        self.assertEqual(parse_mcq_answer_indices("G, H", 8), [6, 7])
+
+        # Third-party MCQ model must NOT prevent `ensure_mcq_notetypes` from creating canonical models
+        col = _StubCollection()
+        col.models._models["998877"] = dict(third_party_model)
+        ensured = ensure_mcq_notetypes(col)
+        self.assertEqual(len(ensured), 2)
+        ensured_names = [m["name"] for m in ensured]
+        self.assertEqual(ensured_names, [SINGLE_CHOICE_MODEL_NAME, MULTIPLE_CHOICE_MODEL_NAME])
 
 
 if __name__ == "__main__":

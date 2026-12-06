@@ -1,7 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import { section, test, equal, ok, doesNotMatch } from '../harness';
+import { section, test, eq, equal, ok, doesNotMatch } from '../harness';
 import {
   buildShuffledMcqOptions,
   buildWebChatAiPrompt,
@@ -14,7 +14,8 @@ import {
 import { McqReviewCard } from '../../../frontend/src/components/reviewer/McqReviewCard';
 import type { McqCardData, McqOptionItem } from '../../../frontend/src/bridge/pycmd';
 
-section('MCQ utils & SSR rendering', () => {
+section('MCQ utils & SSR rendering');
+
   test('parseMcqOptionsInput cleans prefixes and blank lines', () => {
     const parsed = parseMcqOptionsInput('A. First option\n\n2) Second option\n- 第三项\n');
     equal(parsed.length, 3);
@@ -198,4 +199,10 @@ section('MCQ utils & SSR rendering', () => {
     ok(htmlSingleWrong.includes('Answer: B'));
     doesNotMatch(htmlSingleWrong, /mcq-option-missed|Missed|missed/);
   });
-});
+
+  test('Issue #14: parseMcqAnswerInput parses 2||4||5, Answer: B C, full-width Ａ、Ｃ, and compact 245', () => {
+    eq(parseMcqAnswerInput('2||4||5', 5), [1, 3, 4]);
+    eq(parseMcqAnswerInput('Answer: B, C', 5), [1, 2]);
+    eq(parseMcqAnswerInput('正确答案：Ａ、Ｃ、Ｅ', 5), [0, 2, 4]);
+    eq(parseMcqAnswerInput('245', 5), [1, 3, 4]);
+  });

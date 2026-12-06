@@ -31,7 +31,7 @@ from .media_utils import (
     render_sandbox_card_sides,
     strip_cloze_markup,
 )
-from .mcq_notetype import detect_mcq_mode, ensure_mcq_notetypes as ensure_mcq_models
+from .mcq_notetype import detect_canonical_mcq_mode, detect_mcq_mode, ensure_mcq_notetypes as ensure_mcq_models
 
 _TEMPLATE_TOKEN_RE = re.compile(r"\{\{([^{}]+)\}\}")
 _KNOWN_CLOZE_FILTER_PREFIXES = {"text", "type", "cloze", "hint", "furigana", "kanji", "kana"}
@@ -739,7 +739,7 @@ class EditService:
                     "id": m_id,
                     "name": m_name,
                     "isCloze": is_cloze,
-                    "mcqMode": detect_mcq_mode(m),
+                    "mcqMode": detect_canonical_mcq_mode(m),
                     "fields": flds,
                     "isReversed": is_reversed,
                     "isTypeAnswer": is_type_ans,
@@ -764,7 +764,7 @@ class EditService:
             {
                 "id": str(m.get("id") or ""),
                 "name": str(m.get("name") or ""),
-                "mcqMode": detect_mcq_mode(m),
+                "mcqMode": detect_canonical_mcq_mode(m) or detect_mcq_mode(m),
                 "fields": [
                     str(f.get("name") or "")
                     for f in (m.get("flds") or [])
