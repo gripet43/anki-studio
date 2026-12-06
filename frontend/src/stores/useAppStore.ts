@@ -204,6 +204,8 @@ export interface UndoSnapshot {
   previousTodayStats: DashboardData['todayStats'];
   previousStreak?: DashboardData['streak'];
   sessionStudied: number;
+  sessionUniqueCardIds?: string[];
+  sessionNativeRemainingCount?: number | null;
   sessionCorrect: number;
   sessionTotalTimeMs: number;
   wasSessionComplete: boolean;
@@ -397,6 +399,8 @@ export interface AppState {
   revealedHintsCount: number;
   optionKeyHeld: boolean;
   sessionStudiedCount: number;
+  sessionUniqueCardIds: string[];
+  sessionNativeRemainingCount: number | null;
   sessionCorrectCount: number;
   undoStack: UndoSnapshot[];
   playingAudioFile: string | null;
@@ -649,6 +653,8 @@ const initialState: AppState = {
   revealedHintsCount: 2,
   optionKeyHeld: false,
   sessionStudiedCount: 0,
+  sessionUniqueCardIds: [],
+  sessionNativeRemainingCount: null,
   sessionCorrectCount: 0,
   undoStack: [],
   playingAudioFile: null,
@@ -964,6 +970,8 @@ let analyticsStarted = false;
 let audioHighlightTimer: any = null;
 let reviewTransitionEpoch = 0;
 let reviewSessionSeq = 0;
+let answerInFlightCardKey: string | null = null;
+let answerTokenSeq = 0;
 let pendingHydrationCardIds: string[] = [];
 let pendingHydrationSessionSeq = 0;
 let activeHydrationPromise: Promise<void> | null = null;
@@ -1564,6 +1572,8 @@ function buildReviewUndoSnapshot(
     previousTodayStats: { ...cur.dashboard.todayStats },
     previousStreak: { ...cur.dashboard.streak },
     sessionStudied: cur.sessionStudiedCount,
+    sessionUniqueCardIds: [...cur.sessionUniqueCardIds],
+    sessionNativeRemainingCount: cur.sessionNativeRemainingCount,
     sessionCorrect: cur.sessionCorrectCount,
     sessionTotalTimeMs: cur.sessionTotalTimeMs,
     wasSessionComplete: cur.isSessionComplete,
@@ -3828,6 +3838,8 @@ export const appActions = {
           isCardFlipped: false,
           cardShownAtMs: Date.now(),
           sessionStudiedCount: 0,
+          sessionUniqueCardIds: [],
+          sessionNativeRemainingCount: null,
           sessionCorrectCount: 0,
           sessionTotalTimeMs: 0,
           undoStack: [],
@@ -4182,6 +4194,7 @@ export const appActions = {
     mode: 'amortize' | 'shift';
     days: number;
     deckId?: string;
+    includeTodayDue?: boolean;
   }) {
     setAppState({ isLoading: true });
     try {
@@ -4226,13 +4239,34 @@ export const appActions = {
   async undoRescue() {
     setAppState({ isLoading: true });
     try {
-      const res = await callAnki<{ success: boolean; message: string; count?: number; receipt?: RescueReceipt }>('undo_rescue', {});
+      const res = await callAnki<{
+        success: boolean;
+        message: string;
+        count?: number;
+        hasConflicts?: boolean;
+        skippedConflictsCount?: number;
+        receipt?: RescueReceipt;
+      }>('undo_rescue', {});
       if (res?.success !== true) {
         setAppState({ isLoading: false });
+        if (res?.hasConflicts) {
+          await appActions.initFromAnki(false);
+        }
         showToast(res?.message || tState('icuUndoReliefBtn'));
         return { success: false, message: res?.message || tState('icuUndoReliefBtn') };
       }
-      const updatedReceipt = res?.receipt || (state.currentRescueReceipt ? { ...state.currentRescueReceipt, canUndo: false, status: 'undone' as const } : null);
+      const updatedReceipt =
+        res?.receipt ||
+        (state.currentRescueReceipt
+          ? {
+              ...state.currentRescueReceipt,
+              canUndo: false,
+              status: 'undone' as const,
+              ...(typeof res?.skippedConflictsCount === 'number'
+                ? { skippedConflictsCount: res.skippedConflictsCount }
+                : {}),
+            }
+          : null);
       setAppState({
         isLoading: false,
         currentRescueReceipt: updatedReceipt,
@@ -4778,6 +4812,8 @@ export const appActions = {
         isCardFlipped: startOnAnswerSide,
         cardShownAtMs: nowMs,
         sessionStudiedCount: 0,
+        sessionUniqueCardIds: [],
+        sessionNativeRemainingCount: null,
         sessionCorrectCount: 0,
         sessionTotalTimeMs: 0,
         undoStack: [],
@@ -4814,6 +4850,8 @@ export const appActions = {
       isCardFlipped: startOnAnswerSide,
       cardShownAtMs: Date.now(),
       sessionStudiedCount: 0,
+      sessionUniqueCardIds: [],
+      sessionNativeRemainingCount: null,
       sessionCorrectCount: 0,
       sessionTotalTimeMs: 0,
       undoStack: [],
@@ -4875,6 +4913,10 @@ export const appActions = {
           (entry, cid) => entry.dueAtMs <= nowMs && returnedIds.has(cid)
         );
         const effectivePreview = Boolean(res?.isPreviewOnly || includePreview);
+        const totalDueNum =
+          !effectivePreview && !nextScopedIds && typeof (res as any)?.totalDue === 'number'
+            ? Number((res as any).totalDue)
+            : null;
         setAppState({
           reviewQueue: cards,
           snoozedCards: prunedSnoozed,
@@ -4882,6 +4924,7 @@ export const appActions = {
           reviewLoading: false,
           reviewLoadError: null,
           isPreviewSession: effectivePreview,
+          sessionNativeRemainingCount: totalDueNum,
           isSessionComplete: cards.length === 0,
           cardShownAtMs: nowMs,
         });
@@ -5786,7 +5829,11 @@ export const appActions = {
   ) {
     const currentCard = state.reviewQueue[state.currentCardIndex];
     if (!currentCard) return;
+    if (answerInFlightCardKey !== null) return;
 
+    const flightKey = `${currentCard.id}:${currentCard.reps}:${++answerTokenSeq}`;
+    answerInFlightCardKey = flightKey;
+    try {
     // 翻到下一张前先停掉上一张可能还在播的音频（原生复习界面同样会停）
     appActions.stopAudio();
     const epoch = ++reviewTransitionEpoch;
@@ -5794,6 +5841,10 @@ export const appActions = {
 
     const realElapsedMs = Math.max(500, Math.min(60000, Date.now() - state.cardShownAtMs));
     const isPreview = Boolean(state.isPreviewSession || currentCard.isPreviewOnly);
+    const isNative = isAnkiNativeEnv();
+    const isNativeDriven = Boolean(
+      isNative && !isPreview && !state.scopedSessionCardIds && /^\d+$/.test(currentCard.id)
+    );
 
     const snapshot = buildReviewUndoSnapshot(state, currentCard, {
       wasFlipped: true,
@@ -5802,26 +5853,73 @@ export const appActions = {
     let answerRes: {
       answered?: boolean;
       rated?: boolean;
+      stale?: boolean;
+      duplicateIgnored?: boolean;
       error?: string;
       updatedQueue?: number;
       predictions?: ReviewCardItem['predictions'];
+      nativeNextResolved?: boolean;
+      nextCard?: ReviewCardItem | null;
+      prefetchCard?: ReviewCardItem | null;
+      nativeRemainingCount?: number;
     } | null = null;
 
-    if (isAnkiNativeEnv() && !isPreview && /^\d+$/.test(currentCard.id)) {
+    if (isNative && !isPreview && /^\d+$/.test(currentCard.id)) {
       try {
+        const nowPreMs = Date.now();
+        const activeSnoozedIds = Object.keys(state.snoozedCards).filter(
+          (cid) => cid !== currentCard.id && isCardActivelySnoozed(cid, state.snoozedCards, nowPreMs)
+        );
+        const answerToken = `${currentCard.id}:${currentCard.reps}:${nowPreMs}:${answerTokenSeq}`;
         answerRes = await callAnki<{
           answered?: boolean;
           rated?: boolean;
+          stale?: boolean;
+          duplicateIgnored?: boolean;
           error?: string;
           updatedQueue?: number;
           predictions?: ReviewCardItem['predictions'];
+          nativeNextResolved?: boolean;
+          nextCard?: ReviewCardItem | null;
+          prefetchCard?: ReviewCardItem | null;
+          nativeRemainingCount?: number;
         }>('answer_card', {
           cardId: currentCard.id,
           ease,
           elapsedMs: realElapsedMs,
           isPreviewOnly: false,
+          answerToken,
+          expectedReps: currentCard.reps,
+          ...(typeof currentCard.cardMod === 'number' ? { expectedMod: currentCard.cardMod } : {}),
+          ...(isNativeDriven
+            ? {
+                fetchNextNative: true,
+                scopeDeckId: state.reviewScopeDeckId || state.activeDeckId || 'all',
+                excludeCardIds: activeSnoozedIds,
+              }
+            : {}),
         });
         if (epoch !== reviewTransitionEpoch || reqGen !== state.profileGeneration || !state.inReviewMode) {
+          return;
+        }
+        if (answerRes?.duplicateIgnored || answerRes?.stale) {
+          if (answerRes.nativeNextResolved && answerRes.nextCard) {
+            setAppState((prev) => {
+              const trimmed = prev.reviewQueue.slice(0, prev.currentCardIndex);
+              const nextSlice = [answerRes!.nextCard!];
+              if (answerRes!.prefetchCard && answerRes!.prefetchCard.id !== answerRes!.nextCard!.id) {
+                nextSlice.push(answerRes!.prefetchCard);
+              }
+              return {
+                reviewQueue: [...trimmed, ...nextSlice],
+                isCardFlipped: false,
+                cardShownAtMs: Date.now(),
+                ...(typeof answerRes!.nativeRemainingCount === 'number'
+                  ? { sessionNativeRemainingCount: answerRes!.nativeRemainingCount }
+                  : {}),
+              };
+            });
+          }
           return;
         }
         if (answerRes && (answerRes.answered === false || answerRes.rated === false)) {
@@ -5844,51 +5942,97 @@ export const appActions = {
     const isCorrect = ease > 1;
     const isNewCard = currentCard.cardType === 'new';
 
-    const nextQueue = [...state.reviewQueue];
-    if (ease === 1 && !isPreview) {
-      nextQueue.push({
-        ...currentCard,
-        cardType: 'learning',
-        reps: currentCard.reps + 1,
-        lapses: currentCard.lapses + 1,
-        ...(answerRes?.predictions ? { predictions: answerRes.predictions } : {}),
-      });
-    }
-
     // 清理当前卡可能残留的暂缓记录，并将已满 30 分钟的暂缓卡片精准插到下一顺位。
     const nowMs = Date.now();
     const cleanedSnoozed = removeCardsFromSnoozed(
       state.snoozedCards,
       (_entry, cid) => cid === currentCard.id
     );
-    const upcomingIdsAfterCurrent = new Set(
-      nextQueue.slice(state.currentCardIndex + 1).map((c) => c.id)
-    );
-    const { dueCards: dueSnoozedCards, nextSnoozed } = extractDueSnoozedForSession(
-      { ...state, snoozedCards: cleanedSnoozed },
-      nowMs,
-      upcomingIdsAfterCurrent
-    );
-    if (dueSnoozedCards.length > 0) {
-      nextQueue.splice(state.currentCardIndex + 1, 0, ...dueSnoozedCards);
+
+    let nextQueue: ReviewCardItem[];
+    let nextSnoozed: Record<string, SnoozedCardEntry>;
+    let isLastCard: boolean;
+    let nextNativeRemaining: number | null = state.sessionNativeRemainingCount;
+
+    if (isNativeDriven && answerRes?.nativeNextResolved) {
+      // 原生 v3 调度器直驱：不再在前端强行把 ease === 1 的卡插队到主队列前面，
+      // 直接采纳后端 get_queued_cards 返回的下一顺位卡片，与同版本原生 Anki 保持一致。
+      resetReviewQueueHydration();
+      const nativeSlice: ReviewCardItem[] = [];
+      const sliceIds = new Set<string>();
+      const { dueCards: dueSnoozedCards, nextSnoozed: resolvedSnoozed } =
+        extractDueSnoozedForSession(
+          { ...state, snoozedCards: cleanedSnoozed },
+          nowMs,
+          sliceIds
+        );
+      nextSnoozed = resolvedSnoozed;
+      for (const sc of dueSnoozedCards) {
+        if (!sliceIds.has(sc.id)) {
+          sliceIds.add(sc.id);
+          nativeSlice.push(sc);
+        }
+      }
+      if (answerRes.nextCard && !sliceIds.has(answerRes.nextCard.id)) {
+        sliceIds.add(answerRes.nextCard.id);
+        nativeSlice.push(answerRes.nextCard);
+      }
+      if (answerRes.prefetchCard && !sliceIds.has(answerRes.prefetchCard.id)) {
+        sliceIds.add(answerRes.prefetchCard.id);
+        nativeSlice.push(answerRes.prefetchCard);
+      }
+      nextQueue = [
+        ...state.reviewQueue.slice(0, state.currentCardIndex + 1),
+        ...nativeSlice,
+      ];
+      isLastCard = nativeSlice.length === 0;
+      if (typeof answerRes.nativeRemainingCount === 'number') {
+        nextNativeRemaining = answerRes.nativeRemainingCount;
+      }
+    } else {
+      nextQueue = [...state.reviewQueue];
+      // 仅在非原生离线模拟模式下保留轻量本地回流；原生定向特训由 continueReviewSession 续取学习步。
+      if (!isNative && ease === 1 && !isPreview) {
+        nextQueue.push({
+          ...currentCard,
+          cardType: 'learning',
+          reps: currentCard.reps + 1,
+          lapses: currentCard.lapses + 1,
+          ...(answerRes?.predictions ? { predictions: answerRes.predictions } : {}),
+        });
+      }
+      const upcomingIdsAfterCurrent = new Set(
+        nextQueue.slice(state.currentCardIndex + 1).map((c) => c.id)
+      );
+      const { dueCards: dueSnoozedCards, nextSnoozed: resolvedSnoozed } =
+        extractDueSnoozedForSession(
+          { ...state, snoozedCards: cleanedSnoozed },
+          nowMs,
+          upcomingIdsAfterCurrent
+        );
+      nextSnoozed = resolvedSnoozed;
+      if (dueSnoozedCards.length > 0) {
+        nextQueue.splice(state.currentCardIndex + 1, 0, ...dueSnoozedCards);
+      }
+
+      isLastCard = state.currentCardIndex + 1 >= nextQueue.length;
+      if (isLastCard && isNative) {
+        const curSessionSeq = reviewSessionSeq;
+        await waitForQueueHydrationIfNeeded(curSessionSeq, reqGen);
+        if (epoch !== reviewTransitionEpoch || reqGen !== state.profileGeneration || !state.inReviewMode) {
+          return;
+        }
+        const existingIds = new Set(nextQueue.map((c) => c.id));
+        const hydratedTail = state.reviewQueue.filter(
+          (c) => !existingIds.has(c.id) && !isCardActivelySnoozed(c.id, nextSnoozed, nowMs)
+        );
+        if (hydratedTail.length > 0) {
+          nextQueue.push(...hydratedTail);
+          isLastCard = state.currentCardIndex + 1 >= nextQueue.length;
+        }
+      }
     }
 
-    let isLastCard = state.currentCardIndex + 1 >= nextQueue.length;
-    if (isLastCard && isAnkiNativeEnv()) {
-      const curSessionSeq = reviewSessionSeq;
-      await waitForQueueHydrationIfNeeded(curSessionSeq, reqGen);
-      if (epoch !== reviewTransitionEpoch || reqGen !== state.profileGeneration || !state.inReviewMode) {
-        return;
-      }
-      const existingIds = new Set(nextQueue.map((c) => c.id));
-      const hydratedTail = state.reviewQueue.filter(
-        (c) => !existingIds.has(c.id) && !isCardActivelySnoozed(c.id, nextSnoozed, nowMs)
-      );
-      if (hydratedTail.length > 0) {
-        nextQueue.push(...hydratedTail);
-        isLastCard = state.currentCardIndex + 1 >= nextQueue.length;
-      }
-    }
     const hasPendingDayRollover = Boolean(
       !isPreview &&
         (state.pendingDayRollover ||
@@ -5901,12 +6045,12 @@ export const appActions = {
     // 否则在同日最后一张时通过 learn-ahead 续取剩余学习步卡片。
     let continuation: ReviewCardItem[] | null = null;
     let rolloverMergedCards: ReviewCardItem[] | null = null;
-    if (hasPendingDayRollover && isAnkiNativeEnv()) {
+    if (hasPendingDayRollover && isNative) {
       rolloverMergedCards = (await appActions.continueReviewSession({ forDayRollover: true })) ?? [];
       if (epoch !== reviewTransitionEpoch || reqGen !== state.profileGeneration || !state.inReviewMode) {
         return;
       }
-    } else if (isLastCard && !isPreview) {
+    } else if (isLastCard && !isPreview && !(isNativeDriven && answerRes?.nativeNextResolved)) {
       continuation = await appActions.continueReviewSession();
       if (epoch !== reviewTransitionEpoch || reqGen !== state.profileGeneration || !state.inReviewMode) {
         return;
@@ -5993,6 +6137,11 @@ export const appActions = {
         cardShownAtMs: Date.now(),
         revealedHintsCount: 2,
         sessionStudiedCount: prev.sessionStudiedCount + 1,
+        sessionUniqueCardIds: prev.sessionUniqueCardIds.includes(currentCard.id)
+          ? prev.sessionUniqueCardIds
+          : [...prev.sessionUniqueCardIds, currentCard.id],
+        sessionNativeRemainingCount:
+          rolloverMergedCards !== null ? rolloverMergedCards.length : nextNativeRemaining,
         sessionCorrectCount: prev.sessionCorrectCount + (isCorrect ? 1 : 0),
         sessionTotalTimeMs: prev.sessionTotalTimeMs + realElapsedMs,
         dashboard: {
@@ -6098,6 +6247,11 @@ export const appActions = {
 
       showToast(`${ratingName} · ${dynamicIvl}`);
     }
+    } finally {
+      if (answerInFlightCardKey === flightKey) {
+        answerInFlightCardKey = null;
+      }
+    }
   },
 
   async undoLastReview() {
@@ -6149,6 +6303,11 @@ export const appActions = {
       isCardFlipped: last.wasFlipped ?? true,
       cardShownAtMs: Date.now(),
       sessionStudiedCount: last.sessionStudied,
+      sessionUniqueCardIds: last.sessionUniqueCardIds ?? prev.sessionUniqueCardIds,
+      sessionNativeRemainingCount:
+        last.sessionNativeRemainingCount !== undefined
+          ? last.sessionNativeRemainingCount
+          : prev.sessionNativeRemainingCount,
       sessionCorrectCount: last.sessionCorrect,
       sessionTotalTimeMs: last.sessionTotalTimeMs,
       ...(last.previousSnoozedCards !== undefined
@@ -7531,6 +7690,8 @@ export const appActions = {
       currentCardIndex: 0,
       isCardFlipped: false,
       sessionStudiedCount: 0,
+      sessionUniqueCardIds: [],
+      sessionNativeRemainingCount: null,
       sessionCorrectCount: 0,
       undoStack: [],
       playingAudioFile: null,

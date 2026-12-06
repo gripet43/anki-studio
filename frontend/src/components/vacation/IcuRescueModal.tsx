@@ -27,7 +27,8 @@ export const IcuRescueModal: React.FC = () => {
   const brandHex = getAccentScale(store.accentColor, resolvedTheme).brand;
 
   const backlog = store.dashboard.backlog;
-  const totalDue = backlog?.totalDue || store.dashboard.todayStats.totalPending || 0;
+  const overdueCount = backlog?.overdueCount ?? 0;
+  const todayDueReviewCount = backlog?.todayDueReviewCount ?? 0;
   const rescueHistory: RescueReceipt[] = store.dashboard.rescueHistory || [];
 
   const [activeTab, setActiveTab] = useState<'rescue' | 'history'>(
@@ -36,6 +37,8 @@ export const IcuRescueModal: React.FC = () => {
 
   const [mode, setMode] = useState<'amortize' | 'shift'>('amortize');
   const [days, setDays] = useState<number>(backlog?.suggestedDays || 7);
+  const [includeTodayDue, setIncludeTodayDue] = useState<boolean>(false);
+  const totalDue = includeTodayDue ? overdueCount + todayDueReviewCount : overdueCount;
   const [sampleSearch, setSampleSearch] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isUndoing, setIsUndoing] = useState<boolean>(false);
@@ -56,6 +59,9 @@ export const IcuRescueModal: React.FC = () => {
     }
     if (store.icuModalOpen && backlog?.suggestedDays) {
       setDays(Math.min(30, Math.max(2, backlog.suggestedDays)));
+    }
+    if (store.icuModalOpen) {
+      setIncludeTodayDue(false);
     }
     setConfirmUndoId(null);
   }, [store.icuModalTab, store.icuModalOpen, backlog?.suggestedDays]);
@@ -106,6 +112,7 @@ export const IcuRescueModal: React.FC = () => {
       await appActions.rescueBacklog({
         mode,
         days,
+        includeTodayDue,
       });
       setActiveTab('history');
       setExpandedId(null);
@@ -253,7 +260,7 @@ export const IcuRescueModal: React.FC = () => {
               <div className="p-4 vacation-section-card flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                    {t('icuCurrentDueCardsLabel')}
+                    {includeTodayDue ? t('icuCurrentDueCardsLabel') : t('icuOverdueReviewLabel')}
                   </div>
                   <div className="text-[20px] font-bold tracking-tight tabular-nums mt-0.5">
                     {totalDue}{' '}
@@ -293,6 +300,18 @@ export const IcuRescueModal: React.FC = () => {
                       : t('icuZeroDueToday')}
                   </div>
                 </div>
+
+                {todayDueReviewCount > 0 && (
+                  <label className="w-full pt-2.5 mt-0.5 border-t border-[var(--border-subtle)] flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeTodayDue}
+                      onChange={(e) => setIncludeTodayDue(e.target.checked)}
+                      className="rounded border-[var(--border-subtle)] accent-[var(--brand-primary)] cursor-pointer"
+                    />
+                    <span>{t('icuIncludeTodayDueLabel', { n: todayDueReviewCount })}</span>
+                  </label>
+                )}
               </div>
 
               {/* Tier 2: Strategy Selection — Unified Choice Cards */}
@@ -425,6 +444,11 @@ export const IcuRescueModal: React.FC = () => {
                                 {' · '}
                                 <span className="font-mono">ID: {item.id}</span>
                               </div>
+                              {(item.skippedConflictsCount ?? 0) > 0 && (
+                                <div className="text-[11px] text-[var(--status-warning-text)]">
+                                  {t('icuUndoConflictSkippedSummary', { n: item.skippedConflictsCount })}
+                                </div>
+                              )}
                             </div>
 
                             {/* Right Status Actions */}
@@ -673,7 +697,7 @@ export const IcuRescueModal: React.FC = () => {
         <footer className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 vacation-modal-footer shrink-0">
           <span className="vacation-footer-hint min-w-0 flex-1 basis-[220px]">
             {activeTab === 'rescue' && totalDue === 0
-              ? t('icuZeroDueToday')
+              ? t('icuNoRescuableCardsHint')
               : t('icuFooterRescueHint')}
           </span>
 

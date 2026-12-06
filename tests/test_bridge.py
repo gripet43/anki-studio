@@ -1203,7 +1203,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertEqual(res_dash["data"]["vacation"]["shiftedCardCount"], 1)
         self.assertIn("backlog", res_dash["data"])
 
-        # 4. Anti-Avalanche Rescue: Amortize across 7 days
+        # 4. Anti-Avalanche Rescue: Amortize across 7 days (seed card 201 as genuinely overdue: due < today=10)
+        self.mock_col._cards[201].due = 7
         res_rescue_amortize = self._call(
             "rescue_backlog",
             {"mode": "amortize", "days": 7},
@@ -1317,8 +1318,10 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertEqual(batch_del_res["status"], "success")
 
         # 5. Strict Single-Undo Invariant across consecutive rescue operations
+        self.mock_col._cards[201].due = 7
         r1 = self._call("rescue_backlog", {"mode": "amortize", "days": 5, "deckId": "1"})
         self.assertEqual(r1["status"], "success")
+        self.mock_col._cards[201].due = 6
         r2 = self._call("rescue_backlog", {"mode": "shift", "days": 3, "deckId": "1"})
         self.assertEqual(r2["status"], "success")
         hist = self._call("get_rescue_history", {})["data"]["history"]

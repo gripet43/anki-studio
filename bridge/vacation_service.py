@@ -35,6 +35,7 @@ from .safety import (
     capture_schedule,
     end_undo_group,
     finish_ticket,
+    partition_snapshot_conflicts,
     quick_integrity_check,
     reconcile_pending_ticket,
     restore_schedule,
@@ -557,7 +558,10 @@ class VacationService:
     def reconcile_safety_ticket(self) -> Optional[Dict[str, Any]]:
         """Restores a half-finished bulk operation left behind by a crash."""
         recovery = reconcile_pending_ticket(
-            self._get_config, self._write_config, self.col
+            self._get_config,
+            self._write_config,
+            self.col,
+            snapshot_dir=self._snapshots_dir(),
         )
         if recovery is not None:
             self.last_recovery = recovery
@@ -606,32 +610,148 @@ class VacationService:
         escaped = raw.replace('"', '\\"')
         return f'deck:"{escaped}" '
 
+    @staticmethod
+    def _get_sched_today(col: Any) -> int:
+        sched_today = getattr(col.sched, "today", None) if hasattr(col, "sched") else None
+        if sched_today is not None:
+            try:
+                return int(sched_today)
+            except Exception:
+                pass
+        crt = getattr(col, "crt", int(time.time()))
+        return int((time.time() - crt) // 86400)
+
+    def _query_rescuable_review_cids(
+        self,
+        col: Any,
+        deck_id: Optional[str] = None,
+        *,
+        include_today_due: bool = False,
+    ) -> Tuple[List[int], Dict[str, int]]:
+        """Single source of truth for both backlog preview and rescue execution.
+
+        Strictly limits candidates to normal review cards (`queue == 2 AND type == 2
+        AND odid == 0`) so relearning/learning cards (`queue in (1, 3)` / `type == 3`),
+        new cards (`queue == 0`), suspended/buried cards, and filtered-deck cards
+        (`odid != 0`) are never counted as backlog or mutated by `set_due_date`.
+        """
+        stats: Dict[str, int] = {
+            "overdueReviewCount": 0,
+            "todayDueReviewCount": 0,
+            "filteredSkippedCount": 0,
+            "relearningSkippedCount": 0,
+        }
+        if col is None or not hasattr(col, "find_cards"):
+            return [], stats
+
+        deck_filter = self._build_deck_search_clause(col, deck_id)
+        candidate_cids = col.find_cards(f"{deck_filter}is:due is:review") or []
+        if not candidate_cids:
+            return [], stats
+
+        sched_today = self._get_sched_today(col)
+        overdue_cids: List[int] = []
+        today_due_cids: List[int] = []
+
+        used_sql = False
+        if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
+            try:
+                int_cids = [int(c) for c in candidate_cids]
+                row_map: Dict[int, Tuple[int, int, int, int]] = {}
+                for start in range(0, len(int_cids), 500):
+                    chunk = int_cids[start : start + 500]
+                    placeholders = ",".join("?" for _ in chunk)
+                    for r in col.db.all(
+                        f"SELECT id, queue, type, due, odid FROM cards WHERE id IN ({placeholders})",
+                        *chunk,
+                    ):
+                        row_map[int(r[0])] = (
+                            int(r[1] if r[1] is not None else 0),
+                            int(r[2] if r[2] is not None else 0),
+                            int(r[3] if r[3] is not None else 0),
+                            int(r[4] if r[4] is not None else 0),
+                        )
+                for cid in int_cids:
+                    info = row_map.get(cid)
+                    if info is None:
+                        continue
+                    c_queue, c_type, c_due, c_odid = info
+                    if c_odid != 0:
+                        stats["filteredSkippedCount"] += 1
+                        continue
+                    if c_queue != 2 or c_type != 2:
+                        if c_queue in (1, 3) or c_type in (1, 3):
+                            stats["relearningSkippedCount"] += 1
+                        continue
+                    if c_due < sched_today:
+                        overdue_cids.append(cid)
+                    elif c_due == sched_today:
+                        today_due_cids.append(cid)
+                used_sql = True
+            except Exception:
+                overdue_cids = []
+                today_due_cids = []
+                stats["filteredSkippedCount"] = 0
+                stats["relearningSkippedCount"] = 0
+                used_sql = False
+
+        if not used_sql:
+            for raw_cid in candidate_cids:
+                cid = int(raw_cid)
+                if not hasattr(col, "get_card"):
+                    overdue_cids.append(cid)
+                    continue
+                try:
+                    c = col.get_card(cid)
+                except Exception:
+                    # Keep unreadable/corrupt card so `_filter_schedulable_cids` can report it cleanly.
+                    overdue_cids.append(cid)
+                    continue
+                if c is None:
+                    continue
+                c_odid = int(getattr(c, "odid", 0) or 0)
+                c_queue = int(getattr(c, "queue", 2))
+                c_type = int(getattr(c, "type", 2))
+                c_due = int(getattr(c, "due", sched_today - 1))
+                if c_odid != 0:
+                    stats["filteredSkippedCount"] += 1
+                    continue
+                if c_queue != 2 or c_type != 2:
+                    if c_queue in (1, 3) or c_type in (1, 3):
+                        stats["relearningSkippedCount"] += 1
+                    continue
+                if c_due < sched_today:
+                    overdue_cids.append(cid)
+                elif c_due == sched_today:
+                    today_due_cids.append(cid)
+
+        stats["overdueReviewCount"] = len(overdue_cids)
+        stats["todayDueReviewCount"] = len(today_due_cids)
+        selected = overdue_cids + today_due_cids if include_today_due else overdue_cids
+        return selected, stats
+
     def _analyze_backlog(self, deck_id: Optional[str] = None) -> Dict[str, Any]:
-        """Calculates current due count, overdue count, avalanche state, and suggested amortize days."""
+        """Calculates overdue review count, today-due review count, avalanche state, and suggested days."""
         col = self.col
         if col is None:
             return {
                 "totalDue": 0,
                 "overdueCount": 0,
+                "todayDueReviewCount": 0,
                 "hasAvalanche": False,
                 "suggestedDays": 7,
                 "perDayEstimate": 0,
             }
 
         try:
-            deck_filter = self._build_deck_search_clause(col, deck_id)
-            query = f"{deck_filter}is:due"
-            all_due_cids = col.find_cards(query) if hasattr(col, "find_cards") else []
-            total_due = len(all_due_cids)
-
-            overdue_query = f"{deck_filter}is:due is:review prop:due<0"
-            try:
-                overdue_cids = col.find_cards(overdue_query) if hasattr(col, "find_cards") else []
-            except Exception:
-                overdue_cids = all_due_cids
-
+            overdue_cids, stats = self._query_rescuable_review_cids(
+                col, deck_id, include_today_due=False
+            )
             overdue_count = len(overdue_cids)
-            has_avalanche = overdue_count >= 30 or total_due >= 60
+            today_due_review_count = int(stats.get("todayDueReviewCount", 0))
+            # `totalDue` strictly reflects rescuable overdue review cards (never new or relearning cards).
+            total_due = overdue_count
+            has_avalanche = overdue_count >= 30
 
             if total_due <= 30:
                 suggested_days = 3
@@ -647,6 +767,7 @@ class VacationService:
             return {
                 "totalDue": total_due,
                 "overdueCount": overdue_count,
+                "todayDueReviewCount": today_due_review_count,
                 "hasAvalanche": has_avalanche,
                 "suggestedDays": suggested_days,
                 "perDayEstimate": per_day,
@@ -655,6 +776,7 @@ class VacationService:
             return {
                 "totalDue": 0,
                 "overdueCount": 0,
+                "todayDueReviewCount": 0,
                 "hasAvalanche": False,
                 "suggestedDays": 7,
                 "perDayEstimate": 0,
@@ -1442,6 +1564,7 @@ class VacationService:
         mode = data.get("mode", "amortize") if data.get("mode") in ("amortize", "shift") else "amortize"
         days = self._safe_int(data.get("days"), 7, 1, 30)
         deck_id = data.get("deckId")
+        include_today_due = bool(data.get("includeTodayDue", False))
 
         col = self.col
         if col is None:
@@ -1450,50 +1573,27 @@ class VacationService:
         schedule_snapshot: Dict[str, Dict[str, Any]] = {}
         ticket: Optional[Dict[str, Any]] = None
         undo_target: Optional[int] = None
+        snap_dir = self._snapshots_dir()
         try:
-            deck_filter = self._build_deck_search_clause(col, deck_id)
-            query = f"{deck_filter}is:due is:review"
-            cids = col.find_cards(query) if hasattr(col, "find_cards") else []
+            cids, query_stats = self._query_rescuable_review_cids(
+                col, deck_id, include_today_due=include_today_due
+            )
+            filtered_cids_count = int(query_stats.get("filteredSkippedCount", 0))
+            relearning_cids_count = int(query_stats.get("relearningSkippedCount", 0))
 
             if not cids:
+                if filtered_cids_count > 0:
+                    empty_msg = f"当前 {filtered_cids_count} 张到期卡片均位于筛选牌组中，暂不参与平摊，以免影响筛选队列。"
+                elif relearning_cids_count > 0:
+                    empty_msg = f"当前仅发现 {relearning_cids_count} 张处于重新学习步中的卡片，为保护学习进度不参与改期。"
+                else:
+                    empty_msg = "当前队列中没有可减负的逾期复习卡片，无需急救。"
                 return {
                     "success": True,
                     "count": 0,
                     "mode": mode,
                     "days": days,
-                    "message": "当前队列中没有积压的到期卡片，无需急救。",
-                }
-
-            # 跳过当前位于筛选牌组（odid != 0）的卡片，与休假顺延保持一致，
-            # 避免 set_due_date / 撤销回写 odid/odue 时触发 Anki 后端校验异常。
-            filtered_cids_count = 0
-            if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
-                try:
-                    int_cids = [int(c) for c in cids]
-                    normal_set: set = set()
-                    for start in range(0, len(int_cids), 500):
-                        chunk = int_cids[start : start + 500]
-                        placeholders = ",".join("?" for _ in chunk)
-                        for r in col.db.all(
-                            f"SELECT id FROM cards WHERE id IN ({placeholders}) AND odid = 0",
-                            *chunk,
-                        ):
-                            normal_set.add(int(r[0]))
-                    filtered_cids_count = len(int_cids) - len(normal_set)
-                    cids = [c for c in int_cids if c in normal_set]
-                except Exception:
-                    pass
-            if not cids:
-                return {
-                    "success": True,
-                    "count": 0,
-                    "mode": mode,
-                    "days": days,
-                    "message": (
-                        f"当前 {filtered_cids_count} 张到期卡片均位于筛选牌组中，暂不参与平摊，以免影响筛选队列。"
-                        if filtered_cids_count > 0
-                        else "当前队列中没有积压的到期卡片，无需急救。"
-                    ),
+                    "message": empty_msg,
                 }
 
             # 先摘掉调度器读不出来的坏卡，避免一张坏卡让整批减负失败。
@@ -1506,11 +1606,17 @@ class VacationService:
                 }
             cids = schedulable_cids
 
-            # --- Card safety guard: capture before any write -----------------
+            # --- Card safety guard: persist WAL snapshot BEFORE any write ----
             schedule_snapshot = capture_schedule(col, list(cids))
+            rescue_started_ms = int(time.time() * 1000)
             receipt_id = f"rescue_{int(time.time())}"
             ticket = begin_ticket(
-                self._write_config, "rescue_backlog", receipt_id, schedule_snapshot
+                self._write_config,
+                "rescue_backlog",
+                receipt_id,
+                schedule_snapshot,
+                snapshot_dir=snap_dir,
+                started_ts_ms=rescue_started_ms,
             )
             undo_target = begin_undo_group(col, "Anki Studio · 进度减负")
             backup_created = try_native_backup(self.mw, col)
@@ -1691,6 +1797,8 @@ class VacationService:
             receipt = {
                 "id": receipt_id,
                 "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "startedAtMs": rescue_started_ms,
+                "includeTodayDue": include_today_due,
                 "totalCardsBefore": total_before,
                 "totalCardsAfter": total_after,
                 "lostCards": max(0, total_before - total_after),
@@ -1727,7 +1835,7 @@ class VacationService:
                 "last_rescue_receipt": receipt,
                 "rescue_history": rescue_history,
             })
-            finish_ticket(self._write_config, ticket, "done")
+            finish_ticket(self._write_config, ticket, "done", snapshot_dir=snap_dir)
 
             return {
                 "success": True,
@@ -1748,7 +1856,7 @@ class VacationService:
                     pass
             if ticket is not None:
                 try:
-                    finish_ticket(self._write_config, ticket, "rolled_back")
+                    finish_ticket(self._write_config, ticket, "rolled_back", snapshot_dir=snap_dir)
                 except Exception:
                     pass
             end_undo_group(col, undo_target)
@@ -1779,9 +1887,45 @@ class VacationService:
         try:
             undo_target = begin_undo_group(col, "Anki Studio · 撤销减负")
             restored, failed, mismatches = 0, [], []
+            skipped_conflicts: Dict[str, str] = {}
             if snapshot:
-                restored, failed = restore_schedule(col, snapshot)
-                mismatches = verify_restoration(col, snapshot)
+                since_ts_ms = int(receipt.get("startedAtMs") or 0)
+                safe_snapshot, skipped_conflicts = partition_snapshot_conflicts(
+                    col, snapshot, since_ts_ms=since_ts_ms
+                )
+                if not safe_snapshot and skipped_conflicts:
+                    end_undo_group(col, undo_target)
+                    receipt["canUndo"] = False
+                    receipt["skippedConflictsCount"] = len(skipped_conflicts)
+                    rescue_history = list(cfg.get("rescue_history", []))
+                    for item in rescue_history:
+                        if item.get("id") == receipt.get("id"):
+                            item["canUndo"] = False
+                            item["skippedConflictsCount"] = len(skipped_conflicts)
+                            break
+                    self._write_config({
+                        "last_rescue_receipt": receipt,
+                        "rescue_history": rescue_history,
+                    })
+                    return {
+                        "success": False,
+                        "hasConflicts": True,
+                        "count": 0,
+                        "skippedConflictsCount": len(skipped_conflicts),
+                        "conflictReasons": skipped_conflicts,
+                        "message": (
+                            f"这批减负涉及的 {len(skipped_conflicts)} 张卡片均已有新复习或状态变动，"
+                            "已保留最新排期，未执行覆盖撤销。"
+                        ),
+                        "verification": {
+                            "restored": 0,
+                            "failed": [],
+                            "mismatches": [],
+                            "skippedConflicts": len(skipped_conflicts),
+                        },
+                    }
+                restored, failed = restore_schedule(col, safe_snapshot)
+                mismatches = verify_restoration(col, safe_snapshot)
                 if failed or mismatches:
                     end_undo_group(col, undo_target)
                     err_msg = (
@@ -1796,10 +1940,13 @@ class VacationService:
                     return {
                         "success": False,
                         "message": err_msg,
+                        "skippedConflictsCount": len(skipped_conflicts),
+                        "conflictReasons": skipped_conflicts,
                         "verification": {
                             "restored": restored,
                             "failed": failed,
                             "mismatches": mismatches,
+                            "skippedConflicts": len(skipped_conflicts),
                         },
                     }
                 restored_count = restored
@@ -1826,10 +1973,12 @@ class VacationService:
             receipt["status"] = "undone"
             receipt["state"] = "undone"
             receipt["undoneAt"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+            receipt["skippedConflictsCount"] = len(skipped_conflicts)
             receipt["safety"] = {
                 **(receipt.get("safety") or {}),
                 "undoVerified": bool(snapshot) and not failed and not mismatches,
                 "restoredCount": restored_count,
+                "skippedConflictsCount": len(skipped_conflicts),
                 "integrityOk": physical_ok,
                 "integrityNote": physical_note,
             }
@@ -1840,6 +1989,7 @@ class VacationService:
                     item["canUndo"] = False
                     item["status"] = "undone"
                     item["undoneAt"] = receipt["undoneAt"]
+                    item["skippedConflictsCount"] = len(skipped_conflicts)
                     break
 
             self._write_config({
@@ -1847,14 +1997,22 @@ class VacationService:
                 "rescue_history": rescue_history,
             })
 
+            undo_msg = (
+                f"已恢复 {restored_count} 张卡片原排期，已跳过 {len(skipped_conflicts)} 张减负后已有新评分的卡片（保留最新排期）。"
+                if skipped_conflicts
+                else f"已成功撤销削峰急救，{restored_count} 张卡片已逐卡恢复原排期。"
+            )
             return {
                 "success": True,
                 "count": restored_count,
-                "message": f"已成功撤销削峰急救，{restored_count} 张卡片已逐卡恢复原排期。",
+                "skippedConflictsCount": len(skipped_conflicts),
+                "conflictReasons": skipped_conflicts,
+                "message": undo_msg,
                 "verification": {
                     "restored": restored,
                     "failed": failed,
                     "mismatches": mismatches,
+                    "skippedConflicts": len(skipped_conflicts),
                     "exact": bool(snapshot),
                 },
                 "receipt": receipt,

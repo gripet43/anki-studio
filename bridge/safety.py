@@ -22,10 +22,15 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import os
+import re
 import time
+import uuid
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 TICKET_KEY = "safety_ticket"
+INLINE_WAL_LIMIT = 300
 
 # Scheduling/content fields that a reschedule must never change implicitly.
 # mod/usn are intentionally excluded: Anki rewrites those on every write.
@@ -327,23 +332,188 @@ def quick_integrity_check(col: Any) -> Tuple[bool, str]:
         return True, "unavailable"
 
 
-# -- Operation tickets -------------------------------------------------------
+# -- Operation tickets & WAL -------------------------------------------------
+
+def _resolve_wal_path(snapshot_dir: Any, fname: str) -> Optional[Path]:
+    clean = str(fname or "").strip()
+    if not snapshot_dir or not clean or "/" in clean or "\\" in clean or ".." in clean:
+        return None
+    try:
+        base = Path(snapshot_dir).resolve()
+        candidate = base / clean
+        if candidate.is_symlink():
+            return None
+        resolved = candidate.resolve()
+        resolved.relative_to(base)
+        return resolved
+    except Exception:
+        return None
+
+
+def _save_wal_snapshot(
+    snapshot_dir: Any, ticket_id: str, snapshot: Dict[str, Dict[str, Any]]
+) -> Optional[str]:
+    if not snapshot_dir or not snapshot:
+        return None
+    tmp_path: Optional[Path] = None
+    try:
+        base = Path(snapshot_dir)
+        base.mkdir(parents=True, exist_ok=True)
+        safe_id = re.sub(r"[^A-Za-z0-9_-]", "", str(ticket_id)) or f"wal-{int(time.time())}"
+        fname = f"wal-{safe_id}-{uuid.uuid4().hex[:8]}.json"
+        payload = json.dumps(snapshot, separators=(",", ":"), ensure_ascii=False, default=str)
+        tmp_path = base / f".{fname}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, base / fname)
+        tmp_path = None
+        return fname
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return None
+
+
+def _load_wal_snapshot(snapshot_dir: Any, fname: str) -> Dict[str, Dict[str, Any]]:
+    fpath = _resolve_wal_path(snapshot_dir, fname)
+    if fpath is None:
+        return {}
+    try:
+        if not fpath.is_file():
+            return {}
+        raw = json.loads(fpath.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _cleanup_wal_snapshot(snapshot_dir: Any, fname: str) -> None:
+    fpath = _resolve_wal_path(snapshot_dir, fname)
+    if fpath is None:
+        return
+    try:
+        fpath.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def partition_snapshot_conflicts(
+    col: Any,
+    snapshot: Dict[str, Dict[str, Any]],
+    since_ts_ms: int = 0,
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, str]]:
+    """Splits a pre-operation snapshot into safe-to-restore vs conflicted cards.
+
+    A card is marked conflicted and skipped (preserving its newer state) if:
+      - it no longer exists (`deleted`),
+      - it was moved into a filtered deck after the snapshot (`in_filtered_deck`),
+      - its `reps` or `lapses` changed (`reviewed_after`), or
+      - SQLite `revlog` contains a review with `id > since_ts_ms` (`reviewed_after`).
+    """
+    safe: Dict[str, Dict[str, Any]] = {}
+    skipped: Dict[str, str] = {}
+    if not snapshot:
+        return safe, skipped
+    if col is None:
+        return dict(snapshot), skipped
+
+    revlog_cids: set = set()
+    if (
+        since_ts_ms > 0
+        and not hasattr(col, "_cards")
+        and hasattr(col, "db")
+        and hasattr(col.db, "all")
+    ):
+        try:
+            int_cids = [int(c) for c in snapshot.keys() if str(c).isdigit()]
+            for start in range(0, len(int_cids), 500):
+                chunk = int_cids[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in col.db.all(
+                    f"SELECT DISTINCT cid FROM revlog WHERE cid IN ({placeholders}) AND id > ? AND type != 4",
+                    *chunk,
+                    int(since_ts_ms),
+                ):
+                    revlog_cids.add(int(row[0]))
+        except Exception:
+            revlog_cids = set()
+
+    for cid_str, snap_fields in snapshot.items():
+        if not isinstance(snap_fields, dict):
+            skipped[cid_str] = "invalid_snapshot"
+            continue
+        try:
+            cid_int = int(cid_str)
+        except (TypeError, ValueError):
+            skipped[cid_str] = "invalid_id"
+            continue
+        try:
+            card = col.get_card(cid_int) if hasattr(col, "get_card") else None
+        except Exception:
+            card = None
+        if card is None:
+            skipped[cid_str] = "deleted"
+            continue
+
+        snap_odid = int(snap_fields.get("odid") or 0)
+        live_odid = int(getattr(card, "odid", 0) or 0)
+        if snap_odid == 0 and live_odid != 0:
+            skipped[cid_str] = "in_filtered_deck"
+            continue
+
+        snap_reps = snap_fields.get("reps")
+        live_reps = getattr(card, "reps", None)
+        if snap_reps is not None and live_reps is not None and int(live_reps) != int(snap_reps):
+            skipped[cid_str] = "reviewed_after"
+            continue
+
+        snap_lapses = snap_fields.get("lapses")
+        live_lapses = getattr(card, "lapses", None)
+        if snap_lapses is not None and live_lapses is not None and int(live_lapses) != int(snap_lapses):
+            skipped[cid_str] = "reviewed_after"
+            continue
+
+        if cid_int in revlog_cids:
+            skipped[cid_str] = "reviewed_after"
+            continue
+
+        safe[cid_str] = snap_fields
+
+    return safe, skipped
+
 
 def begin_ticket(
     writer: Callable[[Dict[str, Any]], Any],
     name: str,
     receipt_id: str,
     snapshot: Dict[str, Dict[str, Any]],
+    *,
+    snapshot_dir: Any = None,
+    started_ts_ms: Optional[int] = None,
 ) -> Dict[str, Any]:
-    ticket = {
-        "id": f"ticket_{int(time.time() * 1000)}",
+    now_ms = int(started_ts_ms) if started_ts_ms is not None else int(time.time() * 1000)
+    ticket_id = f"ticket_{now_ms}"
+    ticket: Dict[str, Any] = {
+        "id": ticket_id,
         "name": name,
         "receiptId": receipt_id,
         "cardCount": len(snapshot),
         "checksum": checksum(snapshot),
         "startedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "startedAtMs": now_ms,
         "state": "pending",
     }
+    if snapshot:
+        if len(snapshot) <= INLINE_WAL_LIMIT or snapshot_dir is None:
+            ticket["scheduleSnapshot"] = snapshot
+        else:
+            wal_file = _save_wal_snapshot(snapshot_dir, ticket_id, snapshot)
+            if wal_file:
+                ticket["snapshotFile"] = wal_file
+            else:
+                ticket["scheduleSnapshot"] = snapshot
     writer({TICKET_KEY: ticket})
     return ticket
 
@@ -352,8 +522,16 @@ def finish_ticket(
     writer: Callable[[Dict[str, Any]], Any],
     ticket: Dict[str, Any],
     state: str,
+    *,
+    snapshot_dir: Any = None,
 ) -> Dict[str, Any]:
-    updated = dict(ticket)
+    wal_file = ticket.get("snapshotFile")
+    if wal_file and snapshot_dir is not None:
+        _cleanup_wal_snapshot(snapshot_dir, str(wal_file))
+    updated = {
+        k: v for k, v in ticket.items()
+        if k not in ("scheduleSnapshot", "snapshotFile")
+    }
     updated["state"] = state
     updated["finishedAt"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     writer({TICKET_KEY: updated})
@@ -364,39 +542,60 @@ def reconcile_pending_ticket(
     reader: Callable[[], Dict[str, Any]],
     writer: Callable[[Dict[str, Any]], Any],
     col: Any,
+    *,
+    snapshot_dir: Any = None,
 ) -> Optional[Dict[str, Any]]:
     """Called before every IPC action. A pending ticket means the previous
-    process died mid-operation; restore its snapshot to reach a consistent state.
+    process died mid-operation; restore its WAL snapshot to reach a consistent state.
 
-    The snapshot is looked up by receipt id and checked against the checksum
-    recorded in the ticket, so a stale or mismatched snapshot is never applied.
+    Snapshot lookup order:
+      1. Pre-write inline WAL (`ticket["scheduleSnapshot"]`),
+      2. Pre-write sidecar WAL (`ticket["snapshotFile"]` in `snapshot_dir`),
+      3. Legacy fallback (`rescue_history` entry matching `receiptId`).
+    Verified against `ticket["checksum"]`, and skips cards reviewed since the crash.
     """
     cfg = reader() or {}
     ticket = cfg.get(TICKET_KEY)
     if not isinstance(ticket, dict) or ticket.get("state") != "pending":
         return None
 
-    receipt = None
-    for item in (cfg.get("rescue_history") or []):
-        if item.get("id") == ticket.get("receiptId"):
-            receipt = item
-            break
-    snapshot = (receipt or {}).get("scheduleSnapshot") or {}
+    snapshot: Dict[str, Dict[str, Any]] = {}
+    inline_snap = ticket.get("scheduleSnapshot")
+    if isinstance(inline_snap, dict) and inline_snap:
+        snapshot = inline_snap
+    elif ticket.get("snapshotFile") and snapshot_dir is not None:
+        snapshot = _load_wal_snapshot(snapshot_dir, str(ticket.get("snapshotFile")))
+
+    if not snapshot:
+        receipt = None
+        for item in (cfg.get("rescue_history") or []):
+            if item.get("id") == ticket.get("receiptId"):
+                receipt = item
+                break
+        snapshot = (receipt or {}).get("scheduleSnapshot") or {}
 
     result: Dict[str, Any] = {
         "ticketId": ticket.get("id"),
         "restored": 0,
         "failed": [],
         "mismatches": [],
+        "skippedConflicts": 0,
+        "conflictReasons": {},
         "state": "orphaned",
     }
     if snapshot and checksum(snapshot) == ticket.get("checksum"):
-        restored, failed = restore_schedule(col, snapshot)
-        mismatches = verify_restoration(col, snapshot)
+        since_ts_ms = int(ticket.get("startedAtMs") or 0)
+        safe_snapshot, skipped_conflicts = partition_snapshot_conflicts(
+            col, snapshot, since_ts_ms=since_ts_ms
+        )
+        restored, failed = restore_schedule(col, safe_snapshot) if safe_snapshot else (0, [])
+        mismatches = verify_restoration(col, safe_snapshot) if safe_snapshot else []
         result.update({
             "restored": restored,
             "failed": failed,
             "mismatches": mismatches,
+            "skippedConflicts": len(skipped_conflicts),
+            "conflictReasons": skipped_conflicts,
             "state": "recovered" if not failed and not mismatches else "partial",
         })
         # Anki 2.1.50+ / 26.x with Rust `_backend` saves automatically and deprecates `col.save()`
@@ -406,5 +605,5 @@ def reconcile_pending_ticket(
             except Exception:
                 pass
 
-    finish_ticket(writer, ticket, result["state"])
+    finish_ticket(writer, ticket, result["state"], snapshot_dir=snapshot_dir)
     return result

@@ -101,6 +101,8 @@ anki_modern_os/
 
 - 所有对集合数据（卡片、笔记、牌组、调度、标签）的写入**必须调用 Anki 官方 Python API**（如 `col.update_card`、`col.update_note`、`col.sched.schedule_cards_as_new`、`col.sched.*`），由 Anki 自行维护 `mod` 与 `usn`，确保 AnkiWeb 双向同步绝对安全。
 - **严禁**在 `bridge/` 中通过裸 SQL（`INSERT` / `UPDATE` / `DELETE`）修改合集数据库；该约束由 [`tests/test_release_safety.py`](../tests/test_release_safety.py) 自动扫描强制门禁。
+- **进度减负前置 WAL 与冲突守卫**：[`bridge/vacation_service.py`](../bridge/vacation_service.py) 统一通过 `_query_rescuable_review_cids` 仅筛选普通复习卡（`queue = 2 AND type = 2 AND odid = 0`，默认 `due < sched_today`，可选 `includeTodayDue` 纳入今日到期普通复习卡），绝不触碰重新学习步、新卡与筛选牌组卡；[`bridge/safety.py`](../bridge/safety.py) 在调用 `set_due_date` 之前通过 `begin_ticket` 将完整快照原子落盘（小快照内联、大快照原子写入 sidecar WAL），撤销及崩溃恢复均通过 `partition_snapshot_conflicts` 跳过减负后已有新评分（`reps`/`lapses`/`revlog.id > startedAtMs`）或已移入筛选牌组的卡片。
+- **原生 v3 调度器直驱与评分幂等防双写**：[`bridge/review_service.py`](../bridge/review_service.py) 在全局（`all`）与普通父牌组复习中自动排除筛选牌组（`dyn == 1` / `odid != 0`），仅当用户显式打开筛选牌组时保留其原生队列；`answer_card` 通过 `answerToken` 幂等缓存、`expectedReps`/`expectedMod` 乐观并发校验及「确认未落库才允许单次重试」守卫杜绝重复写入 `revlog`，并在同一次 IPC 响应中按 `fetchNextNative=True` 直接返回原生 v3 调度器下一顺位卡片。
 
 ### 3.2 全局配置 vs Profile 隔离配置
 

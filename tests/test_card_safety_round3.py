@@ -75,10 +75,10 @@ def _crash_child(db_path: str, cfg_path: str) -> None:
     env = SafetyEnv.from_files(db_path, cfg_path)
     original = vs.finish_ticket
 
-    def kill_on_done(writer, ticket, state):
+    def kill_on_done(writer, ticket, state, **kwargs):
         if state == "done":
             _hard_kill_self()
-        return original(writer, ticket, state)
+        return original(writer, ticket, state, **kwargs)
 
     vs.finish_ticket = kill_on_done
     env.call("rescue_backlog", {"mode": "shift", "days": 3})
@@ -314,6 +314,15 @@ class CardSafetyRound3Test(unittest.TestCase):
                 safety.begin_ticket(lambda patch: None, "probe", "r", {})
                 safety.finish_ticket(lambda patch: None, {"id": "t"}, "done")
                 safety.reconcile_pending_ticket(lambda: {}, lambda patch: None, None)
+                with tempfile.TemporaryDirectory(prefix="anki_wal_cov_") as wal_td:
+                    wal_snap = {"2000": {"due": 395, "ivl": 10, "queue": 2, "reps": 3, "lapses": 0, "odid": 0}}
+                    wf = safety._save_wal_snapshot(wal_td, "t_cov", wal_snap)
+                    if wf:
+                        safety._load_wal_snapshot(wal_td, wf)
+                        safety._cleanup_wal_snapshot(wal_td, wf)
+                    safety._resolve_wal_path(wal_td, "../escape.json")
+                    safety.partition_snapshot_conflicts(env.col, wal_snap, since_ts_ms=1)
+                    safety.partition_snapshot_conflicts(env.col, {"999999": {"due": 1}, "bad": "x"})
             finally:
                 env.close()
 

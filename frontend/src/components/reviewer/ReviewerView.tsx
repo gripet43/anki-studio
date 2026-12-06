@@ -260,6 +260,8 @@ export const ReviewerView: React.FC = () => {
     optionKeyHeld,
     answerButtonMode,
     sessionStudiedCount,
+    sessionUniqueCardIds,
+    sessionNativeRemainingCount,
     sessionCorrectCount,
     inlineEditing,
     editingField,
@@ -2214,12 +2216,43 @@ export const ReviewerView: React.FC = () => {
     }
   }, [inspectorOpen]);
 
-  // 会话按 100 张一批从调度器取；续批时 currentCardIndex 会归零，直接用它算进度
-  // 会跳回 1/100。这里用「已学张数」跨批累计：batchStartStudied 是当前批之前已学的数量。
+  // 会话按原生调度器剩余数或批次队列计算进度，避免续批或原生直驱时进度跳回 1/N。
   const batchStartStudied = Math.max(0, sessionStudiedCount - currentCardIndex);
-  const totalSessionCards = Math.max(1, batchStartStudied + reviewQueue.length);
+  const totalSessionCards =
+    sessionNativeRemainingCount !== null
+      ? Math.max(1, sessionStudiedCount + sessionNativeRemainingCount)
+      : Math.max(1, batchStartStudied + reviewQueue.length);
   const currentNumber = Math.min(totalSessionCards, sessionStudiedCount + 1);
   const progressPct = isSessionComplete ? 100 : Math.round((currentNumber / totalSessionCards) * 100);
+
+  const uniqueStudiedCardsCount =
+    sessionUniqueCardIds.length > 0 ? sessionUniqueCardIds.length : sessionStudiedCount;
+  const hasRepeatAnswers = sessionStudiedCount > uniqueStudiedCardsCount;
+  const studiedBadgeTooltip = hasRepeatAnswers
+    ? `${t('sessionUniqueCardsLabel')}: ${uniqueStudiedCardsCount} · ${t('sessionTotalAnswersSub', { n: sessionStudiedCount })}`
+    : `${t('sessionStudiedLabel')}: ${uniqueStudiedCardsCount}`;
+
+  const scopeDeck =
+    reviewScopeDeckId && reviewScopeDeckId !== 'all'
+      ? decks.find((d) => d.id === reviewScopeDeckId)
+      : null;
+  const scopeDiffersFromCard = Boolean(
+    currentCard &&
+      (reviewScopeDeckId === 'all' ||
+        (scopeDeck && scopeDeck.id !== currentCard.deckId))
+  );
+  const sessionScopeLabel =
+    reviewScopeDeckId === 'all'
+      ? t('allDecksOption')
+      : scopeDeck?.name || '';
+  const progressLineText =
+    scopeDiffersFromCard && sessionScopeLabel
+      ? t('reviewScopeProgressLabel', {
+          scope: sessionScopeLabel,
+          current: currentNumber,
+          total: totalSessionCards,
+        })
+      : `${currentNumber} / ${totalSessionCards}`;
 
   const accuracyPct =
     sessionStudiedCount > 0 ? Math.round((sessionCorrectCount / sessionStudiedCount) * 100) : 0;
@@ -2628,10 +2661,14 @@ export const ReviewerView: React.FC = () => {
             <div className="reviewer-complete-stats">
               <div className="reviewer-complete-stat">
                 <div className="reviewer-complete-stat-value">
-                  <span>{sessionStudiedCount}</span>
+                  <span>{uniqueStudiedCardsCount}</span>
                   <span className="reviewer-complete-stat-unit">{t('cardsUnit')}</span>
                 </div>
-                <div className="reviewer-complete-stat-label">{t('sessionStudiedLabel')}</div>
+                <div className="reviewer-complete-stat-label">
+                  {hasRepeatAnswers
+                    ? t('sessionTotalAnswersSub', { n: sessionStudiedCount })
+                    : t('sessionUniqueCardsLabel')}
+                </div>
               </div>
               <div className="reviewer-complete-stat">
                 <div className="reviewer-complete-stat-value reviewer-complete-stat-value--success">
@@ -3853,7 +3890,7 @@ export const ReviewerView: React.FC = () => {
             <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 tabular-nums truncate">
               {inlineEditing
                 ? `${currentCard.deckName} · ${currentCard.noteTypeName || 'Basic'}`
-                : `${currentNumber} / ${totalSessionCards}`}
+                : progressLineText}
             </div>
           </div>
         </div>
@@ -4937,18 +4974,18 @@ export const ReviewerView: React.FC = () => {
             <div className="reviewer-dock-wing reviewer-dock-wing--start flex items-center justify-start min-w-0">
               <Tooltip
                 variant="compact"
-                content={`${t('sessionStudiedLabel')}: ${sessionStudiedCount}`}
+                content={studiedBadgeTooltip}
                 side="top"
               >
                 <div
-                  aria-label={`${t('sessionStudiedLabel')}: ${sessionStudiedCount}`}
+                  aria-label={studiedBadgeTooltip}
                   className="reviewer-dock-stat inline-flex items-center gap-1.5 min-w-0 text-[11.5px] text-[var(--text-secondary)] tabular-nums"
                 >
                   <span className="reviewer-dock-stat-label truncate">
                     {t('sessionStudiedLabel')}
                   </span>
                   <span className="reviewer-dock-stat-value font-medium text-[var(--text-primary)]/85 shrink-0">
-                    {sessionStudiedCount}
+                    {uniqueStudiedCardsCount}
                   </span>
                 </div>
               </Tooltip>
@@ -5024,7 +5061,7 @@ export const ReviewerView: React.FC = () => {
           <span className="text-[11px] text-[var(--text-secondary)] tabular-nums truncate">
             {inlineEditing
               ? `${currentCard.deckName} · ${currentCard.noteTypeName || 'Basic'}`
-              : `${currentNumber} / ${totalSessionCards}`}
+              : progressLineText}
           </span>
           {(currentCard.isCloze || isPreviewSession) && (
             <div className="flex items-center gap-1 shrink-0">{renderSessionBadges()}</div>
@@ -5301,18 +5338,18 @@ export const ReviewerView: React.FC = () => {
         >
           <Tooltip
             variant="compact"
-            content={`${t('sessionStudiedLabel')}: ${sessionStudiedCount}`}
+            content={studiedBadgeTooltip}
             side="top"
           >
             <div
-              aria-label={`${t('sessionStudiedLabel')}: ${sessionStudiedCount}`}
+              aria-label={studiedBadgeTooltip}
               className="flex flex-col items-start min-w-0 tabular-nums"
             >
               <span className="text-[10.5px] text-[var(--text-secondary)] truncate max-w-full">
                 {t('sessionStudiedLabel')}
               </span>
               <span className="text-[13px] font-semibold text-[var(--text-primary)]/90 leading-tight mt-0.5">
-                {sessionStudiedCount}
+                {uniqueStudiedCardsCount}
               </span>
             </div>
           </Tooltip>

@@ -10,6 +10,7 @@ and instant undo.
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 import html
 from html.parser import HTMLParser
 import mimetypes
@@ -126,6 +127,7 @@ class ReviewService:
         self._get_mw = mw_getter or (lambda: None)
         self._get_lang = lang_getter or (lambda: "zh-CN")
         self.search_service = search_service
+        self._processed_answers: "OrderedDict[Tuple[int, str], Dict[str, Any]]" = OrderedDict()
 
     @property
     def col(self):
@@ -217,6 +219,12 @@ class ReviewService:
         explicit_cids = data.get("cardIds")
         only_intraday_learning = bool(data.get("onlyIntradayLearning", False))
         explicit_preview = bool(data.get("isPreviewOnly", False))
+        raw_excludes = data.get("excludeCardIds") or []
+        exclude_set = {
+            int(str(c).strip())
+            for c in raw_excludes
+            if str(c or "").strip().isdigit()
+        }
 
         if isinstance(explicit_cids, list) and len(explicit_cids) > 0:
             deduped_cids: List[int] = []
@@ -281,7 +289,10 @@ class ReviewService:
         # find_cards() 自己拼队列，顺序是 card id 升序——同一个「蓝宝书」牌组下，
         # Studio 会先打开 Card 01（文法卡，正面 3 条例句），而原生先打开 Card 02
         #（例文卡，正面 1 条例句）。用户看到的就是「同一张卡，我们的正面多出例句」。
-        native_cids = self._native_queued_cids(col, deck_id, limit)
+        native_fetch_limit = limit + len(exclude_set) if exclude_set else limit
+        native_cids = self._native_queued_cids(col, deck_id, native_fetch_limit)
+        if native_cids is not None and exclude_set:
+            native_cids = [c for c in native_cids if c not in exclude_set][:limit]
         if native_cids is not None and (native_cids or not include_preview):
             native_cards, remaining_cids = self._serialize_cids_batch(
                 col,
@@ -306,8 +317,11 @@ class ReviewService:
             return res_native
 
         deck_clause = ""
+        target_is_filtered = False
         if deck_id and str(deck_id).isdigit():
-            deck_obj = col.decks.get(int(deck_id), default=False)
+            target_did = int(deck_id)
+            target_is_filtered = self._is_filtered_deck(col, target_did)
+            deck_obj = col.decks.get(target_did, default=False)
             if deck_obj:
                 escaped_name = deck_obj["name"].replace('"', '\\"')
                 deck_clause = f'deck:"{escaped_name}" '
@@ -317,9 +331,37 @@ class ReviewService:
         combined_cids = []
         seen = set()
         for cid in due_cids + new_cids:
-            if cid not in seen:
+            if cid not in seen and cid not in exclude_set:
                 seen.add(cid)
                 combined_cids.append(cid)
+        if not target_is_filtered and combined_cids:
+            if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
+                try:
+                    normal_set = set()
+                    for start in range(0, len(combined_cids), 500):
+                        chunk = [int(c) for c in combined_cids[start : start + 500]]
+                        placeholders = ",".join("?" for _ in chunk)
+                        for r in col.db.all(
+                            f"SELECT id, did, odid FROM cards WHERE id IN ({placeholders})",
+                            *chunk,
+                        ):
+                            c_id, c_did, c_odid = int(r[0]), int(r[1] or 0), int(r[2] or 0)
+                            if c_odid == 0 and not self._is_filtered_deck(col, c_did):
+                                normal_set.add(c_id)
+                    combined_cids = [c for c in combined_cids if int(c) in normal_set]
+                except Exception:
+                    pass
+            elif hasattr(col, "get_card"):
+                filtered_out = []
+                for cid in combined_cids:
+                    try:
+                        c_obj = col.get_card(int(cid))
+                        if c_obj is not None and self._card_in_filtered_deck(col, c_obj):
+                            continue
+                    except Exception:
+                        pass
+                    filtered_out.append(cid)
+                combined_cids = filtered_out
 
         is_preview_only = False
         if not combined_cids and include_preview:
@@ -352,11 +394,102 @@ class ReviewService:
             )
         return res_fallback
 
+    @staticmethod
+    def _is_filtered_deck(col, did: int) -> bool:
+        """Returns True if `did` is an Anki filtered / cram deck (`dyn == 1`)."""
+        if not did or col is None or not hasattr(col, "decks"):
+            return False
+        try:
+            is_filtered_fn = getattr(col.decks, "is_filtered", None)
+            if callable(is_filtered_fn) and bool(is_filtered_fn(int(did))):
+                return True
+        except Exception:
+            pass
+        try:
+            deck_obj = col.decks.get(int(did), default=False)
+            if isinstance(deck_obj, dict) and int(deck_obj.get("dyn", 0) or 0) == 1:
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _card_in_filtered_deck(self, col, card: Any) -> bool:
+        """Returns True if a card currently resides in a filtered deck."""
+        if card is None:
+            return False
+        try:
+            if int(getattr(card, "odid", 0) or 0) != 0:
+                return True
+        except Exception:
+            pass
+        try:
+            did = int(getattr(card, "did", 0) or 0)
+            if did and self._is_filtered_deck(col, did):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _count_native_remaining(self, col, scope_deck_id: Any) -> Optional[int]:
+        """Counts native remaining cards (`new + learn + review`) for `scope_deck_id`.
+
+        Excludes filtered decks from global (`all`) and normal parent deck counts while
+        preserving native counts when the user explicitly opened a filtered deck.
+        """
+        if col is None or not hasattr(col, "sched"):
+            return None
+        try:
+            tree = col.sched.deck_due_tree()
+        except Exception:
+            return None
+
+        def sum_normal_subtree(node) -> int:
+            ndid = int(getattr(node, "deck_id", 0) or 0)
+            if ndid and self._is_filtered_deck(col, ndid):
+                return 0
+            total = (
+                int(getattr(node, "new_count", 0) or 0)
+                + int(getattr(node, "learn_count", 0) or 0)
+                + int(getattr(node, "review_count", 0) or 0)
+            )
+            for child in getattr(node, "children", []) or []:
+                total += sum_normal_subtree(child)
+            return total
+
+        if not scope_deck_id or str(scope_deck_id) == "all":
+            return sum(sum_normal_subtree(ch) for ch in (getattr(tree, "children", []) or []))
+
+        if not str(scope_deck_id).isdigit():
+            return None
+        target_did = int(scope_deck_id)
+        target_is_filtered = self._is_filtered_deck(col, target_did)
+
+        def find_node(node):
+            if int(getattr(node, "deck_id", 0) or 0) == target_did:
+                return node
+            for child in getattr(node, "children", []) or []:
+                found = find_node(child)
+                if found is not None:
+                    return found
+            return None
+
+        node = find_node(tree)
+        if node is None:
+            return 0
+        if target_is_filtered:
+            return (
+                int(getattr(node, "new_count", 0) or 0)
+                + int(getattr(node, "learn_count", 0) or 0)
+                + int(getattr(node, "review_count", 0) or 0)
+            )
+        return sum_normal_subtree(node)
+
     def _native_queued_cids_all_decks(self, col, limit: int) -> Optional[List[int]]:
         """跨顶层牌组合并 Anki 原生队列（首页「开始今日学习」使用）。
 
-        每个顶层牌组单独调用 ``get_queued_cards()``：每日新卡/复习上限、学习步
-        （learn ahead）、兄弟卡埋没都由 Anki 自己判定；合并时按牌组树顺序并去重。
+        每个普通顶层牌组单独调用 ``get_queued_cards()``：每日新卡/复习上限、学习步
+        （learn ahead）、兄弟卡埋没都由 Anki 自己判定；明确跳过筛选牌组（``dyn == 1`` /
+        ``odid != 0``）以免筛选牌组中的未到期卡混入全局日常队列。
         队列为空是有效结果（今日学完），API 不可用才返回 ``None``。
         """
         try:
@@ -367,6 +500,9 @@ class ReviewService:
             return None
 
         def subtree_pending(node) -> int:
+            ndid = int(getattr(node, "deck_id", 0) or 0)
+            if ndid and self._is_filtered_deck(col, ndid):
+                return 0
             total = (
                 int(getattr(node, "new_count", 0) or 0)
                 + int(getattr(node, "learn_count", 0) or 0)
@@ -388,7 +524,7 @@ class ReviewService:
                 if len(cids) >= limit:
                     break
                 did = int(getattr(node, "deck_id", 0) or 0)
-                if not did or subtree_pending(node) <= 0:
+                if not did or self._is_filtered_deck(col, did) or subtree_pending(node) <= 0:
                     continue
                 try:
                     col.decks.select(did)
@@ -401,6 +537,8 @@ class ReviewService:
                     card = getattr(entry, "card", None)
                     cid = getattr(card, "id", None) if card is not None else None
                     if cid is None or int(cid) in seen:
+                        continue
+                    if self._card_in_filtered_deck(col, card):
                         continue
                     seen.add(int(cid))
                     cids.append(int(cid))
@@ -424,21 +562,16 @@ class ReviewService:
         - 返回 ``[]``：调度器可用且队列确实为空（例如今日新卡配额已用完）。
           **必须尊重它，不能回落**，否则会重新无视每日上限。
         """
-        # deckId == "all"：首页「开始今日学习」的全局会话。Anki 的
-        # get_queued_cards() 只针对「当前选中牌组」，所以按顶层牌组逐个取原生队列再
-        # 合并——这样每日限额、学习步（learn ahead）、兄弟卡埋没全都由调度器决定，
-        # 首页显示的总数与实际能学的张数才一致（否则会出现「首页 360、会话 20」）。
         if deck_id is not None and str(deck_id) == "all":
             return self._native_queued_cids_all_decks(col, limit)
 
-        # 只有显式指定了数字 deckId 才走原生队列：Anki 的 get_queued_cards()
-        # 永远针对「当前选中牌组」，而不带 deckId 的旧调用语义是「整个集合」。
-        # 两者混用会让无 deckId 的调用悄悄丢掉其他牌组的卡，故直接回落旧逻辑。
         if not deck_id or not str(deck_id).isdigit():
             return None
         try:
+            target_did = int(deck_id)
+            target_is_filtered = self._is_filtered_deck(col, target_did)
             try:
-                col.decks.select(int(deck_id))
+                col.decks.select(target_did)
             except Exception:
                 pass
             sched = getattr(col, "sched", None)
@@ -454,6 +587,8 @@ class ReviewService:
                 card = getattr(entry, "card", None)
                 cid = getattr(card, "id", None) if card is not None else None
                 if cid is None:
+                    continue
+                if not target_is_filtered and self._card_in_filtered_deck(col, card):
                     continue
                 cids.append(int(cid))
             return cids
@@ -2170,6 +2305,7 @@ class ReviewService:
                 "fieldOrder": field_keys,
                 "tags": list(note.tags),
                 "reps": reps_count,
+                "cardMod": int(getattr(card, "mod", 0) or 0),
                 "lapses": int(card.lapses or 0),
                 "intervalDays": int(card.ivl or 0),
                 "stability": stability,
@@ -2306,7 +2442,14 @@ class ReviewService:
         return default_preds
 
     def answer_card(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Submits an FSRS rating (1=Again/Forgot, 2=Hard, 3=Good/Remembered, 4=Easy) to mw.col.sched."""
+        """Submits an FSRS rating (1=Again/Forgot, 2=Hard, 3=Good/Remembered, 4=Easy) to mw.col.sched.
+
+        Enforces:
+          1. Idempotency via `answerToken` (prevents duplicate revlog writes on double-submit).
+          2. Optimistic concurrency via optional `expectedReps` / `expectedMod`.
+          3. Verified-unwritten retry guard on `not at top of queue` (never retries if first call committed).
+          4. Optional same-RTT native next-card fetch (`fetchNextNative=True`) aligned with Anki v3 scheduler.
+        """
         col = self.col
         if col is None or data.get("isPreviewOnly"):
             return {"answered": True, "cardId": data.get("cardId"), "rating": data.get("ease", 3), "previewOnly": True}
@@ -2314,8 +2457,46 @@ class ReviewService:
         card_id = int(data["cardId"])
         ease = int(data.get("ease", 3))
         elapsed_ms = int(data.get("elapsedMs", 4000))
+        answer_token = str(data.get("answerToken") or "").strip()
+        cache_key = (id(col), answer_token) if answer_token else None
+
+        if cache_key is not None and cache_key in self._processed_answers:
+            cached = dict(self._processed_answers[cache_key])
+            cached["duplicateIgnored"] = True
+            return cached
 
         card = col.get_card(card_id)
+        before_reps = int(getattr(card, "reps", 0) or 0)
+        before_mod = int(getattr(card, "mod", 0) or 0)
+
+        expected_reps = data.get("expectedReps")
+        if expected_reps is not None:
+            try:
+                if before_reps != int(expected_reps):
+                    return {
+                        "answered": False,
+                        "stale": True,
+                        "cardId": str(card_id),
+                        "ease": ease,
+                        "error": "Card was already answered or modified",
+                    }
+            except (TypeError, ValueError):
+                pass
+
+        expected_mod = data.get("expectedMod")
+        if expected_mod is not None:
+            try:
+                if before_mod != int(expected_mod):
+                    return {
+                        "answered": False,
+                        "stale": True,
+                        "cardId": str(card_id),
+                        "ease": ease,
+                        "error": "Card was already answered or modified",
+                    }
+            except (TypeError, ValueError):
+                pass
+
         try:
             from anki.scheduler.v3 import CardAnswer
             rating_map = {
@@ -2340,16 +2521,18 @@ class ReviewService:
                 _build_and_submit(card)
             except Exception as first_err:
                 # Anki v3 Rust scheduler caches the queue from `get_queued_cards()` and rejects
-                # out-of-order answers (e.g. after 30m Skip, custom/snoozed order, or a learning
-                # step becoming due mid-batch) with `InvalidInput("not at top of queue")`, which
-                # also clears the stale cached queue. Compensate `sched.reps` and retry once with
-                # fresh scheduling states so the official FSRS answer & revlog are recorded cleanly.
+                # out-of-order answers with `InvalidInput("not at top of queue")`, which also
+                # clears the stale cached queue. Verify the first call did NOT write to SQLite
+                # before compensating `sched.reps` and retrying once.
                 if "not at top of queue" not in str(first_err).lower():
                     raise
-                if hasattr(col.sched, "reps") and isinstance(getattr(col.sched, "reps", None), int) and col.sched.reps > 0:
-                    col.sched.reps -= 1
                 fresh_card = col.get_card(card_id)
-                _build_and_submit(fresh_card)
+                fresh_reps = int(getattr(fresh_card, "reps", 0) or 0)
+                fresh_mod = int(getattr(fresh_card, "mod", 0) or 0)
+                if fresh_reps == before_reps and fresh_mod == before_mod:
+                    if hasattr(col.sched, "reps") and isinstance(getattr(col.sched, "reps", None), int) and col.sched.reps > 0:
+                        col.sched.reps -= 1
+                    _build_and_submit(fresh_card)
         except Exception as e:
             # Never report a rating as recorded when the native scheduler failed:
             # the card would silently vanish from the queue without a revlog row.
@@ -2388,6 +2571,42 @@ class ReviewService:
             resp["updatedDue"] = updated_due
         if predictions is not None:
             resp["predictions"] = predictions
+
+        if bool(data.get("fetchNextNative", False)):
+            scope_deck_id = data.get("scopeDeckId") or "all"
+            raw_excludes = data.get("excludeCardIds") or []
+            exclude_set = {
+                int(str(c).strip())
+                for c in raw_excludes
+                if str(c or "").strip().isdigit()
+            }
+            next_cids = self._native_queued_cids(
+                col, scope_deck_id, max(2, len(exclude_set) + 2)
+            )
+            if next_cids is not None:
+                filtered_next = [c for c in next_cids if c not in exclude_set]
+                resp["nativeNextResolved"] = True
+                if filtered_next:
+                    resp["nextCard"] = self._serialize_review_card(
+                        col, filtered_next[0], lang, False
+                    )
+                    if len(filtered_next) > 1:
+                        prefetch = self._serialize_review_card(
+                            col, filtered_next[1], lang, False
+                        )
+                        if prefetch is not None:
+                            resp["prefetchCard"] = prefetch
+                else:
+                    resp["nextCard"] = None
+                native_rem = self._count_native_remaining(col, scope_deck_id)
+                if native_rem is not None:
+                    resp["nativeRemainingCount"] = native_rem
+
+        if cache_key is not None:
+            self._processed_answers[cache_key] = dict(resp)
+            while len(self._processed_answers) > 512:
+                self._processed_answers.popitem(last=False)
+
         return resp
 
     def undo_last_action(self, data: Dict[str, Any] = None) -> Dict[str, Any]:

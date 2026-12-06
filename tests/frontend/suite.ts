@@ -58,6 +58,7 @@ import './specs/statsShareCard.spec';
 import './specs/searchHighlight.spec';
 import './specs/mcq.spec';
 import './specs/cocoInteraction.spec';
+import './specs/issue13StatsAndReview.spec';
 
 import { report } from './harness';
 

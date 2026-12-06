@@ -248,6 +248,7 @@ export interface VacationState {
 export interface BacklogStatus {
   totalDue: number;
   overdueCount: number;
+  todayDueReviewCount?: number;
   hasAvalanche: boolean;
   suggestedDays: number;
   perDayEstimate?: number;
@@ -296,6 +297,8 @@ export interface RescueReceipt {
   canUndo: boolean;
   status?: 'active' | 'undone';
   undoneAt?: string;
+  includeTodayDue?: boolean;
+  skippedConflictsCount?: number;
 }
 
 export interface ForecastDayItem {
@@ -772,6 +775,7 @@ export interface ReviewCardItem {
   fieldOrder?: string[];
   tags: string[];
   reps: number;
+  cardMod?: number;
   lapses: number;
   intervalDays: number;
   stability: number;
