@@ -446,7 +446,25 @@ export function getAccentAtmosphere(accent: AccentColor): AccentAtmosphereMeta {
   return ACCENT_ATMOSPHERE[accent] || ACCENT_ATMOSPHERE.indigo;
 }
 
+export function parseBootNightParam(search?: string): boolean | null {
+  const qs =
+    typeof search === 'string'
+      ? search
+      : typeof window !== 'undefined' && window.location
+        ? window.location.search || ''
+        : '';
+  const match = /(?:^|[?&])night=([01])(?:&|$)/.exec(qs);
+  return match ? match[1] === '1' : null;
+}
+
 export function detectSystemDark(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement?.classList?.contains('night-mode')) {
+    return true;
+  }
+  const bootNight = parseBootNightParam();
+  if (bootNight !== null) {
+    return bootNight;
+  }
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return false;
   }

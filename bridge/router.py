@@ -306,6 +306,7 @@ class BridgeRouter:
         avatars_dir: Optional[Union[str, Path]] = None,
         open_native_editor_callback: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         sync_state_getter: Optional[Callable[[], Dict[str, Any]]] = None,
+        vacation_progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         if col_getter is None:
             def default_col_getter():
@@ -352,7 +353,11 @@ class BridgeRouter:
         )
         self.review_service.search_service = self.search_service
         self.vacation_service = VacationService(
-            self._get_col, self._get_mw, self._get_config, self._write_config
+            self._get_col,
+            self._get_mw,
+            self._get_config,
+            self._write_config,
+            progress_callback=vacation_progress_callback,
         )
         self.deck_service.vacation_service = self.vacation_service
         self.analytics_service = AnalyticsService(

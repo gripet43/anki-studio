@@ -10,6 +10,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { usePresence } from '../../hooks/usePresence';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
+import { SpinnerIcon } from '../common/Icons';
 import { Tooltip } from '../common/Tooltip';
 import {
   BacklogReliefIllustration,
@@ -19,6 +20,7 @@ import { translate } from '../../i18n/translations';
 import { appActions, RescueReceipt, useAppStore } from '../../stores/useAppStore';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
 import { CheckGlyph, StudioDurationControl } from './StudioDurationControl';
+import { VacationProgressBanner } from './VacationProgressBanner';
 
 export const IcuRescueModal: React.FC = () => {
   const store = useAppStore();
@@ -69,12 +71,14 @@ export const IcuRescueModal: React.FC = () => {
   const isAnyIcuOpen = Boolean(
     store.icuModalOpen || store.rescueModalOpen || store.receiptModalOpen
   );
+  const isBusy = isSubmitting || isUndoing;
 
   const panelRef = useDialogFocus({
     open: isAnyIcuOpen,
     confirmPending: Boolean(confirmUndoId),
     onDismissConfirm: () => setConfirmUndoId(null),
     onClose: () => appActions.closeIcuModal(),
+    disableClose: isBusy,
   });
 
   const presence = usePresence(isAnyIcuOpen, 120);
@@ -147,6 +151,7 @@ export const IcuRescueModal: React.FC = () => {
         ref={panelRef}
         tabIndex={-1}
         data-state={presence.state}
+        aria-busy={isBusy || undefined}
         className="w-full max-w-[560px] rounded-2xl border overflow-hidden ui-modal-panel vacation-modal-panel flex flex-col max-h-[86vh]"
       >
         {/* Header Bar with Accessible Segmented Tablist */}
@@ -191,12 +196,13 @@ export const IcuRescueModal: React.FC = () => {
                 id={rescueTabId}
                 type="button"
                 role="tab"
+                disabled={isBusy}
                 aria-selected={activeTab === 'rescue'}
                 tabIndex={activeTab === 'rescue' ? 0 : -1}
                 {...(activeTab === 'rescue' ? ({ focusgroupstart: '' } as any) : {})}
                 onClick={() => selectTab('rescue')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'rescue')}
-                className="vacation-tab"
+                className="vacation-tab disabled:opacity-50"
               >
                 {t('icuTabPlan')}
               </button>
@@ -205,12 +211,13 @@ export const IcuRescueModal: React.FC = () => {
                 id={historyTabId}
                 type="button"
                 role="tab"
+                disabled={isBusy}
                 aria-selected={activeTab === 'history'}
                 tabIndex={activeTab === 'history' ? 0 : -1}
                 {...(activeTab === 'history' ? ({ focusgroupstart: '' } as any) : {})}
                 onClick={() => selectTab('history')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'history')}
-                className="vacation-tab"
+                className="vacation-tab disabled:opacity-50"
               >
                 <span>{t('icuTabHistory')}</span>
                 {rescueHistory.length > 0 && (
@@ -224,8 +231,11 @@ export const IcuRescueModal: React.FC = () => {
             <Tooltip variant="compact" content={t('close')} shortcut="Esc" side="bottom">
               <button
                 type="button"
-                onClick={() => appActions.closeIcuModal()}
-                className="vacation-close-btn"
+                disabled={isBusy}
+                onClick={() => {
+                  if (!isBusy) appActions.closeIcuModal();
+                }}
+                className="vacation-close-btn disabled:opacity-40 disabled:cursor-not-allowed"
                 aria-label={t('close')}
               >
                 <svg
@@ -252,6 +262,13 @@ export const IcuRescueModal: React.FC = () => {
           aria-labelledby={activeTab === 'rescue' ? rescueTabId : historyTabId}
           className="p-5 space-y-3.5 vacation-modal-body flex-1"
         >
+          {isBusy && (
+            <VacationProgressBanner
+              progress={store.vacationProgress}
+              brandHex={brandHex}
+              t={t}
+            />
+          )}
           <div key={activeTab} className="ui-tab-enter">
           {activeTab === 'rescue' ? (
             /* TAB 1: 减负方案 (SCHEDULE RELIEF PLAN) */
@@ -305,6 +322,7 @@ export const IcuRescueModal: React.FC = () => {
                   <label className="w-full pt-2.5 mt-0.5 border-t border-[var(--border-subtle)] flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
                     <input
                       type="checkbox"
+                      disabled={isBusy}
                       checked={includeTodayDue}
                       onChange={(e) => setIncludeTodayDue(e.target.checked)}
                       className="rounded border-[var(--border-subtle)] accent-[var(--brand-primary)] cursor-pointer"
@@ -315,11 +333,12 @@ export const IcuRescueModal: React.FC = () => {
               </div>
 
               {/* Tier 2: Strategy Selection — Unified Choice Cards */}
-              <fieldset className="vacation-duration-fieldset">
+              <fieldset className="vacation-duration-fieldset" disabled={isBusy}>
                 <legend className="sr-only">{t('icuTabPlan')}</legend>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className={`grid grid-cols-1 sm:grid-cols-2 gap-2.5 transition-opacity ${isBusy ? 'opacity-60 pointer-events-none' : ''}`}>
                   <button
                     type="button"
+                    disabled={isBusy}
                     aria-pressed={mode === 'amortize'}
                     onClick={() => setMode('amortize')}
                     className="vacation-choice-card"
@@ -340,6 +359,7 @@ export const IcuRescueModal: React.FC = () => {
 
                   <button
                     type="button"
+                    disabled={isBusy}
                     aria-pressed={mode === 'shift'}
                     onClick={() => setMode('shift')}
                     className="vacation-choice-card"
@@ -370,6 +390,7 @@ export const IcuRescueModal: React.FC = () => {
                 daysUnit={t('daysUnit')}
                 singleDayUnit={t('dayUnitSingular')}
                 onChange={setDays}
+                disabled={isBusy}
               />
             </div>
           ) : (
@@ -520,9 +541,16 @@ export const IcuRescueModal: React.FC = () => {
                                   type="button"
                                   onClick={handleConfirmUndo}
                                   disabled={isUndoing}
-                                  className="min-h-8 px-3 rounded-lg text-[11.5px] bg-[var(--status-danger)] text-white font-semibold cursor-pointer"
+                                  className="min-h-8 px-3 rounded-lg text-[11.5px] bg-[var(--status-danger)] text-white font-semibold cursor-pointer disabled:opacity-75"
                                 >
-                                  {isUndoing ? t('processingText') : t('confirm')}
+                                  {isUndoing ? (
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <SpinnerIcon />
+                                      <span>{t('processingText')}</span>
+                                    </span>
+                                  ) : (
+                                    t('confirm')
+                                  )}
                                 </button>
                               </div>
                             </div>
@@ -704,6 +732,7 @@ export const IcuRescueModal: React.FC = () => {
           <div className="flex items-center justify-end gap-2 shrink-0 ms-auto">
             <button
               type="button"
+              disabled={isBusy}
               onClick={() => appActions.closeIcuModal()}
               className="btn-secondary vacation-action-btn !px-3.5 !text-[12px]"
             >
@@ -714,12 +743,17 @@ export const IcuRescueModal: React.FC = () => {
               <button
                 type="button"
                 onClick={handleExecuteRescue}
-                disabled={isSubmitting || totalDue === 0}
+                disabled={isBusy || totalDue === 0}
                 className="btn-primary vacation-action-btn !px-4 !text-[12px]"
               >
-                {isSubmitting
-                  ? t('processingText')
-                  : `${t('executeRescueBtn')} (${days} ${t('daysUnit')})`}
+                {isSubmitting ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <SpinnerIcon />
+                    <span>{t('processingText')}</span>
+                  </span>
+                ) : (
+                  `${t('executeRescueBtn')} (${days} ${t('daysUnit')})`
+                )}
               </button>
             )}
           </div>

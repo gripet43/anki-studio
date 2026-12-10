@@ -986,6 +986,22 @@ export const CardEditorModal: React.FC = () => {
     if (front.includes('anki-io-wrap')) {
       return t('ioButtonLabel');
     }
+    if (isEditMode) {
+      if (needsClozeSaveConversion) {
+        const baseName = editingCardData?.noteTypeName?.trim();
+        return baseName
+          ? `${baseName} · ${t('pendingClozeConvertBadge')}`
+          : t('pendingClozeConvertBadge');
+      }
+      const actualNoteTypeName = editingCardData?.noteTypeName?.trim();
+      if (actualNoteTypeName) {
+        return actualNoteTypeName;
+      }
+      if (isCloze) {
+        return t('clozeBadge');
+      }
+      return t('notePresetBasicTitle');
+    }
     if (selectedPreset === 'mcq_single') {
       return t('notePresetMcqSingleTitle');
     }
@@ -994,12 +1010,6 @@ export const CardEditorModal: React.FC = () => {
     }
     if (selectedPreset === 'reversed') {
       return t('notePresetReversedTitle');
-    }
-    if (needsClozeSaveConversion) {
-      const baseName = editingCardData?.noteTypeName?.trim();
-      return baseName
-        ? `${baseName} · ${t('pendingClozeConvertBadge')}`
-        : t('pendingClozeConvertBadge');
     }
     if (isCloze) {
       return t('clozeBadge');
@@ -1011,6 +1021,7 @@ export const CardEditorModal: React.FC = () => {
     return t('notePresetBasicTitle');
   }, [
     front,
+    isEditMode,
     selectedPreset,
     needsClozeSaveConversion,
     editingCardData,

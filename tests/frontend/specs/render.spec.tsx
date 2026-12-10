@@ -363,6 +363,70 @@ test('open card editor modal renders ui-modal-backdrop without GPU backdrop-blur
   }
 });
 
+test('edit mode card editor displays actual noteTypeName instead of mislabeling as basic', () => {
+  const prevState = getAppState();
+  setAppState({
+    resolvedLang: 'zh-CN',
+    quickAddOpen: true,
+    editingCardData: {
+      id: '9001',
+      noteId: '9001',
+      deckId: '1',
+      deckName: 'Default',
+      notetypeId: '1795790002',
+      noteTypeName: 'Anki Studio Multiple Choice',
+      isCloze: false,
+      front: '村民 不懂不会 的对策',
+      back: '宣传教育引导',
+      meaning: '宣传教育引导',
+      frontHtml: '村民 不懂不会 的对策',
+      backHtml: '宣传教育引导',
+      fieldOrder: ['Question', 'Answer', 'Options', 'Explanation'],
+      fields: {
+        Question: '村民 不懂不会 的对策',
+        Answer: '宣传教育引导',
+        Options: '',
+        Explanation: '',
+      },
+      tags: [],
+      flags: 0,
+      suspended: false,
+      reps: 1,
+      lapses: 0,
+      intervalDays: 1,
+      stability: 1,
+      difficulty: 5,
+      lastReviewText: '',
+      reading: '',
+      etymology: '',
+      example: '',
+      extraHint: '',
+      fullDeckName: 'Default',
+      predictions: { again: '<10m', hard: '1d', good: '6d', easy: '10d' },
+      history: [],
+    } as any,
+  });
+
+  try {
+    const html = render(React.createElement(CardEditorModal));
+    ok(
+      html.includes('Anki Studio Multiple Choice'),
+      'edit mode header chip must display the card actual noteTypeName'
+    );
+    doesNotMatch(
+      html,
+      />基础问答卡</,
+      'edit mode header chip must not mislabel an MCQ note as 基础问答卡'
+    );
+  } finally {
+    setAppState({
+      resolvedLang: prevState.resolvedLang,
+      quickAddOpen: prevState.quickAddOpen,
+      editingCardData: prevState.editingCardData,
+    });
+  }
+});
+
 section('render · ThemeIllustrations (unified artworks)');
 
 test('indigo defaults illustrations on and renders zero illustration markup when showIllustrations=false', () => {

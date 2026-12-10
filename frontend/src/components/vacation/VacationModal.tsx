@@ -8,11 +8,13 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { usePresence } from '../../hooks/usePresence';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
+import { SpinnerIcon } from '../common/Icons';
 import { Tooltip } from '../common/Tooltip';
 import { translate } from '../../i18n/translations';
 import { appActions, useAppStore } from '../../stores/useAppStore';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
 import { CheckGlyph, StudioDurationControl } from './StudioDurationControl';
+import { VacationProgressBanner } from './VacationProgressBanner';
 
 export const VacationModal: React.FC = () => {
   const store = useAppStore();
@@ -58,6 +60,7 @@ export const VacationModal: React.FC = () => {
     confirmPending: Boolean(confirmAction),
     onDismissConfirm: () => setConfirmAction(null),
     onClose: () => appActions.closeVacationModal(),
+    disableClose: isSubmitting,
   });
 
   const logicalDateIso = store.dayBoundary?.available ? store.dayBoundary.logicalDate : '';
@@ -204,6 +207,7 @@ export const VacationModal: React.FC = () => {
         ref={panelRef}
         tabIndex={-1}
         data-state={presence.state}
+        aria-busy={isSubmitting || undefined}
         className="w-full max-w-[560px] rounded-2xl border overflow-hidden ui-modal-panel vacation-modal-panel flex flex-col max-h-[86vh]"
       >
         {/* Header Bar with Accessible Segmented Tablist */}
@@ -256,12 +260,13 @@ export const VacationModal: React.FC = () => {
                 id={statusTabId}
                 type="button"
                 role="tab"
+                disabled={isSubmitting}
                 aria-selected={activeTab === 'status'}
                 tabIndex={activeTab === 'status' ? 0 : -1}
                 {...(activeTab === 'status' ? ({ focusgroupstart: '' } as any) : {})}
                 onClick={() => selectTab('status')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'status')}
-                className="vacation-tab"
+                className="vacation-tab disabled:opacity-50"
               >
                 {isAlreadyActive ? t('vacationTabStatus') : t('vacationTabSetup')}
               </button>
@@ -270,12 +275,13 @@ export const VacationModal: React.FC = () => {
                 id={historyTabId}
                 type="button"
                 role="tab"
+                disabled={isSubmitting}
                 aria-selected={activeTab === 'history'}
                 tabIndex={activeTab === 'history' ? 0 : -1}
                 {...(activeTab === 'history' ? ({ focusgroupstart: '' } as any) : {})}
                 onClick={() => selectTab('history')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'history')}
-                className="vacation-tab"
+                className="vacation-tab disabled:opacity-50"
               >
                 <span>{t('vacationTabHistory')}</span>
                 {vacationHistory.length > 0 && (
@@ -289,8 +295,11 @@ export const VacationModal: React.FC = () => {
             <Tooltip variant="compact" content={t('close')} shortcut="Esc" side="bottom">
               <button
                 type="button"
-                onClick={() => appActions.closeVacationModal()}
-                className="vacation-close-btn"
+                disabled={isSubmitting}
+                onClick={() => {
+                  if (!isSubmitting) appActions.closeVacationModal();
+                }}
+                className="vacation-close-btn disabled:opacity-40 disabled:cursor-not-allowed"
                 aria-label={t('close')}
               >
                 <svg
@@ -317,6 +326,13 @@ export const VacationModal: React.FC = () => {
           aria-labelledby={activeTab === 'status' ? statusTabId : historyTabId}
           className="p-5 space-y-3.5 vacation-modal-body flex-1"
         >
+          {isSubmitting && (
+            <VacationProgressBanner
+              progress={store.vacationProgress}
+              brandHex={brandHex}
+              t={t}
+            />
+          )}
           <div key={activeTab} className="ui-tab-enter">
           {activeTab === 'status' ? (
             isAlreadyActive ? (
@@ -395,13 +411,20 @@ export const VacationModal: React.FC = () => {
                             : handleConfirmCancelVacation
                         }
                         disabled={isSubmitting}
-                        className={`vacation-action-btn px-4 rounded-xl text-white text-[12px] font-semibold cursor-pointer transition-opacity ${
+                        className={`vacation-action-btn px-4 rounded-xl text-white text-[12px] font-semibold cursor-pointer transition-opacity disabled:opacity-75 ${
                           confirmAction === 'cancel'
                             ? 'bg-[var(--status-danger)]'
                             : 'bg-[var(--brand)]'
                         }`}
                       >
-                        {isSubmitting ? t('processingText') : t('confirm')}
+                        {isSubmitting ? (
+                          <span className="inline-flex items-center gap-1.5">
+                            <SpinnerIcon />
+                            <span>{t('processingText')}</span>
+                          </span>
+                        ) : (
+                          t('confirm')
+                        )}
                       </button>
                     </div>
                   </div>
@@ -409,8 +432,9 @@ export const VacationModal: React.FC = () => {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <button
                       type="button"
+                      disabled={isSubmitting}
                       onClick={() => setConfirmAction('end')}
-                      className="p-3.5 vacation-section-card vacation-action-btn whitespace-normal! text-start cursor-pointer hover:border-[var(--brand-border)]"
+                      className="p-3.5 vacation-section-card vacation-action-btn whitespace-normal! text-start cursor-pointer hover:border-[var(--brand-border)] disabled:opacity-60"
                     >
                       <div className="text-[12px] font-semibold text-[var(--brand-text)]">
                         {t('endVacationBtn')}
@@ -422,8 +446,9 @@ export const VacationModal: React.FC = () => {
 
                     <button
                       type="button"
+                      disabled={isSubmitting}
                       onClick={() => setConfirmAction('cancel')}
-                      className="p-3.5 vacation-section-card vacation-action-btn whitespace-normal! text-start cursor-pointer hover:border-[var(--status-danger)]/45"
+                      className="p-3.5 vacation-section-card vacation-action-btn whitespace-normal! text-start cursor-pointer hover:border-[var(--status-danger)]/45 disabled:opacity-60"
                     >
                       <div className="text-[12px] font-semibold text-[var(--status-danger-text)]">
                         {t('vacationRevertBtn')}
@@ -497,13 +522,18 @@ export const VacationModal: React.FC = () => {
                           type="button"
                           onClick={handleRetryRestoreLimits}
                           disabled={isSubmitting}
-                          className="vacation-action-btn !h-8 px-3.5 rounded-lg bg-[var(--status-warning)] text-white text-[11.5px] font-semibold cursor-pointer transition-opacity hover:opacity-92 disabled:opacity-60"
+                          className="vacation-action-btn !h-8 px-3.5 rounded-lg bg-[var(--status-warning)] text-white text-[11.5px] font-semibold cursor-pointer transition-opacity hover:opacity-92 disabled:opacity-75"
                         >
-                          {isSubmitting
-                            ? t('processingText')
-                            : pendingLimitRestore.hasSavedLimits
-                            ? t('vacationLimitRestoreRetryBtn')
-                            : t('vacationLimitRestoreDefaultBtn')}
+                          {isSubmitting ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <SpinnerIcon />
+                              <span>{t('processingText')}</span>
+                            </span>
+                          ) : pendingLimitRestore.hasSavedLimits ? (
+                            t('vacationLimitRestoreRetryBtn')
+                          ) : (
+                            t('vacationLimitRestoreDefaultBtn')
+                          )}
                         </button>
                       </div>
                     </div>
@@ -523,12 +553,17 @@ export const VacationModal: React.FC = () => {
                   daysUnit={t('daysUnit')}
                   singleDayUnit={t('dayUnitSingular')}
                   onChange={setDays}
+                  disabled={isSubmitting}
                 />
 
                 {/* Tier 2: Note / Reason Tags — Unified Fieldset & Keycap Contrast */}
-                <div className="p-4 vacation-section-card flex flex-col gap-2.5">
+                <div
+                  className={`p-4 vacation-section-card flex flex-col gap-2.5 transition-opacity ${
+                    isSubmitting ? 'opacity-60 pointer-events-none' : ''
+                  }`}
+                >
                   <div className="text-[12.5px] font-semibold">{t('vacationReasonLabel')}</div>
-                  <fieldset className="vacation-duration-fieldset">
+                  <fieldset className="vacation-duration-fieldset" disabled={isSubmitting}>
                     <legend className="sr-only">{t('vacationReasonLabel')}</legend>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {reasonPresets.map((r) => {
@@ -537,6 +572,7 @@ export const VacationModal: React.FC = () => {
                           <button
                             key={r.raw}
                             type="button"
+                            disabled={isSubmitting}
                             aria-pressed={active}
                             onClick={() => setReason(r.raw)}
                             className="vacation-preset-btn"
@@ -596,6 +632,7 @@ export const VacationModal: React.FC = () => {
                         <input
                           id={item.id}
                           type="checkbox"
+                          disabled={isSubmitting}
                           checked={item.checked}
                           onChange={item.onToggle}
                           {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
@@ -738,9 +775,14 @@ export const VacationModal: React.FC = () => {
                 disabled={isSubmitting}
                 className="btn-primary vacation-action-btn !px-4 !text-[12px]"
               >
-                {isSubmitting
-                  ? t('processingText')
-                  : `${t('startVacationBtn')} (${days} ${days === 1 ? t('dayUnitSingular') : t('daysUnit')})`}
+                {isSubmitting ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <SpinnerIcon />
+                    <span>{t('processingText')}</span>
+                  </span>
+                ) : (
+                  `${t('startVacationBtn')} (${days} ${days === 1 ? t('dayUnitSingular') : t('daysUnit')})`
+                )}
               </button>
             )}
           </div>

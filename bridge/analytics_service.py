@@ -51,10 +51,12 @@ ALLOWED_PROP_KEYS = {
     "theme",
     "show_illustrations",
     "review_dock_position",
+    "answer_button_mode",
 }
 VALID_ACCENT_COLORS = {"indigo", "emerald", "cyan", "rose", "amber", "teal", "violet", "slate"}
 VALID_THEMES = {"auto", "light", "dark"}
 VALID_DOCK_POSITIONS = {"bottom", "side"}
+VALID_ANSWER_MODES = {"binary", "four"}
 CARD_BUCKETS = ((1, 20, "1-20"), (21, 50, "21-50"), (51, 100, "51-100"))
 
 
@@ -244,11 +246,15 @@ class AnalyticsService:
         raw_dock = str(source.get("review_dock_position") or "bottom").strip().lower()
         review_dock_position = raw_dock if raw_dock in VALID_DOCK_POSITIONS else "bottom"
 
+        raw_answer_mode = str(source.get("answer_button_mode") or "binary").strip().lower()
+        answer_button_mode = raw_answer_mode if raw_answer_mode in VALID_ANSWER_MODES else "binary"
+
         return {
             "accent_color": accent_color,
             "theme": theme,
             "show_illustrations": show_illustrations,
             "review_dock_position": review_dock_position,
+            "answer_button_mode": answer_button_mode,
         }
 
     def start(self) -> Dict[str, Any]:

@@ -14,6 +14,7 @@ import {
   stabilizeSandboxInlineStyles,
   stabilizeSandboxViewportUnits,
 } from '../../../frontend/src/components/reviewer/SandboxCardFrame';
+import { parseBootNightParam } from '../../../frontend/src/utils/themeTokens';
 
 section('SandboxCardFrame — relative script resolution & on-demand preload');
 
@@ -1015,4 +1016,48 @@ test('buildSandboxSrcDoc supports warm in-place anki-sandbox-card transitions, e
     posted.some((m) => m.type === 'anki-sandbox-height' && m.cardId === 'warm-card-2' && m.height === 314),
     'warm card handoff must emit new height tagged with new cardId'
   );
+});
+
+test('buildSandboxSrcDoc declares matching color-scheme meta and :root property to prevent opaque white iframe backdrop (GitHub #16)', () => {
+  const darkDoc = buildSandboxSrcDoc({
+    cardId: 'cs-dark',
+    initialBody: '<div>Question</div>',
+    cssText: '.card { font-size: 20px; }',
+    isDark: true,
+    initialZoom: 1,
+  });
+  assert.ok(
+    darkDoc.includes('<meta name="color-scheme" content="dark" />'),
+    'dark sandbox iframe must declare <meta name="color-scheme" content="dark" />'
+  );
+  assert.match(
+    darkDoc,
+    /:root\s*\{[^}]*color-scheme:\s*dark;/s,
+    'dark sandbox iframe :root must declare color-scheme: dark'
+  );
+
+  const lightDoc = buildSandboxSrcDoc({
+    cardId: 'cs-light',
+    initialBody: '<div>Question</div>',
+    cssText: '.card { font-size: 20px; }',
+    isDark: false,
+    initialZoom: 1,
+  });
+  assert.ok(
+    lightDoc.includes('<meta name="color-scheme" content="light" />'),
+    'light sandbox iframe must declare <meta name="color-scheme" content="light" />'
+  );
+  assert.match(
+    lightDoc,
+    /:root\s*\{[^}]*color-scheme:\s*light;/s,
+    'light sandbox iframe :root must declare color-scheme: light'
+  );
+});
+
+test('parseBootNightParam extracts initial host night state from boot URL query (GitHub #15)', () => {
+  assert.equal(parseBootNightParam('?accent=indigo&theme=auto&night=1'), true);
+  assert.equal(parseBootNightParam('?accent=indigo&theme=auto&night=0'), false);
+  assert.equal(parseBootNightParam('?night=1'), true);
+  assert.equal(parseBootNightParam('?accent=indigo&theme=auto'), null);
+  assert.equal(parseBootNightParam(''), null);
 });

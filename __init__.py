@@ -478,6 +478,7 @@ class AnkiModernHost:
         self._config_lock = threading.RLock()
         self.webview: Optional[Any] = None
         self.is_modern_visible: bool = False
+        self._pending_theme_sync: bool = False
         self._webview_profile_key: Optional[str] = None
         self._webview_needs_profile_reset: bool = False
         self._sync_error_in_flight: Optional[str] = None
@@ -512,6 +513,7 @@ class AnkiModernHost:
             health_getter=lambda: self.patch_health,
             open_native_editor_callback=self.open_native_note_editor,
             sync_state_getter=self.get_startup_sync_state,
+            vacation_progress_callback=self.emit_vacation_progress,
         )
 
     @staticmethod
@@ -625,7 +627,7 @@ class AnkiModernHost:
             elif raw_theme == "light":
                 is_dark_bg = False
             else:
-                is_dark_bg = self._detect_system_dark_mode()
+                is_dark_bg = self._detect_host_dark_mode()
             bg_hex = "#131418" if is_dark_bg else "#F4F4F6"
             page.setBackgroundColor(QColor(bg_hex))
         except Exception:
@@ -684,6 +686,18 @@ class AnkiModernHost:
             pass
         return False
 
+    @classmethod
+    def _detect_host_dark_mode(cls) -> bool:
+        """Detect active dark/night appearance preferring Anki's theme_manager so auto theme matches native Anki."""
+        try:
+            from aqt.theme import theme_manager
+
+            if theme_manager is not None and hasattr(theme_manager, "night_mode"):
+                return bool(theme_manager.night_mode)
+        except Exception:
+            pass
+        return cls._detect_system_dark_mode()
+
     def initialize(self) -> None:
         try:
             from aqt import gui_hooks, mw
@@ -721,6 +735,8 @@ class AnkiModernHost:
             gui_hooks.focus_did_change.append(self._on_focus_did_change)
         if hasattr(gui_hooks, "profile_will_close"):
             gui_hooks.profile_will_close.append(self._on_profile_will_close)
+        if hasattr(gui_hooks, "theme_did_change"):
+            gui_hooks.theme_did_change.append(self._on_theme_did_change)
         self._ensure_rollover_watchers()
         self._schedule_next_rollover_shot()
 
@@ -1052,6 +1068,21 @@ class AnkiModernHost:
                 f"}})();"
             )
             self.webview.eval(script)
+        except Exception:
+            pass
+
+    def emit_vacation_progress(self, payload: Dict[str, Any]) -> None:
+        """Pushes live vacation/rescue progress to the SPA and briefly pumps paint events without re-entering user input."""
+        self._emit_js_event("anki:vacation-progress", payload)
+        try:
+            from aqt.qt import QCoreApplication, QEventLoop
+
+            app = QCoreApplication.instance()
+            if app is not None:
+                flag_scope = getattr(QEventLoop, "ProcessEventsFlag", QEventLoop)
+                exclude_input = getattr(flag_scope, "ExcludeUserInputEvents", None)
+                if exclude_input is not None:
+                    app.processEvents(exclude_input, 32)
         except Exception:
             pass
 
@@ -1436,6 +1467,16 @@ class AnkiModernHost:
             pass
         self._check_day_rollover(source="app_active")
 
+    def _on_theme_did_change(self, *args: Any) -> None:
+        """Pushes Anki/OS light-dark changes to the SPA immediately (works around QtWebEngine 6.12 stale matchMedia)."""
+        self._sync_webview_background_color()
+        is_dark = self._detect_host_dark_mode()
+        if self.webview is not None and self.is_modern_visible:
+            self._pending_theme_sync = False
+            self._emit_js_event("anki:theme-changed", {"isDark": is_dark})
+        elif self.webview is not None:
+            self._pending_theme_sync = True
+
     def _on_profile_will_close(self, *args: Any) -> None:
         self._webview_needs_profile_reset = True
         self._sync_in_progress = False
@@ -1691,7 +1732,8 @@ class AnkiModernHost:
             boot_theme = "dark"
         elif boot_theme not in ("auto", "light", "dark"):
             boot_theme = "auto"
-        query_parts = [f"accent={boot_accent}", f"theme={boot_theme}"]
+        boot_night = "1" if self._detect_host_dark_mode() else "0"
+        query_parts = [f"accent={boot_accent}", f"theme={boot_theme}", f"night={boot_night}"]
         if boot_onboarding:
             query_parts.insert(0, "onboarding=1")
         boot_query = "&".join(query_parts)
@@ -2050,6 +2092,10 @@ class AnkiModernHost:
             except Exception:
                 pass
 
+            self._sync_webview_background_color()
+            if reused_webview and self._pending_theme_sync:
+                self._pending_theme_sync = False
+                self._emit_js_event("anki:theme-changed", {"isDark": self._detect_host_dark_mode()})
             self._ensure_rollover_watchers()
             self._check_day_rollover(source="show_modern_ui", force_reschedule=True)
             if profile_switched:

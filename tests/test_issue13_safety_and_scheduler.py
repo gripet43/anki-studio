@@ -200,6 +200,233 @@ class TestIssue13SafetyEnv(unittest.TestCase):
             # Finished ticket should no longer carry inline snapshot bloat.
             self.assertNotIn("scheduleSnapshot", vac._get_config().get(TICKET_KEY, {}))
 
+    def test_2d_mod_bump_allows_answer_and_stale_attaches_native_next(self):
+        import types
+        from unittest.mock import patch
+
+        class _FakeNote:
+            def __init__(self, nid, text):
+                self.id = nid
+                self.mid = 1
+                self.tags = []
+                self._fields = {"Front": text, "Back": "Ans"}
+
+            def items(self):
+                return list(self._fields.items())
+
+            def note_type(self):
+                return {"id": 1, "name": "Basic", "type": 0, "css": "", "flds": [{"name": "Front"}, {"name": "Back"}], "tmpls": []}
+
+        class _FakeCard:
+            def __init__(self, cid, nid, reps=0, mod=100):
+                self.id = cid
+                self.nid = nid
+                self.did = 1
+                self.odid = 0
+                self.ord = 0
+                self.type = 2
+                self.queue = 2
+                self.due = 400
+                self.ivl = 5
+                self.reps = reps
+                self.lapses = 0
+                self.flags = 0
+                self.mod = mod
+                self._note = _FakeNote(nid, f"Q-{cid}")
+
+            def note(self):
+                return self._note
+
+            def start_timer(self):
+                return None
+
+        class _FakeDb:
+            def __init__(self, revlog_counts):
+                self._revlog_counts = revlog_counts
+
+            def first(self, sql, cid):
+                return (self._revlog_counts.get(int(cid), 0), 0)
+
+            def all(self, sql, *args):
+                return []
+
+        class _FakeDecks:
+            def get(self, did, default=False):
+                return {"id": int(did), "name": "Default", "dyn": 0}
+
+            def select(self, did):
+                return None
+
+            def is_filtered(self, did):
+                return False
+
+        class _FakeBackend:
+            def get_scheduling_states(self, cid):
+                return {"cid": cid}
+
+            def describe_next_states(self, states):
+                return ["10m", "2d", "4d", "9d"]
+
+        class _FakeSched:
+            def __init__(self, cards_map):
+                self._cards = cards_map
+                self.queue_order = [1001, 1002]
+                self.reps = 0
+
+            def get_queued_cards(self, fetch_limit=10):
+                entries = [types.SimpleNamespace(card=self._cards[cid]) for cid in self.queue_order[:fetch_limit]]
+                return types.SimpleNamespace(cards=entries)
+
+            def deck_due_tree(self):
+                child = types.SimpleNamespace(
+                    deck_id=1, new_count=0, learn_count=0, review_count=len(self.queue_order), children=[]
+                )
+                return types.SimpleNamespace(deck_id=0, children=[child])
+
+            def build_answer(self, card, states, rating):
+                return types.SimpleNamespace(card=card, rating=rating, milliseconds_taken=0)
+
+            def answer_card(self, answer):
+                c = answer.card
+                c.reps += 1
+                c.mod += 1
+                if c.id in self.queue_order:
+                    self.queue_order.remove(c.id)
+
+        c1 = _FakeCard(1001, 2001, reps=0, mod=100)
+        c2 = _FakeCard(1002, 2002, reps=2, mod=100)
+        cards_map = {1001: c1, 1002: c2}
+        # Simulate a reset card where revlog has 5 historical entries while cards.reps == 0
+        col = types.SimpleNamespace(
+            db=_FakeDb({1001: 5, 1002: 2}),
+            decks=_FakeDecks(),
+            sched=_FakeSched(cards_map),
+            _backend=_FakeBackend(),
+            get_card=lambda cid: cards_map[int(cid)],
+        )
+        svc = ReviewService(lambda: col)
+
+        q = svc.get_review_queue({"deckId": "1", "limit": 10})
+        first = q["cards"][0]
+        self.assertEqual(first["reps"], 5)
+        self.assertEqual(first["cardReps"], 0)
+
+        # Simulate editing card content / flag during review (bumps card.mod, keeps card.reps=0)
+        c1.mod = 999
+        c1.flags = 1
+
+        fake_v3 = types.ModuleType("anki.scheduler.v3")
+        fake_v3.CardAnswer = types.SimpleNamespace(AGAIN=1, HARD=2, GOOD=3, EASY=4)
+        fake_sched_pkg = types.ModuleType("anki.scheduler")
+        fake_anki_pkg = types.ModuleType("anki")
+        with patch.dict(
+            sys.modules,
+            {"anki": fake_anki_pkg, "anki.scheduler": fake_sched_pkg, "anki.scheduler.v3": fake_v3},
+        ):
+            ans = svc.answer_card({
+                "cardId": "1001",
+                "ease": 3,
+                "elapsedMs": 1800,
+                "answerToken": "1001:0:tok-edit",
+                "expectedReps": first["cardReps"],
+                "expectedMod": first["cardMod"],
+                "fetchNextNative": True,
+                "scopeDeckId": "1",
+            })
+            self.assertTrue(ans["answered"])
+            self.assertFalse(ans.get("stale", False))
+            self.assertTrue(ans.get("nativeNextResolved"))
+            self.assertEqual(ans["nextCard"]["id"], "1002")
+
+            # Genuine stale expectedReps with fetchNextNative=True must still return native nextCard to avoid deadlock
+            stale_ans = svc.answer_card({
+                "cardId": "1001",
+                "ease": 3,
+                "elapsedMs": 1800,
+                "answerToken": "1001:0:tok-stale-2",
+                "expectedReps": 0,
+                "fetchNextNative": True,
+                "scopeDeckId": "1",
+            })
+            self.assertFalse(stale_ans["answered"])
+            self.assertTrue(stale_ans.get("stale"))
+            self.assertTrue(stale_ans.get("nativeNextResolved"))
+            self.assertEqual(stale_ans["nextCard"]["id"], "1002")
+
+    def test_2e_answer_card_refreshes_expired_day_cutoff(self):
+        import types
+        from unittest.mock import patch
+
+        class _FakeCard:
+            def __init__(self, cid):
+                self.id = cid
+                self.nid = cid
+                self.did = 1
+                self.odid = 0
+                self.ord = 0
+                self.type = 2
+                self.queue = 2
+                self.due = 400
+                self.ivl = 5
+                self.reps = 1
+                self.lapses = 0
+                self.flags = 0
+                self.mod = 100
+
+            def start_timer(self):
+                return None
+
+        now_sec = int(time.time())
+        events = []
+
+        class _FakeSched:
+            def __init__(self):
+                self.today = 400
+                self.day_cutoff = now_sec - 1800
+                self.reps = 0
+
+            def _update_cutoff(self):
+                events.append("update_cutoff")
+                self.today = 401
+                self.day_cutoff = now_sec + 86400
+
+            def build_answer(self, card, states, rating):
+                events.append("build_answer")
+                return types.SimpleNamespace(card=card, rating=rating, milliseconds_taken=0)
+
+            def answer_card(self, answer):
+                events.append("answer_card")
+                answer.card.reps += 1
+
+        card = _FakeCard(3001)
+        col = types.SimpleNamespace(
+            sched=_FakeSched(),
+            _backend=types.SimpleNamespace(
+                get_scheduling_states=lambda cid: {"cid": cid},
+                describe_next_states=lambda states: ["10m", "2d", "4d", "9d"],
+            ),
+            get_card=lambda cid: card,
+        )
+        svc = ReviewService(lambda: col)
+
+        fake_v3 = types.ModuleType("anki.scheduler.v3")
+        fake_v3.CardAnswer = types.SimpleNamespace(AGAIN=1, HARD=2, GOOD=3, EASY=4)
+        fake_sched_pkg = types.ModuleType("anki.scheduler")
+        fake_anki_pkg = types.ModuleType("anki")
+        with patch.dict(
+            sys.modules,
+            {"anki": fake_anki_pkg, "anki.scheduler": fake_sched_pkg, "anki.scheduler.v3": fake_v3},
+        ):
+            ans = svc.answer_card({
+                "cardId": "3001",
+                "ease": 3,
+                "elapsedMs": 1500,
+                "expectedReps": 1,
+            })
+        self.assertTrue(ans["answered"])
+        self.assertEqual(col.sched.today, 401)
+        self.assertEqual(events, ["update_cutoff", "build_answer", "answer_card"])
+
 
 @unittest.skipUnless(HAS_REAL_ANKI, "Real anki.collection package not available")
 class TestIssue13RealAnkiScheduler(unittest.TestCase):
@@ -296,20 +523,49 @@ class TestIssue13RealAnkiScheduler(unittest.TestCase):
             "Duplicate answerToken must never write a second revlog row",
         )
 
-        # 2B: Submitting with a NEW token but STALE expectedReps must be rejected as stale!
+        # 2B: Submitting with a NEW token but STALE expectedReps must be rejected as stale,
+        # and when fetchNextNative=True it must attach nativeNextResolved + nextCard so frontend never deadlocks!
         ans_stale = self.review_svc.answer_card({
             "cardId": first["id"],
             "ease": 3,
             "elapsedMs": 2000,
             "answerToken": f"{first['id']}:newtok",
-            "expectedReps": first["reps"],
+            "expectedReps": first["cardReps"],
+            "fetchNextNative": True,
+            "scopeDeckId": str(did),
         })
         self.assertFalse(ans_stale["answered"])
         self.assertTrue(ans_stale.get("stale"))
+        self.assertTrue(ans_stale.get("nativeNextResolved"))
+        self.assertEqual(ans_stale["nextCard"]["id"], second["id"])
         self.assertEqual(
             self.col.db.scalar("SELECT count(*) FROM revlog WHERE cid = ?", int(first["id"])),
             1,
         )
+
+        # 2D: Editing note content during review (which bumps card.mod without changing card.reps)
+        # must NOT trigger a false stale rejection when answering `second`.
+        second_card = self.col.get_card(int(second["id"]))
+        second_note = second_card.note()
+        second_note.fields[0] = "Card 2 Edited During Review"
+        self.col.update_note(second_note)
+        self.col.set_user_flag_for_cards(1, [second_card.id])
+
+        ans_after_edit = self.review_svc.answer_card({
+            "cardId": second["id"],
+            "ease": 3,
+            "elapsedMs": 1800,
+            "answerToken": f"{second['id']}:{second['cardReps']}:after-edit",
+            "expectedReps": second["cardReps"],
+            "expectedMod": second["cardMod"],
+            "fetchNextNative": True,
+            "scopeDeckId": str(did),
+        })
+        self.assertTrue(ans_after_edit["answered"])
+        self.assertFalse(ans_after_edit.get("stale", False))
+        self.assertTrue(ans_after_edit.get("nativeNextResolved"))
+        self.assertIsNotNone(ans_after_edit.get("nextCard"))
+        self.assertNotEqual(ans_after_edit["nextCard"]["id"], second["id"])
 
     def test_2c_filtered_deck_excluded_from_global_and_parent_sessions(self):
         parent_did = self.col.decks.id("ParentDeck")

@@ -2305,6 +2305,7 @@ class ReviewService:
                 "fieldOrder": field_keys,
                 "tags": list(note.tags),
                 "reps": reps_count,
+                "cardReps": int(getattr(card, "reps", 0) or 0),
                 "cardMod": int(getattr(card, "mod", 0) or 0),
                 "lapses": int(card.lapses or 0),
                 "intervalDays": int(card.ivl or 0),
@@ -2441,22 +2442,61 @@ class ReviewService:
             pass
         return default_preds
 
+    def _attach_native_next_card(
+        self, resp: Dict[str, Any], col, data: Dict[str, Any], lang: str
+    ) -> None:
+        if not bool(data.get("fetchNextNative", False)):
+            return
+        scope_deck_id = data.get("scopeDeckId") or "all"
+        raw_excludes = data.get("excludeCardIds") or []
+        exclude_set = {
+            int(str(c).strip())
+            for c in raw_excludes
+            if str(c or "").strip().isdigit()
+        }
+        next_cids = self._native_queued_cids(
+            col, scope_deck_id, max(2, len(exclude_set) + 2)
+        )
+        if next_cids is not None:
+            filtered_next = [c for c in next_cids if c not in exclude_set]
+            resp["nativeNextResolved"] = True
+            if filtered_next:
+                resp["nextCard"] = self._serialize_review_card(
+                    col, filtered_next[0], lang, False
+                )
+                if len(filtered_next) > 1:
+                    prefetch = self._serialize_review_card(
+                        col, filtered_next[1], lang, False
+                    )
+                    if prefetch is not None:
+                        resp["prefetchCard"] = prefetch
+            else:
+                resp["nextCard"] = None
+            native_rem = self._count_native_remaining(col, scope_deck_id)
+            if native_rem is not None:
+                resp["nativeRemainingCount"] = native_rem
+
     def answer_card(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Submits an FSRS rating (1=Again/Forgot, 2=Hard, 3=Good/Remembered, 4=Easy) to mw.col.sched.
 
         Enforces:
           1. Idempotency via `answerToken` (prevents duplicate revlog writes on double-submit).
-          2. Optimistic concurrency via optional `expectedReps` / `expectedMod`.
+          2. Optimistic concurrency via optional `expectedReps` (does NOT reject on `card.mod`
+             changes caused by editing note fields, tags, deck, or flags during review).
           3. Verified-unwritten retry guard on `not at top of queue` (never retries if first call committed).
-          4. Optional same-RTT native next-card fetch (`fetchNextNative=True`) aligned with Anki v3 scheduler.
+          4. Optional same-RTT native next-card fetch (`fetchNextNative=True`) aligned with Anki v3 scheduler,
+             including stale-response recovery so the reviewer can never deadlock on an edited/already-rated card.
         """
         col = self.col
         if col is None or data.get("isPreviewOnly"):
             return {"answered": True, "cardId": data.get("cardId"), "rating": data.get("ease", 3), "previewOnly": True}
 
+        refresh_scheduler_if_needed(col)
+
         card_id = int(data["cardId"])
         ease = int(data.get("ease", 3))
         elapsed_ms = int(data.get("elapsedMs", 4000))
+        lang = data.get("language") or self._get_lang()
         answer_token = str(data.get("answerToken") or "").strip()
         cache_key = (id(col), answer_token) if answer_token else None
 
@@ -2473,27 +2513,15 @@ class ReviewService:
         if expected_reps is not None:
             try:
                 if before_reps != int(expected_reps):
-                    return {
+                    stale_resp: Dict[str, Any] = {
                         "answered": False,
                         "stale": True,
                         "cardId": str(card_id),
                         "ease": ease,
-                        "error": "Card was already answered or modified",
+                        "error": "Card was already answered",
                     }
-            except (TypeError, ValueError):
-                pass
-
-        expected_mod = data.get("expectedMod")
-        if expected_mod is not None:
-            try:
-                if before_mod != int(expected_mod):
-                    return {
-                        "answered": False,
-                        "stale": True,
-                        "cardId": str(card_id),
-                        "ease": ease,
-                        "error": "Card was already answered or modified",
-                    }
+                    self._attach_native_next_card(stale_resp, col, data, lang)
+                    return stale_resp
             except (TypeError, ValueError):
                 pass
 
@@ -2543,7 +2571,6 @@ class ReviewService:
                 "error": str(e),
             }
 
-        lang = data.get("language") or self._get_lang()
         updated_queue = None
         updated_type = None
         updated_due = None
@@ -2572,35 +2599,7 @@ class ReviewService:
         if predictions is not None:
             resp["predictions"] = predictions
 
-        if bool(data.get("fetchNextNative", False)):
-            scope_deck_id = data.get("scopeDeckId") or "all"
-            raw_excludes = data.get("excludeCardIds") or []
-            exclude_set = {
-                int(str(c).strip())
-                for c in raw_excludes
-                if str(c or "").strip().isdigit()
-            }
-            next_cids = self._native_queued_cids(
-                col, scope_deck_id, max(2, len(exclude_set) + 2)
-            )
-            if next_cids is not None:
-                filtered_next = [c for c in next_cids if c not in exclude_set]
-                resp["nativeNextResolved"] = True
-                if filtered_next:
-                    resp["nextCard"] = self._serialize_review_card(
-                        col, filtered_next[0], lang, False
-                    )
-                    if len(filtered_next) > 1:
-                        prefetch = self._serialize_review_card(
-                            col, filtered_next[1], lang, False
-                        )
-                        if prefetch is not None:
-                            resp["prefetchCard"] = prefetch
-                else:
-                    resp["nextCard"] = None
-                native_rem = self._count_native_remaining(col, scope_deck_id)
-                if native_rem is not None:
-                    resp["nativeRemainingCount"] = native_rem
+        self._attach_native_next_card(resp, col, data, lang)
 
         if cache_key is not None:
             self._processed_answers[cache_key] = dict(resp)

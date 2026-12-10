@@ -428,6 +428,77 @@ class EditService:
         has_custom_css = bool(css and ("class" in tmpl_blob or ".card" not in css or len(css) > 240))
         return not (has_custom_markup or has_custom_css)
 
+    @classmethod
+    def _select_default_standard_model(
+        cls, all_models: List[Dict[str, Any]], col=None
+    ) -> Optional[Dict[str, Any]]:
+        """Select the collection's default Basic Q&A model when quick-adding without an explicit model.
+
+        Skips Cloze, Image Occlusion, companion Cloze, and built-in/compatible MCQ models
+        so alphabetically earlier templates like 'Anki Studio Multiple Choice' never hijack
+        standard Basic card creation.
+        """
+        std_models = [
+            m
+            for m in all_models
+            if isinstance(m, dict)
+            and int(m.get("type", 0) or 0) == 0
+            and not _is_image_occlusion_model(m)
+            and len(m.get("flds") or []) >= 2
+            and not m.get("anki_studio_companion_of")
+        ]
+        non_mcq = [
+            m
+            for m in std_models
+            if detect_canonical_mcq_mode(m) is None and detect_mcq_mode(m) is None
+        ]
+
+        def _is_single_tmpl(m: Dict[str, Any]) -> bool:
+            tmpls = m.get("tmpls") or []
+            return len(tmpls) <= 1
+
+        def _is_type_answer(m: Dict[str, Any]) -> bool:
+            tmpls = m.get("tmpls") or []
+            return any(
+                "{{type:" in (str(t.get("qfmt", "")) + str(t.get("afmt", "")))
+                for t in tmpls
+                if isinstance(t, dict)
+            )
+
+        # 1. Exact Anki stock Basic (originalStockKind == 1) or unmodified Basic/问答题/基础
+        for m in non_mcq:
+            try:
+                is_stock_kind_basic = int(m.get("originalStockKind", 0) or 0) == 1
+            except (TypeError, ValueError):
+                is_stock_kind_basic = False
+            if (is_stock_kind_basic or cls._is_stock_basic_model(m)) and _is_single_tmpl(m):
+                return m
+
+        # 2. Name matches Basic / 问答题 / 基础 (even if user customized CSS)
+        for m in non_mcq:
+            name_lower = str(m.get("name", "") or "").strip().lower()
+            if name_lower in _STOCK_BASIC_NAMES and _is_single_tmpl(m):
+                return m
+
+        # 3. Any clean 2-field, single-template, non-type-answer standard model
+        for m in non_mcq:
+            if len(m.get("flds") or []) == 2 and _is_single_tmpl(m) and not _is_type_answer(m):
+                return m
+
+        # 4. Any remaining non-MCQ standard model
+        if non_mcq:
+            return non_mcq[0]
+
+        # 5. Final fallback: col.models.current() if standard, else first std_model
+        if col is not None and hasattr(col, "models") and hasattr(col.models, "current"):
+            try:
+                cur = col.models.current()
+                if isinstance(cur, dict) and int(cur.get("type", 0) or 0) == 0 and not _is_image_occlusion_model(cur):
+                    return cur
+            except Exception:
+                pass
+        return std_models[0] if std_models else None
+
     def update_card_inline(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """
         Saves inline edits directly to the SQLite database via Anki's native note update API.
@@ -1110,16 +1181,16 @@ class EditService:
                     model = self._ensure_companion_cloze_model(col, current_m, cur_cloze_fields)
 
         if model is None:
-            prioritized_models = [
-                m for m in all_models if not m.get("anki_studio_companion_of")
-            ] + [m for m in all_models if m.get("anki_studio_companion_of")]
-            for m in prioritized_models:
-                if is_cloze and m.get("type") == 1 and not _is_image_occlusion_model(m):
-                    model = m
-                    break
-                if not is_cloze and m.get("type") == 0 and len(m.get("flds", [])) >= 2:
-                    model = m
-                    break
+            if is_cloze:
+                prioritized_models = [
+                    m for m in all_models if not m.get("anki_studio_companion_of")
+                ] + [m for m in all_models if m.get("anki_studio_companion_of")]
+                for m in prioritized_models:
+                    if m.get("type") == 1 and not _is_image_occlusion_model(m):
+                        model = m
+                        break
+            else:
+                model = self._select_default_standard_model(all_models, col)
         if model is None:
             model = col.models.current()
 
@@ -1372,9 +1443,13 @@ class EditService:
                             if int(m.get("type", 0) or 0) == 0
                             and len(m.get("tmpls") or []) >= 2
                             and not _is_image_occlusion_model(m)
+                            and detect_canonical_mcq_mode(m) is None
+                            and detect_mcq_mode(m) is None
                         ),
                         None,
                     )
+                if base_model is None:
+                    base_model = self._select_default_standard_model(all_models, col)
                 if base_model is None:
                     try:
                         base_model = col.models.current()

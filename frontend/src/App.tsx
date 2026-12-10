@@ -23,7 +23,7 @@ import { usePresence } from './hooks/usePresence';
 import { ensureLanguageLoaded, isLanguageLoaded, isRtlLanguage, translate } from './i18n/translations';
 import { appActions, getAppState, setAppState, showToast, useAppStore } from './stores/useAppStore';
 import { isTypingTarget } from './utils/domTarget';
-import { buildThemeCssVars, resolveThemeMode } from './utils/themeTokens';
+import { buildThemeCssVars, parseBootNightParam, resolveThemeMode } from './utils/themeTokens';
 import {
   shouldTriggerWorkspaceSupportPrompt,
   SUPPORT_PROMPT_WORKSPACE_SETTLE_MS,
@@ -157,9 +157,10 @@ export const App: React.FC = () => {
     rootEl.dataset.platform = envInfo.platform;
     rootEl.dir = isRtl ? 'rtl' : 'ltr';
     rootEl.lang = resolvedLang;
+    rootEl.style.colorScheme = resolvedTheme;
     const metaScheme = document.querySelector('meta[name="color-scheme"]');
     if (metaScheme) {
-      metaScheme.setAttribute('content', theme === 'auto' ? 'light dark' : resolvedTheme);
+      metaScheme.setAttribute('content', resolvedTheme);
     }
     for (const [k, v] of Object.entries(themeVars)) {
       rootEl.style.setProperty(k, v);
@@ -219,6 +220,11 @@ export const App: React.FC = () => {
       appActions.handleNativeEditorClosed(detail);
     };
 
+    const onVacationProgress = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      appActions.handleVacationProgress(detail);
+    };
+
     let lastWakeCheckMs = 0;
     const onWakeCheck = (source: string) => {
       if (getAppState().isInitialSyncing) return;
@@ -231,6 +237,29 @@ export const App: React.FC = () => {
     const onWindowFocus = () => onWakeCheck('window_focus');
     const onVisibilityChange = () => onWakeCheck('visibility');
 
+    const onNativeThemeChanged = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (typeof detail?.isDark === 'boolean') {
+        setAppState({ systemDark: detail.isDark });
+      }
+    };
+
+    // Anki's AnkiWebView toggles `night-mode` on <html> on `theme_did_change`; observing it
+    // ensures auto theme follows system light/dark switches even when QtWebEngine's matchMedia is stale.
+    let htmlNightObserver: MutationObserver | null = null;
+    const rootEl = typeof document !== 'undefined' ? document.documentElement : null;
+    if (rootEl && typeof MutationObserver !== 'undefined') {
+      let lastHtmlNightMode = rootEl.classList.contains('night-mode');
+      htmlNightObserver = new MutationObserver(() => {
+        const nextNightMode = rootEl.classList.contains('night-mode');
+        if (nextNightMode !== lastHtmlNightMode) {
+          lastHtmlNightMode = nextNightMode;
+          setAppState({ systemDark: nextNightMode });
+        }
+      });
+      htmlNightObserver.observe(rootEl, { attributes: true, attributeFilter: ['class'] });
+    }
+
     const mediaQuery =
       typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         ? window.matchMedia('(prefers-color-scheme: dark)')
@@ -239,7 +268,11 @@ export const App: React.FC = () => {
       setAppState({ systemDark: e.matches });
     };
     if (mediaQuery) {
-      setAppState({ systemDark: mediaQuery.matches });
+      const hasHostNightHint =
+        parseBootNightParam() !== null || Boolean(rootEl?.classList?.contains('night-mode'));
+      if (!hasHostNightHint) {
+        setAppState({ systemDark: mediaQuery.matches });
+      }
       if (typeof mediaQuery.addEventListener === 'function') {
         mediaQuery.addEventListener('change', onSystemThemeChange);
       } else if (typeof mediaQuery.addListener === 'function') {
@@ -247,17 +280,22 @@ export const App: React.FC = () => {
       }
     }
 
+    window.addEventListener('anki:theme-changed', onNativeThemeChanged);
     window.addEventListener('anki:collection-updated', onCollectionUpdated);
     window.addEventListener('anki:profile-changed', onProfileChanged);
     window.addEventListener('anki:native-editor-closed', onNativeEditorClosed);
     window.addEventListener('anki:sync-started', onSyncStarted);
     window.addEventListener('anki:sync-finished', onSyncFinished);
+    window.addEventListener('anki:vacation-progress', onVacationProgress);
     window.addEventListener('anki:toast', onAnkiToast);
     window.addEventListener('anki:open-settings', onOpenSettings);
     window.addEventListener('anki:day-changed', onDayChanged);
     window.addEventListener('focus', onWindowFocus);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      if (htmlNightObserver) {
+        htmlNightObserver.disconnect();
+      }
       if (mediaQuery) {
         if (typeof mediaQuery.removeEventListener === 'function') {
           mediaQuery.removeEventListener('change', onSystemThemeChange);
@@ -265,11 +303,13 @@ export const App: React.FC = () => {
           mediaQuery.removeListener(onSystemThemeChange);
         }
       }
+      window.removeEventListener('anki:theme-changed', onNativeThemeChanged);
       window.removeEventListener('anki:collection-updated', onCollectionUpdated);
       window.removeEventListener('anki:profile-changed', onProfileChanged);
       window.removeEventListener('anki:native-editor-closed', onNativeEditorClosed);
       window.removeEventListener('anki:sync-started', onSyncStarted);
       window.removeEventListener('anki:sync-finished', onSyncFinished);
+      window.removeEventListener('anki:vacation-progress', onVacationProgress);
       window.removeEventListener('anki:toast', onAnkiToast);
       window.removeEventListener('anki:open-settings', onOpenSettings);
       window.removeEventListener('anki:day-changed', onDayChanged);

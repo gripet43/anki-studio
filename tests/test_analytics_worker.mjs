@@ -196,6 +196,7 @@ const statsEnv = makeEnv({
             theme: "dark",
             show_illustrations: false,
             review_dock_position: "side",
+            answer_button_mode: "four",
           }),
         },
         {
@@ -214,6 +215,7 @@ const statsEnv = makeEnv({
             theme: "light",
             show_illustrations: true,
             review_dock_position: "bottom",
+            answer_button_mode: "binary",
           }),
         },
         {
@@ -232,6 +234,7 @@ const statsEnv = makeEnv({
             theme: "auto",
             show_illustrations: true,
             review_dock_position: "bottom",
+            answer_button_mode: "binary",
           }),
         },
         {
@@ -278,6 +281,8 @@ check(
     okStats.appearance?.accent_colors?.some((x) => x.accent_color === "emerald" && x.installs === 1) &&
     !okStats.appearance?.accent_colors?.some((x) => x.accent_color === "rose") &&
     okStats.appearance?.dock_positions?.some((x) => x.position === "side" && x.installs === 1) &&
+    okStats.appearance?.answer_modes?.some((x) => x.mode === "four" && x.installs === 1) &&
+    okStats.appearance?.answer_modes?.some((x) => x.mode === "binary" && x.installs === 1) &&
     okStats.recent?.find((r) => r.id_prefix === "22222222")?.is_new === true &&
     okStats.recent?.find((r) => r.id_prefix === "11111111" && r.event === "review_session")?.is_new === false &&
     JSON.stringify(okStats.excluded) === JSON.stringify(["d31d6419", "abcd1234"]) &&

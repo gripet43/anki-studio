@@ -644,6 +644,41 @@ class TestMcqAndSkill(unittest.TestCase):
         ensured_names = [m["name"] for m in ensured]
         self.assertEqual(ensured_names, [SINGLE_CHOICE_MODEL_NAME, MULTIPLE_CHOICE_MODEL_NAME])
 
+    def test_quick_add_basic_skips_mcq_models_sorted_alphabetically_first(self) -> None:
+        """Regression: Basic quick-add (no explicit modelId/notePreset) must never pick
+        Anki Studio Multiple Choice / Single Choice even when they appear earlier in col.models.all()."""
+        col = _StubCollection()
+        # Add MCQ models first (alphabetically before 'Basic' / '问答题')
+        ensure_mcq_notetypes(col)
+        # Add a third-party multi-field model and a localized Basic model after MCQ models
+        basic_model = {
+            "id": 10001,
+            "name": "问答题",
+            "type": 0,
+            "originalStockKind": 1,
+            "flds": [{"name": "正面"}, {"name": "背面"}],
+            "tmpls": [{"name": "卡片 1", "qfmt": "{{正面}}", "afmt": "{{FrontSide}}<hr id=answer>{{背面}}"}],
+            "css": "",
+        }
+        col.models._models["10001"] = basic_model
+
+        svc = EditService(col_getter=lambda: col)
+        res = svc.quick_add_card(
+            {
+                "deckId": "1",
+                "deckName": "Default",
+                "front": "村民 不懂不会 的对策",
+                "back": "宣传教育引导",
+                "tags": [],
+            }
+        )
+        self.assertTrue(res["created"])
+        self.assertEqual(res["noteTypeName"], "问答题")
+        self.assertEqual(res["notetypeId"], "10001")
+        note, _ = col.added_notes[0]
+        self.assertEqual(note["正面"], "村民 不懂不会 的对策")
+        self.assertEqual(note["背面"], "宣传教育引导")
+
 
 if __name__ == "__main__":
     unittest.main()

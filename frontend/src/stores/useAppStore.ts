@@ -255,6 +255,12 @@ export interface AppState {
     | 'about';
   vacationModalOpen: boolean;
   vacationModalTab: 'status' | 'history';
+  vacationProgress: {
+    action: string;
+    stage: string;
+    processed: number;
+    total: number;
+  } | null;
   icuModalOpen: boolean;
   icuModalTab: 'rescue' | 'history';
   rescueModalOpen: boolean;
@@ -545,6 +551,7 @@ const initialState: AppState = {
   settingsInitialTab: 'appearance',
   vacationModalOpen: false,
   vacationModalTab: 'status',
+  vacationProgress: null,
   icuModalOpen: false,
   icuModalTab: 'rescue',
   rescueModalOpen: false,
@@ -4026,6 +4033,19 @@ export const appActions = {
     return { saved: true, options: optimisticOptions };
   },
 
+  handleVacationProgress(detail: unknown) {
+    if (!detail || typeof detail !== 'object') return;
+    const raw = detail as Record<string, unknown>;
+    const action = typeof raw.action === 'string' ? raw.action : '';
+    const stage = typeof raw.stage === 'string' ? raw.stage : '';
+    if (!action || !stage) return;
+    const processed = typeof raw.processed === 'number' && Number.isFinite(raw.processed) ? Math.max(0, Math.floor(raw.processed)) : 0;
+    const total = typeof raw.total === 'number' && Number.isFinite(raw.total) ? Math.max(0, Math.floor(raw.total)) : 0;
+    setAppState({
+      vacationProgress: { action, stage, processed, total },
+    });
+  },
+
   async setVacation(params: {
     days: number;
     reason: string;
@@ -4033,28 +4053,62 @@ export const appActions = {
     shiftReviewCards?: boolean;
     freezeStreak?: boolean;
   }) {
-    setAppState({ isLoading: true });
+    setAppState({
+      isLoading: true,
+      vacationProgress: { action: 'set_vacation', stage: 'preparing', processed: 0, total: 0 },
+    });
+    await yieldForPaint();
     try {
-      const res = await callAnki<{ success: boolean; message?: string; vacation?: any }>('set_vacation', params);
+      const res = await callAnki<{
+        success: boolean;
+        message?: string;
+        vacation?: any;
+        vacationHistory?: any[];
+      }>('set_vacation', params);
       if (res?.success === false) {
-        setAppState({ isLoading: false });
+        setAppState({ isLoading: false, vacationProgress: null });
         showToast(res?.message || tState('vacationModalTitle'));
         return res;
       }
-      await appActions.refreshDashboard(false);
-      setAppState({ vacationModalOpen: false, isLoading: false });
-      appActions.syncCollection();
+      const nextDashboard = {
+        ...state.dashboard,
+        ...(res?.vacation
+          ? {
+              vacation: {
+                ...(state.dashboard.vacation || {}),
+                ...res.vacation,
+                isActive: true,
+                pendingLimitRestore: null,
+              },
+            }
+          : {}),
+        ...(Array.isArray(res?.vacationHistory) ? { vacationHistory: res.vacationHistory } : {}),
+      };
+      setAppState({
+        dashboard: nextDashboard,
+        vacationModalOpen: false,
+        isLoading: false,
+        vacationProgress: null,
+      });
       trackAnalytics('feature_use', { feature: 'vacation' });
       showToast(`${tState('vacationActiveBadge')} (${params.days} ${tState('daysUnit')})`);
+      setTimeout(() => {
+        void appActions.refreshDashboard(true);
+        appActions.syncCollection();
+      }, 80);
       return res;
     } catch (err: any) {
-      setAppState({ isLoading: false });
+      setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('vacationModalTitle'));
     }
   },
 
   async endVacation() {
-    setAppState({ isLoading: true });
+    setAppState({
+      isLoading: true,
+      vacationProgress: { action: 'end_vacation', stage: 'preparing', processed: 0, total: 0 },
+    });
+    await yieldForPaint();
     try {
       const res = await callAnki<{
         success: boolean;
@@ -4062,15 +4116,36 @@ export const appActions = {
         limitRestoreOk?: boolean;
         limitRestoreWarning?: string;
         limitRestoreFailedPresets?: Array<{ id: string; name: string }>;
+        pendingLimitRestore?: any;
+        vacationHistory?: any[];
       }>('end_vacation', {});
-      await appActions.refreshDashboard(false);
       const restoreFailed = res?.limitRestoreOk === false;
+      const nextDashboard = {
+        ...state.dashboard,
+        vacation: {
+          ...(state.dashboard.vacation || {
+            isActive: false,
+            startDate: '',
+            endDate: '',
+            days: 0,
+            remainingDays: 0,
+            reason: '',
+            freezeNewCards: false,
+            frozenDates: [],
+          }),
+          isActive: false,
+          remainingDays: 0,
+          pendingLimitRestore: res?.pendingLimitRestore ?? null,
+        },
+        ...(Array.isArray(res?.vacationHistory) ? { vacationHistory: res.vacationHistory } : {}),
+      };
       setAppState({
+        dashboard: nextDashboard,
         isLoading: false,
+        vacationProgress: null,
         vacationModalOpen: restoreFailed ? true : false,
         ...(restoreFailed ? { vacationModalTab: 'status' as const } : {}),
       });
-      appActions.syncCollection();
       if (restoreFailed) {
         const failedNames = (res?.limitRestoreFailedPresets || [])
           .map((p) => p.name || `#${p.id}`)
@@ -4085,15 +4160,23 @@ export const appActions = {
       } else {
         showToast(res?.message || tState('endVacationBtn'));
       }
+      setTimeout(() => {
+        void appActions.refreshDashboard(true);
+        appActions.syncCollection();
+      }, 80);
       return res;
     } catch (err: any) {
-      setAppState({ isLoading: false });
+      setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('endVacationBtn'));
     }
   },
 
   async cancelVacation() {
-    setAppState({ isLoading: true });
+    setAppState({
+      isLoading: true,
+      vacationProgress: { action: 'cancel_vacation', stage: 'preparing', processed: 0, total: 0 },
+    });
+    await yieldForPaint();
     try {
       const res = await callAnki<{
         success: boolean;
@@ -4101,25 +4184,49 @@ export const appActions = {
         limitRestoreOk?: boolean;
         limitRestoreWarning?: string;
         limitRestoreFailedPresets?: Array<{ id: string; name: string }>;
+        pendingLimitRestore?: any;
+        vacationHistory?: any[];
       }>('cancel_vacation', {});
       if (res?.success === false) {
-        await appActions.refreshDashboard(false);
         setAppState({
           isLoading: false,
+          vacationProgress: null,
           vacationModalOpen: true,
           vacationModalTab: 'status',
         });
         showToast(res?.message || tState('vacationRevertBtn'));
+        setTimeout(() => {
+          void appActions.refreshDashboard(true);
+        }, 80);
         return res;
       }
-      await appActions.refreshDashboard(false);
       const restoreFailed = res?.limitRestoreOk === false;
+      const nextDashboard = {
+        ...state.dashboard,
+        vacation: {
+          ...(state.dashboard.vacation || {
+            isActive: false,
+            startDate: '',
+            endDate: '',
+            days: 0,
+            remainingDays: 0,
+            reason: '',
+            freezeNewCards: false,
+            frozenDates: [],
+          }),
+          isActive: false,
+          remainingDays: 0,
+          pendingLimitRestore: res?.pendingLimitRestore ?? null,
+        },
+        ...(Array.isArray(res?.vacationHistory) ? { vacationHistory: res.vacationHistory } : {}),
+      };
       setAppState({
+        dashboard: nextDashboard,
         isLoading: false,
+        vacationProgress: null,
         vacationModalOpen: restoreFailed ? true : false,
         ...(restoreFailed ? { vacationModalTab: 'status' as const } : {}),
       });
-      appActions.syncCollection();
       if (restoreFailed) {
         const failedNames = (res?.limitRestoreFailedPresets || [])
           .map((p) => p.name || `#${p.id}`)
@@ -4134,9 +4241,13 @@ export const appActions = {
       } else {
         showToast(res?.message || tState('vacationRevertBtn'));
       }
+      setTimeout(() => {
+        void appActions.refreshDashboard(true);
+        appActions.syncCollection();
+      }, 80);
       return res;
     } catch (err: any) {
-      setAppState({ isLoading: false });
+      setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('vacationRevertBtn'));
     }
   },
@@ -4146,7 +4257,11 @@ export const appActions = {
     fallbackLimit?: number;
     dismiss?: boolean;
   }) {
-    setAppState({ isLoading: true });
+    setAppState({
+      isLoading: true,
+      vacationProgress: { action: 'restore_vacation_limits', stage: 'preparing', processed: 0, total: 0 },
+    });
+    await yieldForPaint();
     try {
       const res = await callAnki<{
         success: boolean;
@@ -4154,22 +4269,39 @@ export const appActions = {
         limitRestoreOk?: boolean;
         restoredDeckCount?: number;
         failedPresets?: Array<{ id: string; name: string; error?: string }>;
+        pendingLimitRestore?: any;
         message?: string;
         error?: string;
       }>('restore_vacation_limits', opts || {});
-      await appActions.refreshDashboard(false);
-      setAppState({ isLoading: false });
+      const nextDashboard = {
+        ...state.dashboard,
+        ...(state.dashboard.vacation
+          ? {
+              vacation: {
+                ...state.dashboard.vacation,
+                pendingLimitRestore: res?.pendingLimitRestore ?? null,
+              },
+            }
+          : {}),
+      };
+      setAppState({ dashboard: nextDashboard, isLoading: false, vacationProgress: null });
       if (res?.dismissed) {
         showToast(tState('vacationLimitRestoreDismissBtn'));
+        setTimeout(() => {
+          void appActions.refreshDashboard(true);
+        }, 80);
         return res;
       }
       if (res?.success && res?.limitRestoreOk !== false) {
-        appActions.syncCollection();
         showToast(
           tState('vacationLimitRestoreSuccessToast', {
             n: res.restoredDeckCount || 1,
           })
         );
+        setTimeout(() => {
+          void appActions.refreshDashboard(true);
+          appActions.syncCollection();
+        }, 80);
       } else {
         const failedNames = (res?.failedPresets || [])
           .map((p) => p.name || `#${p.id}`)
@@ -4182,10 +4314,13 @@ export const appActions = {
               })
             : res?.message || res?.error || tState('vacationLimitRestoreWarningTitle')
         );
+        setTimeout(() => {
+          void appActions.refreshDashboard(true);
+        }, 80);
       }
       return res;
     } catch (err: any) {
-      setAppState({ isLoading: false });
+      setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('vacationLimitRestoreWarningTitle'));
     }
   },
@@ -4196,7 +4331,11 @@ export const appActions = {
     deckId?: string;
     includeTodayDue?: boolean;
   }) {
-    setAppState({ isLoading: true });
+    setAppState({
+      isLoading: true,
+      vacationProgress: { action: 'rescue_backlog', stage: 'preparing', processed: 0, total: 0 },
+    });
+    await yieldForPaint();
     try {
       const res = await callAnki<{
         success: boolean;
@@ -4204,18 +4343,26 @@ export const appActions = {
         error?: string;
         count: number;
         receipt?: RescueReceipt;
+        rescueHistory?: RescueReceipt[];
       }>('rescue_backlog', params);
 
       if (res?.success !== true) {
-        setAppState({ isLoading: false });
+        setAppState({ isLoading: false, vacationProgress: null });
         const msg = res?.error || res?.message || tState('backlogModalTitle');
         showToast(msg);
         return { success: false, message: msg };
       }
 
       const receipt = res?.receipt || null;
+      const nextDashboard = {
+        ...state.dashboard,
+        ...(Array.isArray(res?.rescueHistory) ? { rescueHistory: res.rescueHistory } : {}),
+        ...(receipt ? { lastRescueReceipt: receipt } : {}),
+      };
       setAppState({
+        dashboard: nextDashboard,
         isLoading: false,
+        vacationProgress: null,
         icuModalOpen: true,
         icuModalTab: 'history',
         currentRescueReceipt: receipt,
@@ -4223,21 +4370,26 @@ export const appActions = {
         receiptModalOpen: Boolean(receipt),
       });
 
-      await appActions.initFromAnki(false);
-      appActions.syncCollection();
       trackAnalytics('feature_use', { feature: 'relief' });
-
       showToast(res?.message || tState('backlogModalTitle'));
+      setTimeout(() => {
+        void appActions.initFromAnki(true);
+        appActions.syncCollection();
+      }, 80);
       return res || { success: true, message: tState('backlogModalTitle') };
     } catch (err: any) {
-      setAppState({ isLoading: false });
+      setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('backlogModalTitle'));
       return { success: false, message: String(err) };
     }
   },
 
   async undoRescue() {
-    setAppState({ isLoading: true });
+    setAppState({
+      isLoading: true,
+      vacationProgress: { action: 'undo_rescue', stage: 'preparing', processed: 0, total: 0 },
+    });
+    await yieldForPaint();
     try {
       const res = await callAnki<{
         success: boolean;
@@ -4246,13 +4398,16 @@ export const appActions = {
         hasConflicts?: boolean;
         skippedConflictsCount?: number;
         receipt?: RescueReceipt;
+        rescueHistory?: RescueReceipt[];
       }>('undo_rescue', {});
       if (res?.success !== true) {
-        setAppState({ isLoading: false });
-        if (res?.hasConflicts) {
-          await appActions.initFromAnki(false);
-        }
+        setAppState({ isLoading: false, vacationProgress: null });
         showToast(res?.message || tState('icuUndoReliefBtn'));
+        if (res?.hasConflicts) {
+          setTimeout(() => {
+            void appActions.initFromAnki(true);
+          }, 80);
+        }
         return { success: false, message: res?.message || tState('icuUndoReliefBtn') };
       }
       const updatedReceipt =
@@ -4267,17 +4422,26 @@ export const appActions = {
                 : {}),
             }
           : null);
+      const nextDashboard = {
+        ...state.dashboard,
+        ...(Array.isArray(res?.rescueHistory) ? { rescueHistory: res.rescueHistory } : {}),
+        ...(updatedReceipt ? { lastRescueReceipt: updatedReceipt } : {}),
+      };
       setAppState({
+        dashboard: nextDashboard,
         isLoading: false,
+        vacationProgress: null,
         currentRescueReceipt: updatedReceipt,
         icuModalTab: 'history',
       });
-      await appActions.initFromAnki(false);
-      appActions.syncCollection();
       showToast(res?.message || tState('icuUndoReliefBtn'));
+      setTimeout(() => {
+        void appActions.initFromAnki(true);
+        appActions.syncCollection();
+      }, 80);
       return res;
     } catch (err: any) {
-      setAppState({ isLoading: false });
+      setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('icuUndoReliefBtn'));
       return { success: false, message: String(err) };
     }
@@ -5870,7 +6034,9 @@ export const appActions = {
         const activeSnoozedIds = Object.keys(state.snoozedCards).filter(
           (cid) => cid !== currentCard.id && isCardActivelySnoozed(cid, state.snoozedCards, nowPreMs)
         );
-        const answerToken = `${currentCard.id}:${currentCard.reps}:${nowPreMs}:${answerTokenSeq}`;
+        const expectedReps =
+          typeof currentCard.cardReps === 'number' ? currentCard.cardReps : currentCard.reps;
+        const answerToken = `${currentCard.id}:${expectedReps}:${nowPreMs}:${answerTokenSeq}`;
         answerRes = await callAnki<{
           answered?: boolean;
           rated?: boolean;
@@ -5889,8 +6055,7 @@ export const appActions = {
           elapsedMs: realElapsedMs,
           isPreviewOnly: false,
           answerToken,
-          expectedReps: currentCard.reps,
-          ...(typeof currentCard.cardMod === 'number' ? { expectedMod: currentCard.cardMod } : {}),
+          expectedReps,
           ...(isNativeDriven
             ? {
                 fetchNextNative: true,
@@ -5903,22 +6068,56 @@ export const appActions = {
           return;
         }
         if (answerRes?.duplicateIgnored || answerRes?.stale) {
-          if (answerRes.nativeNextResolved && answerRes.nextCard) {
-            setAppState((prev) => {
-              const trimmed = prev.reviewQueue.slice(0, prev.currentCardIndex);
-              const nextSlice = [answerRes!.nextCard!];
-              if (answerRes!.prefetchCard && answerRes!.prefetchCard.id !== answerRes!.nextCard!.id) {
-                nextSlice.push(answerRes!.prefetchCard);
-              }
-              return {
-                reviewQueue: [...trimmed, ...nextSlice],
+          if (answerRes.nativeNextResolved) {
+            if (answerRes.nextCard) {
+              setAppState((prev) => {
+                const trimmed = prev.reviewQueue.slice(0, prev.currentCardIndex);
+                const nextSlice = [answerRes!.nextCard!];
+                if (answerRes!.prefetchCard && answerRes!.prefetchCard.id !== answerRes!.nextCard!.id) {
+                  nextSlice.push(answerRes!.prefetchCard);
+                }
+                return {
+                  reviewQueue: [...trimmed, ...nextSlice],
+                  isSessionComplete: false,
+                  isCardFlipped: false,
+                  cardShownAtMs: Date.now(),
+                  ...(typeof answerRes!.nativeRemainingCount === 'number'
+                    ? { sessionNativeRemainingCount: answerRes!.nativeRemainingCount }
+                    : {}),
+                };
+              });
+              autoPlayCardSide(answerRes.nextCard, 'front');
+            } else {
+              setAppState({
+                isSessionComplete: true,
+                isCardFlipped: false,
+                ...(typeof answerRes.nativeRemainingCount === 'number'
+                  ? { sessionNativeRemainingCount: answerRes.nativeRemainingCount }
+                  : {}),
+              });
+            }
+            return;
+          }
+          if (answerRes.stale) {
+            const recovered = await appActions.continueReviewSession();
+            if (epoch !== reviewTransitionEpoch || reqGen !== state.profileGeneration || !state.inReviewMode) {
+              return;
+            }
+            if (recovered && recovered.length > 0) {
+              setAppState({
+                reviewQueue: recovered,
+                currentCardIndex: 0,
+                isSessionComplete: false,
                 isCardFlipped: false,
                 cardShownAtMs: Date.now(),
-                ...(typeof answerRes!.nativeRemainingCount === 'number'
-                  ? { sessionNativeRemainingCount: answerRes!.nativeRemainingCount }
-                  : {}),
-              };
-            });
+              });
+              autoPlayCardSide(recovered[0], 'front');
+            } else {
+              setAppState({
+                isSessionComplete: true,
+                isCardFlipped: false,
+              });
+            }
           }
           return;
         }

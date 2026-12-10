@@ -297,7 +297,8 @@ function aggregateStats(allRows, opts) {
         (parsedProps.accent_color ||
           parsedProps.theme ||
           typeof parsedProps.show_illustrations === "boolean" ||
-          parsedProps.review_dock_position)
+          parsedProps.review_dock_position ||
+          parsedProps.answer_button_mode)
       ) {
         // allRows is sorted newest-first, so first seen value per device is its latest preference.
         let pref = latestPrefsByInstall.get(id);
@@ -320,6 +321,13 @@ function aggregateStats(allRows, opts) {
           parsedProps.review_dock_position
         ) {
           pref.review_dock_position = parsedProps.review_dock_position.toLowerCase();
+        }
+        if (
+          pref.answer_button_mode === undefined &&
+          typeof parsedProps.answer_button_mode === "string" &&
+          parsedProps.answer_button_mode
+        ) {
+          pref.answer_button_mode = parsedProps.answer_button_mode.toLowerCase();
         }
       }
     }
@@ -390,6 +398,7 @@ function aggregateStats(allRows, opts) {
   const accentCount = new Map();
   const themeCount = new Map();
   const dockCount = new Map();
+  const answerModeCount = new Map();
   const illustrations = {
     total: 0,
     enabled: 0,
@@ -407,6 +416,9 @@ function aggregateStats(allRows, opts) {
     }
     if (pref.review_dock_position) {
       dockCount.set(pref.review_dock_position, (dockCount.get(pref.review_dock_position) || 0) + 1);
+    }
+    if (pref.answer_button_mode) {
+      answerModeCount.set(pref.answer_button_mode, (answerModeCount.get(pref.answer_button_mode) || 0) + 1);
     }
     if (typeof pref.show_illustrations === "boolean") {
       illustrations.total += 1;
@@ -464,6 +476,7 @@ function aggregateStats(allRows, opts) {
       themes: sortPrefMap(themeCount, "theme"),
       illustrations,
       dock_positions: sortPrefMap(dockCount, "position"),
+      answer_modes: sortPrefMap(answerModeCount, "mode"),
     },
     recent_total: recentTotal,
     recent: annotatedRecent,
@@ -834,6 +847,7 @@ const DASHBOARD_HTML = `<!doctype html>
     };
     const THEME_NAMES = { auto: "跟随系统", light: "浅色模式", dark: "深色模式" };
     const DOCK_NAMES = { bottom: "底部控制栏", side: "右侧全高控制栏" };
+    const ANSWER_MODE_NAMES = { binary: "双按钮（简洁 2 键）", four: "四按钮（经典 4 键）" };
     const BUCKET_ORDER = ["1-20", "21-50", "51-100", "100+"];
 
     const state = {
@@ -894,6 +908,7 @@ const DASHBOARD_HTML = `<!doctype html>
         if (obj.theme) parts.push(THEME_NAMES[obj.theme] || obj.theme);
         if (typeof obj.show_illustrations === "boolean") parts.push(obj.show_illustrations ? "插画开" : "插画关");
         if (obj.review_dock_position) parts.push(obj.review_dock_position === "side" ? "右侧栏" : "底栏");
+        if (obj.answer_button_mode) parts.push(obj.answer_button_mode === "four" ? "四按钮" : "双按钮");
         return parts.length ? parts.join(" · ") : raw;
       } catch {
         return raw;
@@ -1220,6 +1235,8 @@ const DASHBOARD_HTML = `<!doctype html>
             \${renderBars((d.appearance && d.appearance.themes) || [], (x) => THEME_NAMES[x.theme] || x.theme)}
             <div style="height:12px;border-top:1px solid var(--border);margin:12px 0;"></div>
             \${renderBars((d.appearance && d.appearance.dock_positions) || [], (x) => DOCK_NAMES[x.position] || x.position)}
+            <div style="height:12px;border-top:1px solid var(--border);margin:12px 0;"></div>
+            \${renderBars((d.appearance && d.appearance.answer_modes) || [], (x) => ANSWER_MODE_NAMES[x.mode] || x.mode)}
           </div>
         </div>
 

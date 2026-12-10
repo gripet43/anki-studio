@@ -124,6 +124,7 @@ class TestAnalyticsService(unittest.TestCase):
                 "theme": "oled",
                 "show_illustrations": False,
                 "review_dock_position": "side",
+                "answer_button_mode": "four",
             }
         )
         svc.start()
@@ -135,6 +136,7 @@ class TestAnalyticsService(unittest.TestCase):
                 "theme": "dark",
                 "show_illustrations": False,
                 "review_dock_position": "side",
+                "answer_button_mode": "four",
             },
         )
 
@@ -144,6 +146,7 @@ class TestAnalyticsService(unittest.TestCase):
                 "analytics_endpoint": "https://stats.example.com/v1/events",
                 "accent_color": "neon-pink",
                 "theme": "weird",
+                "answer_button_mode": "triple",
             }
         )
         svc2.start()
@@ -155,6 +158,7 @@ class TestAnalyticsService(unittest.TestCase):
                 "theme": "auto",
                 "show_illustrations": True,
                 "review_dock_position": "bottom",
+                "answer_button_mode": "binary",
             },
         )
 

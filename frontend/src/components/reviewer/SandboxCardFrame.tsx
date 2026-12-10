@@ -596,8 +596,10 @@ export function buildSandboxSrcDoc({
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="${isDark ? 'dark' : 'light'}" />
 <style>
   :root {
+    color-scheme: ${isDark ? 'dark' : 'light'};
     --anki-studio-vh: ${safeVhPx}px;
     --canvas: ${isDark ? '#2c2c2c' : '#ffffff'};
     --fg: ${textColor};

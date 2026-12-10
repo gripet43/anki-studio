@@ -775,6 +775,8 @@ export interface ReviewCardItem {
   fieldOrder?: string[];
   tags: string[];
   reps: number;
+  /** Raw `cards.reps` from SQLite (for optimistic concurrency; distinct from revlog display count). */
+  cardReps?: number;
   cardMod?: number;
   lapses: number;
   intervalDays: number;
@@ -1014,7 +1016,11 @@ const NO_TIMEOUT_ACTIONS = new Set([
   'trigger_native_export',
   'run_maintenance',
   'set_vacation',
+  'end_vacation',
+  'cancel_vacation',
+  'restore_vacation_limits',
   'rescue_backlog',
+  'undo_rescue',
   'save_share_card_png',
   'export_ai_card_skill',
 ]);

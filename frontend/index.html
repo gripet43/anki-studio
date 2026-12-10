@@ -128,14 +128,24 @@
         }
         var themeMatch = /(?:^|[?&])theme=(auto|light|dark)(?:&|$)/.exec(qs);
         var bootTheme = themeMatch ? themeMatch[1] : 'auto';
+        var nightMatch = /(?:^|[?&])night=([01])(?:&|$)/.exec(qs);
+        var bootNight = nightMatch ? nightMatch[1] === '1' : null;
         if (bootTheme === 'dark' || bootTheme === 'light') {
           root.dataset.bootTheme = bootTheme;
+        } else if (bootNight !== null) {
+          root.dataset.bootTheme = bootNight ? 'dark' : 'light';
         }
         var isDarkBoot =
           bootTheme === 'dark' ||
           (bootTheme === 'auto' &&
-            typeof window.matchMedia === 'function' &&
-            window.matchMedia('(prefers-color-scheme: dark)').matches);
+            (bootNight !== null
+              ? bootNight
+              : typeof window.matchMedia === 'function' &&
+                window.matchMedia('(prefers-color-scheme: dark)').matches));
+        var metaScheme = document.querySelector('meta[name="color-scheme"]');
+        if (metaScheme) {
+          metaScheme.setAttribute('content', isDarkBoot ? 'dark' : 'light');
+        }
         var accentMatch = /(?:^|[?&])accent=(indigo|emerald|cyan|rose|amber|teal|violet|slate)(?:&|$)/.exec(qs);
         var bootAccent = accentMatch ? accentMatch[1] : 'indigo';
         var palette = {
