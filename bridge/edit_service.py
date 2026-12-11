@@ -39,7 +39,31 @@ _SPECIAL_TEMPLATE_TAGS = {"frontside", "tags", "type", "deck", "subdeck", "card"
 _FRONTSIDE_RE = re.compile(r"\{\{\s*FrontSide\s*\}\}", flags=re.I)
 _CLOZE_TOKEN_CHECK_RE = re.compile(r"\{\{[^}]*\bcloze:", flags=re.I)
 _EXISTING_CLOZE_FIELD_RE = re.compile(r"\{\{\s*(?:[^}]*:)?cloze:([^:}]+)\}\}", flags=re.I)
-_STOCK_BASIC_NAMES = {"basic", "问答题", "基础"}
+_STOCK_BASIC_NAMES = {
+    "basic",
+    "问答题",
+    "問答題",
+    "基础",
+    "基礎",
+    "基本",
+    "einfach",
+    "basique",
+    "básico",
+    "базовая",
+}
+_STOCK_CLOZE_NAMES = {
+    "cloze",
+    "填空题",
+    "填空題",
+    "填空",
+    "穴埋め",
+    "빈칸 뚫기",
+    "lückentext",
+    "texte à trous",
+    "respuesta anidada",
+    "omissão de palavras",
+    "задания с пропусками",
+}
 _IO_RECT_SPAN_STRIP_RE = re.compile(
     r'<span\b[^>]*\bclass\s*=\s*["\'][^"\']*\banki-io-rect\b[^"\']*["\'][^>]*>[\s\S]*?</span\s*>',
     flags=re.I,
@@ -465,27 +489,41 @@ class EditService:
                 if isinstance(t, dict)
             )
 
-        # 1. Exact Anki stock Basic (originalStockKind == 1) or unmodified Basic/问答题/基础
-        for m in non_mcq:
+        def _is_stock_kind_basic(m: Dict[str, Any]) -> bool:
             try:
-                is_stock_kind_basic = int(m.get("originalStockKind", 0) or 0) == 1
+                return int(m.get("originalStockKind", 0) or 0) == 1
             except (TypeError, ValueError):
-                is_stock_kind_basic = False
-            if (is_stock_kind_basic or cls._is_stock_basic_model(m)) and _is_single_tmpl(m):
+                return False
+
+        # 1. Exact unmodified Anki stock Basic (name matches Basic/问答题/基础, <=2 fields, clean HTML/CSS)
+        for m in non_mcq:
+            if cls._is_stock_basic_model(m) and _is_single_tmpl(m):
                 return m
 
-        # 2. Name matches Basic / 问答题 / 基础 (even if user customized CSS)
+        # 2. Name matches Basic / 问答题 / 基础 (even if user customized CSS or added a field)
         for m in non_mcq:
             name_lower = str(m.get("name", "") or "").strip().lower()
             if name_lower in _STOCK_BASIC_NAMES and _is_single_tmpl(m):
                 return m
 
-        # 3. Any clean 2-field, single-template, non-type-answer standard model
+        # 3. Other locale's stock Basic (originalStockKind == 1, 2 fields, single clean template)
+        #    NOTE: Imported/cloned custom note types (e.g. '古诗') often inherit originalStockKind == 1,
+        #    so this must come AFTER exact Basic/问答题 name checks and require 2 fields + non-type-answer.
+        for m in non_mcq:
+            if (
+                _is_stock_kind_basic(m)
+                and len(m.get("flds") or []) == 2
+                and _is_single_tmpl(m)
+                and not _is_type_answer(m)
+            ):
+                return m
+
+        # 4. Any clean 2-field, single-template, non-type-answer standard model
         for m in non_mcq:
             if len(m.get("flds") or []) == 2 and _is_single_tmpl(m) and not _is_type_answer(m):
                 return m
 
-        # 4. Any remaining non-MCQ standard model
+        # 5. Any remaining non-MCQ standard model
         if non_mcq:
             return non_mcq[0]
 
@@ -498,6 +536,54 @@ class EditService:
             except Exception:
                 pass
         return std_models[0] if std_models else None
+
+    @classmethod
+    def _select_default_cloze_model(
+        cls, all_models: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """Select the collection's default Cloze model when quick-adding Cloze without an explicit model.
+
+        Prioritizes Anki's stock Cloze / 填空题 model over imported custom Cloze templates
+        that may sort earlier alphabetically.
+        """
+        non_companion = [
+            m
+            for m in all_models
+            if isinstance(m, dict)
+            and int(m.get("type", 0) or 0) == 1
+            and not _is_image_occlusion_model(m)
+            and not m.get("anki_studio_companion_of")
+        ]
+        companions = [
+            m
+            for m in all_models
+            if isinstance(m, dict)
+            and int(m.get("type", 0) or 0) == 1
+            and not _is_image_occlusion_model(m)
+            and m.get("anki_studio_companion_of")
+        ]
+
+        # 1. Exact stock Cloze name with <= 2 fields (e.g. Text + Back Extra)
+        for m in non_companion:
+            name_lower = str(m.get("name", "") or "").strip().lower()
+            if name_lower in _STOCK_CLOZE_NAMES and len(m.get("flds") or []) <= 2:
+                return m
+
+        # 2. Stock Cloze name (even if user added extra fields)
+        for m in non_companion:
+            name_lower = str(m.get("name", "") or "").strip().lower()
+            if name_lower in _STOCK_CLOZE_NAMES:
+                return m
+
+        # 3. Any clean 2-field non-companion Cloze (covers other localized stock Cloze names)
+        for m in non_companion:
+            if len(m.get("flds") or []) <= 2:
+                return m
+
+        # 4. Fallback to first non-companion Cloze, then companion Cloze
+        if non_companion:
+            return non_companion[0]
+        return companions[0] if companions else None
 
     def update_card_inline(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1182,13 +1268,7 @@ class EditService:
 
         if model is None:
             if is_cloze:
-                prioritized_models = [
-                    m for m in all_models if not m.get("anki_studio_companion_of")
-                ] + [m for m in all_models if m.get("anki_studio_companion_of")]
-                for m in prioritized_models:
-                    if m.get("type") == 1 and not _is_image_occlusion_model(m):
-                        model = m
-                        break
+                model = self._select_default_cloze_model(all_models)
             else:
                 model = self._select_default_standard_model(all_models, col)
         if model is None:

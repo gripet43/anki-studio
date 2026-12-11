@@ -423,3 +423,71 @@ class StudyGoalsUnitTests(unittest.TestCase):
         # Even if user later deletes all goals, hint remains permanently seen
         router.action_save_study_goals({"goals": []})
         self.assertTrue(router.action_get_preferences({})["studyGoalHintSeen"])
+
+    def test_completed_bound_decks_do_not_inflate_suggested_new_per_day_total(self) -> None:
+        col = _FakeCol(datetime.datetime(2026, 12, 11, 4, 0, 0))
+        col._configs[1]["new"]["perDay"] = 100
+        col._configs[2]["new"]["perDay"] = 100
+
+        # Deck 10 ("A"): 200 active cards, 0 unseen (completed)
+        # Deck 20 ("C"): 100 active cards, 13 unseen
+        rows = [(1000 + i, 10, 2, 2, 10, 21) for i in range(200)]
+        rows += [(2000 + i, 20, 0, 0, i, 0) for i in range(13)]
+        rows += [(3000 + i, 20, 2, 2, 10, 21) for i in range(87)]
+        col.conn.executemany(
+            "INSERT INTO cards (id, did, queue, type, due, ivl) VALUES (?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        col.conn.commit()
+
+        cfg = {
+            "study_goals": [
+                {
+                    "id": "final_exam",
+                    "title": "期末考试",
+                    "targetDate": "2027-01-14",
+                    "deckIds": ["10", "20"],
+                    "bufferDays": 7,
+                    "pinned": True,
+                    "archived": False,
+                },
+            ]
+        }
+        decks_list = [
+            {"id": "10", "name": "A", "fullName": "A", "options": {"newPerDay": 100, "presetId": "1", "presetName": "SharedPreset"}},
+            {"id": "20", "name": "C", "fullName": "C", "options": {"newPerDay": 100, "presetId": "2", "presetName": "ExclusiveC"}},
+        ]
+        svc = DeckService(lambda: col, config_getter=lambda: cfg)
+        snap = svc.build_study_goals_snapshot(
+            col=col,
+            cfg=cfg,
+            decks_list=decks_list,
+            day_boundary={"logicalDate": "2026-12-10"},
+            is_vacation_active=False,
+        )
+        p_final = snap["goals"][0]["pacing"]
+        self.assertEqual(p_final["unseenNew"], 13)
+        # 35 days - 7 buffer = 28 study days; ceil(13 / 28) = 1 (completed deck 10 contributes 0, not 100!)
+        self.assertEqual(p_final["suggestedNewPerDayTotal"], 1)
+        self.assertEqual(p_final["currentNewPerDayTotal"], 100)
+        self.assertEqual(p_final["status"], "on_track")
+        for d in p_final["decks"]:
+            if d["unseenNew"] == 0:
+                self.assertEqual(d["suggestedNewPerDay"], 0)
+
+        # Mixed behind case: Deck 10 completed (100/day), Deck 20 behind (cap=1/day, 13 unseen over 5 days -> sug=3)
+        col._configs[2]["new"]["perDay"] = 1
+        decks_list[1]["options"]["newPerDay"] = 1
+        cfg["study_goals"][0]["targetDate"] = "2026-12-15"
+        cfg["study_goals"][0]["bufferDays"] = 0
+        snap_behind = svc.build_study_goals_snapshot(
+            col=col,
+            cfg=cfg,
+            decks_list=decks_list,
+            day_boundary={"logicalDate": "2026-12-10"},
+            is_vacation_active=False,
+        )
+        p_behind = snap_behind["goals"][0]["pacing"]
+        self.assertEqual(p_behind["status"], "behind")
+        self.assertEqual(p_behind["suggestedNewPerDayTotal"], 3)
+        self.assertEqual(p_behind["currentNewPerDayTotal"], 1)

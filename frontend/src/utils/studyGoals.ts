@@ -373,6 +373,7 @@ export function computeOfflineStudyGoalsSnapshot(
 
         if (unseenNew === 0) {
           status = 'completed';
+          suggestedNewPerDay = 0;
         } else if (daysLeft <= 0) {
           status = 'passed';
           projectedShortfall = unseenNew;
@@ -414,15 +415,18 @@ export function computeOfflineStudyGoalsSnapshot(
     const unseenNew = deckPacings.reduce((s, d) => s + d.unseenNew, 0);
     const studiedCount = deckPacings.reduce((s, d) => s + d.studiedCount, 0);
     const studiedPct = activeTotal > 0 ? Math.round((studiedCount / activeTotal) * 100) : 0;
-    const currentNewPerDayTotal = deckPacings.reduce((s, d) => s + d.currentNewPerDay, 0);
+    const incompletePacings = deckPacings.filter((d) => d.unseenNew > 0);
+    const currentNewPerDayTotal = (
+      incompletePacings.length > 0 ? incompletePacings : deckPacings
+    ).reduce((s, d) => s + d.currentNewPerDay, 0);
     const projectedShortfall = deckPacings.reduce((s, d) => s + d.projectedShortfall, 0);
     const suggestedNewPerDayTotal =
       projectedShortfall > 0
-        ? deckPacings.reduce(
+        ? incompletePacings.reduce(
             (s, d) => s + Math.max(d.currentNewPerDay, d.suggestedNewPerDay),
             0
           )
-        : deckPacings.reduce((s, d) => s + d.suggestedNewPerDay, 0);
+        : incompletePacings.reduce((s, d) => s + d.suggestedNewPerDay, 0);
 
     let estimatedFinishDate: string | null = null;
     let aggDaysNeeded: number | null = unseenNew === 0 ? 0 : null;

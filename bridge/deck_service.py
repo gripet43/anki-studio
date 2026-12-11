@@ -2529,7 +2529,7 @@ class DeckService:
 
                 if uns_new == 0:
                     d_status = "completed"
-                    suggested_new = cur_new
+                    suggested_new = 0
                     shortfall = 0
                     days_needed: Optional[int] = 0
                 elif days_left <= 0:
@@ -2571,15 +2571,18 @@ class DeckService:
             total_uns = sum(item["unseenNew"] for item in deck_pacings)
             total_studied = sum(item["studiedCount"] for item in deck_pacings)
             total_studied_pct = round((total_studied / total_act) * 100) if total_act > 0 else 0
-            cur_total = sum(item["currentNewPerDay"] for item in deck_pacings)
+            incomplete_pacings = [item for item in deck_pacings if item["unseenNew"] > 0]
+            cur_total = sum(
+                item["currentNewPerDay"] for item in (incomplete_pacings or deck_pacings)
+            )
             total_shortfall = sum(item["projectedShortfall"] for item in deck_pacings)
             if total_shortfall > 0:
                 sug_total = sum(
                     max(item["currentNewPerDay"], item["suggestedNewPerDay"])
-                    for item in deck_pacings
+                    for item in incomplete_pacings
                 )
             else:
-                sug_total = sum(item["suggestedNewPerDay"] for item in deck_pacings)
+                sug_total = sum(item["suggestedNewPerDay"] for item in incomplete_pacings)
 
             est_finish_str: Optional[str] = None
             agg_days_needed: Optional[int] = 0 if total_uns == 0 else None

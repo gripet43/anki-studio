@@ -726,3 +726,93 @@ test('DashboardView renders one-time study goal discovery dot and permanently di
     setAppState(prevState);
   }
 });
+
+test('completed bound decks do not inflate suggestedNewPerDayTotal or currentNewPerDayTotal', () => {
+  const buildDeck = (id: string, name: string, overrides: Partial<DeckItem>): DeckItem => ({
+    ...SAMPLE_DECKS[0],
+    id,
+    name,
+    fullName: name,
+    ...overrides,
+  });
+
+  const decks: DeckItem[] = [
+    ...Array.from({ length: 5 }, (_, i) =>
+      buildDeck(`done_${i}`, `已完成${i}`, {
+        totalCards: 200,
+        activeCards: 200,
+        unseenNewCards: 0,
+        options: { newPerDay: 100, reviewPerDay: 200, presetId: '1', presetName: 'Default' },
+      })
+    ),
+    buildDeck('rem_1', '未学1', {
+      totalCards: 100,
+      activeCards: 100,
+      unseenNewCards: 10,
+      options: { newPerDay: 100, reviewPerDay: 200, presetId: '1', presetName: 'Default' },
+    }),
+    buildDeck('rem_2', '未学2', {
+      totalCards: 100,
+      activeCards: 100,
+      unseenNewCards: 3,
+      options: { newPerDay: 100, reviewPerDay: 200, presetId: '1', presetName: 'Default' },
+    }),
+  ];
+
+  // 35 days left, 7 review buffer => 28 study days; 13 unseen across 2 incomplete decks => 1 + 1 = 2/day (not 502!)
+  const snap = computeOfflineStudyGoalsSnapshot(
+    [
+      {
+        id: 'final_exam',
+        title: '期末考试',
+        targetDate: '2027-01-14',
+        deckIds: decks.map((d) => d.id),
+        bufferDays: 7,
+        pinned: true,
+        archived: false,
+      },
+    ],
+    decks,
+    '2026-12-10'
+  );
+  const p = snap.goals[0].pacing;
+  equal(p.unseenNew, 13);
+  equal(p.suggestedNewPerDayTotal, 2, 'completed decks contribute 0 to suggestedNewPerDayTotal');
+  equal(p.currentNewPerDayTotal, 200, 'completed decks do not inflate active currentNewPerDayTotal');
+  equal(p.status, 'on_track');
+
+  // Mixed behind case: completed deck (100/day) must not leak into suggestedNewPerDayTotal when another deck is behind
+  const behindDecks: DeckItem[] = [
+    buildDeck('done_big', '已完成', {
+      totalCards: 300,
+      activeCards: 300,
+      unseenNewCards: 0,
+      options: { newPerDay: 100, reviewPerDay: 200, presetId: '1', presetName: 'Default' },
+    }),
+    buildDeck('behind_one', '落后牌组', {
+      totalCards: 100,
+      activeCards: 100,
+      unseenNewCards: 60,
+      options: { newPerDay: 5, reviewPerDay: 200, presetId: '2', presetName: 'Slow' },
+    }),
+  ];
+  const snapBehind = computeOfflineStudyGoalsSnapshot(
+    [
+      {
+        id: 'behind_goal',
+        title: '冲刺',
+        targetDate: '2026-12-20',
+        deckIds: ['done_big', 'behind_one'],
+        bufferDays: 0,
+        pinned: true,
+        archived: false,
+      },
+    ],
+    behindDecks,
+    '2026-12-10'
+  );
+  const pb = snapBehind.goals[0].pacing;
+  equal(pb.status, 'behind');
+  equal(pb.suggestedNewPerDayTotal, 6, 'ceil(60/10)=6 without leaking completed deck 100/day');
+  equal(pb.currentNewPerDayTotal, 5);
+});
