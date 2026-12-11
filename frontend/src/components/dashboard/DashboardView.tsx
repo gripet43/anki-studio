@@ -627,12 +627,14 @@ export const DashboardView: React.FC = () => {
               ) : null}
             </div>
           </div>
-          <GreetingVignette
-            accentColor={accentColor}
-            isDark={isDark}
-            syncing={isSyncPending}
-            allDone={!isInitialSyncing && totalPending === 0 && dashboard.todayStats.completed > 0}
-          />
+          {!(isVacationActive && !peekNormalDashboard) && (
+            <GreetingVignette
+              accentColor={accentColor}
+              isDark={isDark}
+              syncing={isSyncPending}
+              allDone={!isInitialSyncing && totalPending === 0 && dashboard.todayStats.completed > 0}
+            />
+          )}
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 shrink-0 ms-auto">
