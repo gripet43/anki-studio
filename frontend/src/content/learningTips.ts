@@ -184,6 +184,14 @@ export const LEARNING_TIPS: LearningTip[] = [
     },
   },
   {
+    id: 'batch-suspend-decks-and-library',
+    category: { zh: '功能提示', en: 'Studio Tips' },
+    text: {
+      zh: '牌组管理页悬浮或卡片库多选都能一键批量暂停与恢复，不必切回原生界面。',
+      en: 'Batch suspend or unsuspend whole decks in Decks or multi-selected cards in Library without leaving Studio.',
+    },
+  },
+  {
     id: 'example-sentence-context',
     category: { zh: '制卡原则', en: 'Card Making' },
     text: {
@@ -213,6 +221,14 @@ export const LEARNING_TIPS: LearningTip[] = [
     text: {
       zh: '用标签按场景或科目归类，通常比建几十层子牌组更好整理。',
       en: 'Group by topic or source with tags — it stays cleaner than nesting dozens of subdecks.',
+    },
+  },
+  {
+    id: 'review-scratchpad-canvas',
+    category: { zh: '功能提示', en: 'Studio Tips' },
+    text: {
+      zh: '复习时需要推导或默写生词，随时点顶栏画笔打开草稿纸，写完即关不打断节奏。',
+      en: 'Need to sketch a formula or spell a word? Open the transparent Scratchpad in the reviewer toolbar anytime.',
     },
   },
   {
@@ -253,6 +269,14 @@ export const LEARNING_TIPS: LearningTip[] = [
     text: {
       zh: '删掉永远答不对和一眼就会的卡，留好卡比留多卡重要。',
       en: 'Drop the never-right and the always-easy — good cards beat many cards.',
+    },
+  },
+  {
+    id: 'mcq-interactive-cards',
+    category: { zh: '功能提示', en: 'Studio Tips' },
+    text: {
+      zh: '新建卡片可选单选或多选模板，共享题库里的多选题也会自动识别并支持勾选作答。',
+      en: 'Create interactive Single or Multiple Choice cards — shared decks with multiple answers are auto-detected too.',
     },
   },
   {
@@ -309,6 +333,14 @@ export const LEARNING_TIPS: LearningTip[] = [
     text: {
       zh: '照抄原句记住的是句子，用自己的话复述才是理解。',
       en: 'Copying a sentence remembers the words — saying it in your own words remembers the idea.',
+    },
+  },
+  {
+    id: 'theme-and-illustrations-sync',
+    category: { zh: '功能提示', en: 'Studio Tips' },
+    text: {
+      zh: '在外观设置切换主题配色时，伴读小猫插画会随配色联动，也可随时开关。',
+      en: 'Switch accent themes in Appearance — companion cat illustrations adapt automatically or can be toggled off.',
     },
   },
   {

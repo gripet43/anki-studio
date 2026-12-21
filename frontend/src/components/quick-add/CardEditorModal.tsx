@@ -1498,6 +1498,7 @@ export const CardEditorModal: React.FC = () => {
               <Tooltip variant="compact" content={activePresetLabel} onlyWhenTruncated>
                 <button
                   type="button"
+                  data-guide-anchor="quickAdd.noteType"
                   onClick={() => {
                     if (!isEditMode) {
                       setNoteTypeDropdownOpen((prev) => !prev);

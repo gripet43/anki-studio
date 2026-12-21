@@ -1356,6 +1356,8 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
   const [quoteIdx, setQuoteIdx] = useState(0);
   const [exporting, setExporting] = useState(false);
   const exportingRef = useRef(false);
+  const [canvasReady, setCanvasReady] = useState(false);
+  const canvasReadyRef = useRef(false);
   const [localToast, setLocalToast] = useState<string | null>(null);
   const localToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isRtl = isRtlLanguage(resolvedLang);
@@ -1382,6 +1384,8 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
         localToastTimerRef.current = null;
       }
       setLocalToast(null);
+      canvasReadyRef.current = false;
+      setCanvasReady(false);
     }
     return () => {
       if (localToastTimerRef.current !== null) {
@@ -1514,53 +1518,86 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
 
   useEffect(() => {
     if (!open || !canvasRef.current) return;
-    const canvas = canvasRef.current;
-    const W = 1080;
-    const H = ratio === '3:4' ? 1440 : 1080;
-    if (canvas.width !== W || canvas.height !== H) {
-      canvas.width = W;
-      canvas.height = H;
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const isDark = resolvedTheme === 'dark';
-    const isTall = ratio === '3:4';
-    const scale = getAccentScale(accentColor, resolvedTheme);
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
 
-    if (cardStyle === 'ticket') {
-      renderTicketCanvas({
-        ctx,
-        W,
-        H,
-        isTall,
-        isDark,
-        isRtl,
-        scale,
-        metrics,
-        quote: currentQuote,
-        showProfile,
-        userDisplayName,
-        avatarImg: avatarImgRef.current,
-        cocoImg: cocoCelebrationRef.current,
-      });
+    const performDraw = () => {
+      if (cancelled || !canvasRef.current) return;
+      const canvas = canvasRef.current;
+      const W = 1080;
+      const H = ratio === '3:4' ? 1440 : 1080;
+      if (canvas.width !== W || canvas.height !== H) {
+        canvas.width = W;
+        canvas.height = H;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const isDark = resolvedTheme === 'dark';
+      const isTall = ratio === '3:4';
+      const scale = getAccentScale(accentColor, resolvedTheme);
+
+      if (cardStyle === 'ticket') {
+        renderTicketCanvas({
+          ctx,
+          W,
+          H,
+          isTall,
+          isDark,
+          isRtl,
+          scale,
+          metrics,
+          quote: currentQuote,
+          showProfile,
+          userDisplayName,
+          avatarImg: avatarImgRef.current,
+          cocoImg: cocoCelebrationRef.current,
+        });
+      } else {
+        renderPolaroidCanvas({
+          ctx,
+          W,
+          H,
+          isTall,
+          isDark,
+          isRtl,
+          lang: resolvedLang,
+          scale,
+          metrics,
+          quote: currentQuote,
+          showProfile,
+          userDisplayName,
+          avatarImg: avatarImgRef.current,
+          cocoImg: cocoTeaRef.current,
+        });
+      }
+      if (!canvasReadyRef.current) {
+        canvasReadyRef.current = true;
+        setCanvasReady(true);
+      }
+    };
+
+    // Defer heavy 1080x1440 Canvas drawing past the dialog's first paint (double-rAF on open)
+    // so clicking "Share Achievement" opens instantaneously with a smooth loading state instead of freezing.
+    if (typeof requestAnimationFrame === 'function') {
+      if (!canvasReadyRef.current) {
+        raf1 = requestAnimationFrame(() => {
+          raf2 = requestAnimationFrame(performDraw);
+        });
+      } else {
+        raf1 = requestAnimationFrame(performDraw);
+      }
     } else {
-      renderPolaroidCanvas({
-        ctx,
-        W,
-        H,
-        isTall,
-        isDark,
-        isRtl,
-        lang: resolvedLang,
-        scale,
-        metrics,
-        quote: currentQuote,
-        showProfile,
-        userDisplayName,
-        avatarImg: avatarImgRef.current,
-        cocoImg: cocoTeaRef.current,
-      });
+      performDraw();
     }
+
+    return () => {
+      cancelled = true;
+      if (typeof cancelAnimationFrame === 'function') {
+        if (raf1) cancelAnimationFrame(raf1);
+        if (raf2) cancelAnimationFrame(raf2);
+      }
+    };
   }, [
     open,
     cardStyle,
@@ -1716,13 +1753,37 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_248px] flex-1 min-h-0 overflow-y-auto modal-contain-scroll">
           {/* Left: Live 2x Canvas Preview Stage */}
           <div className="flex items-center justify-center p-5 sm:p-6 bg-[var(--bg-subtle)]/65 sm:border-e border-b sm:border-b-0 border-[var(--border-subtle)]">
-            <canvas
-              ref={canvasRef}
-              className="rounded-xl shadow-lg max-h-[64vh] max-w-full w-auto h-auto"
+            <div
+              className="relative flex items-center justify-center max-h-[64vh] max-w-full"
               style={{
                 aspectRatio: ratio === '3:4' ? '3 / 4' : '1 / 1',
+                height: 'min(64vh, 460px)',
               }}
-            />
+            >
+              <canvas
+                ref={canvasRef}
+                className={`rounded-xl shadow-lg w-full h-full object-contain transition-opacity duration-200 ${
+                  canvasReady ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+              <div
+                role="status"
+                aria-live="polite"
+                aria-busy={!canvasReady}
+                data-share-canvas-loading={canvasReady ? 'false' : 'true'}
+                className={`absolute inset-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-lg flex flex-col items-center justify-center gap-2.5 transition-opacity duration-200 ${
+                  canvasReady ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="w-5 h-5 rounded-full border-2 border-[var(--brand)]/20 border-t-[var(--brand)] motion-safe:animate-spin"
+                />
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                  {t('statsShareRenderingLabel')}
+                </span>
+              </div>
+            </div>
           </div>
 
           {/* Right: Inspector Controls & Export Actions */}
@@ -1845,7 +1906,7 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
             <div className="flex flex-col gap-2 pt-4 border-t border-[var(--border-subtle)]">
               <button
                 type="button"
-                disabled={exporting}
+                disabled={exporting || !canvasReady}
                 onClick={() => void handleCopyImage()}
                 className="btn-primary w-full !h-9 !rounded-xl !text-[12.5px] cursor-pointer"
               >
@@ -1853,7 +1914,7 @@ export const StatsShareCardModal: React.FC<StatsShareCardModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={exporting}
+                disabled={exporting || !canvasReady}
                 onClick={() => void handleDownload()}
                 className="btn-secondary w-full !h-9 !rounded-xl !text-[12.5px] cursor-pointer"
               >

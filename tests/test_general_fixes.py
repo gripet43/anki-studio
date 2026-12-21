@@ -942,7 +942,7 @@ class TestTrackASmartDarkModeCss(unittest.TestCase):
         front_css = build_card_css(css, "", scope=".anki-native-card-front", reveal_hidden=False)
 
         self.assertIn(".dark .anki-native-card{background:transparent;", back_css)
-        self.assertIn(".dark .anki-native-card > .card{background:transparent;color:var(--text-primary);}", back_css)
+        self.assertIn(".dark .anki-native-card > .card{background:transparent;", back_css)
         self.assertIn(".dark .anki-native-card .card{", back_css)
         self.assertIn("--paper-bg: #1c1c1e;", back_css)
         # 4 条等价夜色选择器去重折叠，且不混入正面作用域
@@ -974,14 +974,14 @@ class TestTrackASmartDarkModeCss(unittest.TestCase):
         # @charset 必须仍位于样式表开头
         self.assertTrue(scoped.startswith('@charset "UTF-8";'))
         preamble_idx = scoped.index(".dark .anki-native-card > .card{background:transparent;")
-        template_dark_card_idx = scoped.index(".dark .anki-native-card .card{")
+        template_dark_wrap_idx = scoped.index(".dark .anki-native-card .wrap{")
         self.assertLess(
             preamble_idx,
-            template_dark_card_idx,
-            "暗色基座必须排在模板夜色规则之前，确保模板显式定义的 #0f172a 胜出",
+            template_dark_wrap_idx,
+            "暗色基座必须排在模板夜色规则之前",
         )
         self.assertIn(".dark .anki-native-card .wrap{", scoped)
-        self.assertIn(".dark .anki-native-card > .card{ border-color: #334155; }", scoped)
+        self.assertIn(".dark .anki-native-card > .card{border-color: #334155;}", scoped)
         self.assertIn(".dark .anki-native-card .badge{", scoped)
         self.assertIn(".dark .anki-native-card > .card > .title{", scoped)
         self.assertIn("html:not(.dark) .anki-native-card .card{", scoped)
@@ -1005,7 +1005,7 @@ class TestTrackASmartDarkModeCss(unittest.TestCase):
         self.assertEqual(classify_card_css_dark_mode(basic_css), "basic")
         basic_scoped = build_card_css(basic_css, "")
         self.assertIn(".dark .anki-native-card{background:transparent;", basic_scoped)
-        self.assertIn(".dark .anki-native-card > .card{background:transparent;color:var(--text-primary);}", basic_scoped)
+        self.assertIn(".dark .anki-native-card > .card{background:transparent;", basic_scoped)
 
         builtin_cloze_css = """
         .card { font-family: arial; font-size: 20px; color: black; background-color: white; }
@@ -1023,12 +1023,15 @@ class TestTrackASmartDarkModeCss(unittest.TestCase):
             classify_card_css_dark_mode,
         )
 
-        # 1. 第三方浅色词典模板（无 nightMode）
+        # 1. 第三方浅色词典模板（无 nightMode）：§5.5 统一融合——撤除白纸框并智能适配子元素颜色
         collins_css = ".card { color: #686868; } .section { background: #fff; } .word { color: #222; }"
         self.assertEqual(classify_card_css_dark_mode(collins_css), "light-only")
-        self.assertNotIn(".dark .anki-native-card", build_card_css(collins_css, ""))
+        collins_scoped = build_card_css(collins_css, "")
+        self.assertIn(".dark .anki-native-card", collins_scoped)
+        self.assertIn(".dark .anki-native-card .section{background-color: transparent;}", collins_scoped)
+        self.assertIn(".dark .anki-native-card .word{color: var(--text-primary);}", collins_scoped)
 
-        # 2. 克隆 Cloze 改出来的第三方浅色模板：仅遗留 .nightMode .cloze，但正文硬编码黑字浅底
+        # 2. 克隆 Cloze 改出来的第三方浅色模板：成对声明 background+color 的局部容器保留原配
         cloned_cloze_legacy = """
         .card { color: black; background-color: white; }
         .cloze { color: blue; }
@@ -1037,18 +1040,53 @@ class TestTrackASmartDarkModeCss(unittest.TestCase):
         """
         self.assertEqual(classify_card_css_dark_mode(cloned_cloze_legacy), "light-only")
         cloned_scoped = build_card_css(cloned_cloze_legacy, "")
-        self.assertNotIn(".dark .anki-native-card", cloned_scoped)
+        self.assertIn(".dark .anki-native-card", cloned_scoped)
+        self.assertIn(".anki-native-card .meaning{color: #222; background: #f5f5f5;}", cloned_scoped)
 
-        # 3. 仅在注释或空块中提到 .nightMode，不误判为深色已适配
+        # 3. 仅在注释或空块中提到 .nightMode，分类器仍识别为 light-only，且裸黑字在深色下自动提亮
         commented_css = "/* .nightMode .card { background: #111; } */ .card { color: #333; } .box { color: #111; } .nightMode { }"
         self.assertEqual(classify_card_css_dark_mode(commented_css), "light-only")
-        self.assertNotIn(".dark .anki-native-card", build_card_css(commented_css, ""))
+        commented_scoped = build_card_css(commented_css, "")
+        self.assertIn(".dark .anki-native-card .box{color: var(--text-primary);}", commented_scoped)
 
         # 4. .card 使用 !important 或背景图时保守保留白纸兜底
         important_bg = ".card { color: black; background-color: white !important; }"
         self.assertEqual(classify_card_css_dark_mode(important_bg), "light-only")
         bg_image = ".card { color: black; background: url('_paper.png'); }"
         self.assertEqual(classify_card_css_dark_mode(bg_image), "light-only")
+
+    def test_inline_font_and_style_colors_adapt_hue_preserving_for_light_and_dark(self):
+        from anki_modern_os.bridge.media_utils import (
+            _contrast_ratio,
+            _parse_css_color_rgb,
+            sanitize_rendered_card_html,
+        )
+
+        # 1. Dark-designed deck with neon yellow <font> and pale cyan inline style
+        html_in = (
+            '<font color="#ffff00">Max Ernst</font>'
+            '<span style="color: #80ffff;">The baby looked very content</span>'
+            '<span style="background: #111; color: #ffff00;">Paired Badge</span>'
+            '<p style="color: #000000;">Bare Black</p>'
+        )
+        out = sanitize_rendered_card_html(html_in)
+        import re as _re
+
+        # Max Ernst: darkened for light mode (>= 4.5:1), keeps #ffff00 in dark mode
+        m_yellow = _re.search(r"--anki-fg-l:(#[0-9a-f]{6});--anki-fg-d:#ffff00;", out, _re.I)
+        self.assertIsNotNone(m_yellow, out)
+        self.assertGreaterEqual(_contrast_ratio(_parse_css_color_rgb(m_yellow.group(1)), (255, 255, 255)), 4.5)
+
+        # Pale cyan: darkened for light mode (>= 4.5:1), keeps #80ffff in dark mode
+        m_cyan = _re.search(r"--anki-fg-l:(#[0-9a-f]{6});--anki-fg-d:#80ffff;", out, _re.I)
+        self.assertIsNotNone(m_cyan, out)
+        self.assertGreaterEqual(_contrast_ratio(_parse_css_color_rgb(m_cyan.group(1)), (255, 255, 255)), 4.5)
+
+        # Paired badge with explicit background stays completely untouched
+        self.assertIn('style="background: #111; color: #ffff00;">Paired Badge</span>', out)
+
+        # Bare black rescued to var(--text-primary) in dark mode
+        self.assertIn("--anki-fg-l:#000000;--anki-fg-d:var(--text-primary);", out)
 
     def test_track_a_css_classifier_and_rewriter_edge_cases(self):
         from anki_modern_os.bridge.media_utils import (

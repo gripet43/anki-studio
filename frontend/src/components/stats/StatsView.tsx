@@ -1103,6 +1103,7 @@ export const StatsView: React.FC = () => {
             </fieldset>
             <button
               type="button"
+              data-guide-anchor="stats.shareBtn"
               onClick={() => {
                 appActions.trackFeature('share_card');
                 setShareModalOpen(true);

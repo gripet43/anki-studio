@@ -6,6 +6,34 @@
 
 ---
 
+## [v1.10.0] - 2026-12-21
+
+- **[Antigravity] GitHub Issue #18 拼写输入卡自动聚焦、长时间静置同步防卡顿与进度条 Coco 布局精修**（改 [`frontend/src/components/reviewer/SandboxCardFrame.tsx`](frontend/src/components/reviewer/SandboxCardFrame.tsx)、[`frontend/src/components/reviewer/ReviewerProgressBar.tsx`](frontend/src/components/reviewer/ReviewerProgressBar.tsx)、[`frontend/src/index.css`](frontend/src/index.css)、[`frontend/src/App.tsx`](frontend/src/App.tsx)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`__init__.py`](__init__.py)、[`bridge/router.py`](bridge/router.py)、[`config.md`](config.md)、全量 16 语种词典、[`tests/test_day_rollover.py`](tests/test_day_rollover.py) 与 [`tests/frontend/specs/sandboxCardFrame.spec.ts`](tests/frontend/specs/sandboxCardFrame.spec.ts)）：
+  - **拼写输入卡（`#typeans`）自动聚焦与引导文案修正**：复习进入含 `#typeans` 的拼写卡时自动聚焦输入框（`preventScroll: true`）并免点击直接键入；同步修正 16 语种图片遮挡制卡指引与拼写制卡提示文案。
+  - **长时间静置后点击同步卡顿修复**：同步与后台自动备份期间屏蔽主线程跨日检查、休假/安全票据对账及偏好读取/保存时的 `col.config` 读写（避免撞上 Anki 26 Rust `Collection` 独占锁），并通过首帧 `requestAnimationFrame` 让出绘制与 `QTimer.singleShot(0)` 异步派发原生同步，确保同步动画即时响应。
+  - **复习进度条 Coco 布局精修**：微调进度条奔跑小猫尺寸为 `38px × 24px` 并通过 `.reviewer-header:has([data-coco-runner="true"])` 留出顶栏底部间距，消除与顶栏按钮及标题的重叠。
+
+- **[Antigravity] v1.10「新版亮点 (What's New)」开屏引导升级与设置页细节收口**（改 [`frontend/src/utils/whatsNew.ts`](frontend/src/utils/whatsNew.ts)、[`frontend/src/components/common/ThemeIllustrations.tsx`](frontend/src/components/common/ThemeIllustrations.tsx)、[`frontend/src/components/settings/SettingsModal.tsx`](frontend/src/components/settings/SettingsModal.tsx)、[`frontend/src/index.css`](frontend/src/index.css)、全量 16 语种词典、[`tests/frontend/specs/whatsNew.spec.tsx`](tests/frontend/specs/whatsNew.spec.tsx) 与 [`tests/test_frontend_bundle.mjs`](tests/test_frontend_bundle.mjs)）：
+  - **v1.10 新版亮点弹窗**：将 `CURRENT_WHATS_NEW_ID` 升级为 `1.10-highlights`（展示版本 `v1.10`），4 页聚焦本次大版本核心更新：默认精排与跨端排版同步、进度条安静里程碑与全站手绘 Coco、侧边栏常用功能速查与聚光灯指引、双路独立音量与复习手感打磨。
+  - **设置页规范对齐**：将「兼容模式」从原生勾选框统一为全站胶囊开关（`.anki-switch`），并把 7 档卡片内容缩放分段条修复为单行等宽排布。
+
+- **[Antigravity] 复习进度条「安静里程碑（25%/50%/75%）」与全站 Coco 逐帧手绘 6 帧赛璐璐动画升级**（改 [`frontend/src/utils/reviewMilestones.ts`](frontend/src/utils/reviewMilestones.ts)、[`frontend/src/components/reviewer/ReviewerProgressBar.tsx`](frontend/src/components/reviewer/ReviewerProgressBar.tsx)、[`frontend/src/components/common/ThemeIllustrations.tsx`](frontend/src/components/common/ThemeIllustrations.tsx)、[`frontend/src/components/reviewer/ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`frontend/src/index.css`](frontend/src/index.css)、[`bridge/deck_service.py`](bridge/deck_service.py)、[`bridge/router.py`](bridge/router.py)、[`config.default.json`](config.default.json) 与 4-bit 精灵资源）：
+  - **进度条安静里程碑**：在进度条 25% / 50% / 75% 位置引入极轻节点与 580ms 漫步/冲刺小猫 Coco（严格基于真实已完成卡数单调去重触发，支持 `show_review_milestones` 全局偏好与禅模式静默，无连击/正确率说教）。
+  - **全站逐帧手绘 6 帧精灵升级**：为复习页双角（`wave` / `pat` / `doze` 与 `sprout` / `tail`）、进度条 Coco（修长猫科 `idle` / `walk` / `sprint`）、复习完成页起跳庆祝、首页书桌嫩芽（常规/下班）及下班茶气星光统一换装 4-bit indexed-alpha 逐帧手绘精灵；双角与进度条精灵采用预挂载叠层切换避免 `mask-image` 解码闪白，并加高深色模式隐藏选择器优先级防止叠影。
+  - **体验与交互打磨**：补充学习提示音音量 60% 默认值与双路独立音量调节条、复习页滑动手势反馈、新卡片标签右上角定位、卡片排版自定义（字族/行距/对齐，通过 `col.config` 跨端同步）、常用功能速查（`?`）引导，以及统计页成就分享卡片导出加载提示与全量 16 语种文案对齐。
+
+- **[Antigravity] 桌面端全面对齐移动端 Studio Cards §5.5「默认模式 / 兼容模式」双轨策略、Track A 内外联保色相双主题适配与 70% 最小缩放下限**（改 [`bridge/media_utils.py`](bridge/media_utils.py)、[`bridge/deck_service.py`](bridge/deck_service.py)、[`bridge/router.py`](bridge/router.py)、[`config.default.json`](config.default.json)、[`frontend/src/bridge/pycmd.ts`](frontend/src/bridge/pycmd.ts)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/index.css`](frontend/src/index.css)、[`SettingsModal.tsx`](frontend/src/components/settings/SettingsModal.tsx)、[`ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、全量 16 语种词典、[`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) 及 Python 单测）：
+  - **全量切换默认模式（Track A）+ 一次性迁移**：新老用户通过 `render_mode_v2_migrated` 一次性平滑切入新版默认精排模式（`compatMode: false`），用户后续手动切换「兼容模式」后永久记住选择；复杂脚本、`{{type:}}`、加密卡仍由 `needsSandbox` 自动兜底走沙盒。
+  - **移植 §5.5 Track A 视觉融合 CSS + 内联颜色双主题适配引擎**：取消 `.anki-native-card` 深色白纸内框，根背景与根字色成对归一为 `transparent` + `var(--text-primary)`；`<style>` 子元素规则与 HTML 内联 `<font color>` / `style="color:"` 均按「成对容器保留 / 灰阶极端字兜底 / 语义强调色保色相调明度（浅色 ≥ 4.8:1、深色 ≥ 4.6:1）/ 未配字色白底剥离」智能适配，并补上 `<picture><source srcset>` 媒体路径重写。
+  - **缩放下限降至 70%**：`REVIEW_CONTENT_SCALES` 扩充至 `70 / 80 / 90 / 100 / 115 / 130 / 150`，同步对齐移动端 Studio Cards `70%` 最小缩放。
+  - **16 语种兼容模式说明**：在设置页与复习顶栏 `Aa` 面板补充 `compatModeSub` 清晰说明（「保留卡片原有样式与脚本，兼容复杂模板」），与移动端完全统一。
+
+- **[Antigravity] 真实牌组兼容性 4 项修复（拼写对比自动沙盒、媒体 `%20` 路径双解码、首屏队列字节预算截断与深色 Pygments 代码块对比度）**（改 [`bridge/review_service.py`](bridge/review_service.py)、[`bridge/media_utils.py`](bridge/media_utils.py)、[`frontend/src/index.css`](frontend/src/index.css) 并重建 `web/`）：
+  - **`{{type:}}` 自动进沙盒**：`needs_sandbox` 新增 `[[type:` 检测，确保无脚本的拼写核对卡默认切入 Track B 沙盒呈现 `#typeans` 输入框与 diff 比对。
+  - **字面 `%XX` 媒体文件名防双解码**：新增 `_resolve_media_filename`，先核对 `media_dir` 原始路径是否存在，存在时保留原名（将 `%` 编为 `%25`），不存在再回退 `unquote`，修复含 `%20` 文件名加载 404。
+  - **首屏队列字节预算与去重**：`_serialize_cids_batch` 在首屏分片下增加 `1 MB` 软预算截断，超预算卡片自动转入 `remainingCardIds` 后台拉取；非遮挡长卡的 `frontAnswerHtml` 与 `frontHtml` 一致时不再重复下发。
+  - **深色 Pygments 代码块对比度守卫**：为 `.dark .anki-native-card` 下的 `.highlighttable` / `.highlight` / `.codehilite` / `.linenodiv` 强制暗色代码底色与高对比前景字，解决浅色内联背景配浅灰字不可读问题。
+
 ## [v1.9.1] - 2026-12-02
 
 - **[Antigravity] 补齐「草稿纸（`scratchpad`）」与「成就分享卡片（`share_card`）」匿名功能埋点并同步统计看板**（改 [`frontend/src/components/reviewer/ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`frontend/src/components/stats/StatsView.tsx`](frontend/src/components/stats/StatsView.tsx) 与 [`scripts/analytics-worker/worker.js`](scripts/analytics-worker/worker.js)）：

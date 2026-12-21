@@ -315,14 +315,16 @@ class DeckService:
 
     @classmethod
     def _resolve_compat_mode(cls, cfg: Dict[str, Any]) -> bool:
-        """Resolves global native-parity sandbox compatibility mode.
+        """Resolves global sandbox compatibility mode (aligned with Studio Cards §5.5).
 
-        Explicit ``card_render_mode`` (`"native"` | `"minimal"`) is authoritative so users who
-        opt out into minimal Studio typography stay opted out across restarts; legacy configs saved
-        before ``card_render_mode`` existed smoothly upgrade to native-parity rendering (`True`).
+        Track A (Default Mode, ``False``) is the default for all new and upgraded users via a
+        one-time ``render_mode_v2_migrated`` transition; once migrated (or explicitly toggled),
+        the user's manual choice is permanently respected.
         """
         if not isinstance(cfg, dict):
-            return True
+            return False
+        if not cls._coerce_bool(cfg.get("render_mode_v2_migrated"), False):
+            return False
         raw_mode = str(cfg.get("card_render_mode") or "").strip().lower()
         if raw_mode == "minimal":
             return False
@@ -330,9 +332,7 @@ class DeckService:
             return True
         if cls._coerce_bool(cfg.get("compat_mode"), False):
             return True
-        if [str(x).strip() for x in (cfg.get("sandbox_notetype_ids") or []) if str(x).strip()]:
-            return True
-        return True
+        return False
 
     @classmethod
     def _normalize_review_audio_prefs(cls, cfg: Dict[str, Any]) -> Tuple[bool, bool]:
@@ -399,8 +399,77 @@ class DeckService:
             raw_scale = int(cfg.get("review_content_scale", 100))
         except (TypeError, ValueError):
             raw_scale = 100
-        review_content_scale = raw_scale if raw_scale in (90, 100, 115, 130, 150) else 100
+        review_content_scale = raw_scale if raw_scale in (70, 80, 90, 100, 115, 130, 150) else 100
         return review_stage_width, review_content_scale
+
+    TYPOGRAPHY_COL_CONFIG_KEY = "studio_typography_prefs_v1"
+    VALID_FONT_FAMILIES = ("default", "sans", "serif", "mono")
+    VALID_LINE_HEIGHTS = ("compact", "normal", "relaxed")
+    VALID_TEXT_ALIGNS = ("auto", "left", "center")
+
+    @classmethod
+    def _normalize_review_typography_prefs(
+        cls, cfg: Dict[str, Any], col: Any = None
+    ) -> Tuple[str, str, str]:
+        """Normalizes typography preferences and merges newer cross-device col.config values."""
+        cfg_dict = cfg if isinstance(cfg, dict) else {}
+        raw_ff = str(cfg_dict.get("review_font_family") or "default").strip().lower()
+        raw_lh = str(cfg_dict.get("review_line_height") or "normal").strip().lower()
+        raw_ta = str(cfg_dict.get("review_text_align") or "auto").strip().lower()
+        ff = raw_ff if raw_ff in cls.VALID_FONT_FAMILIES else "default"
+        lh = raw_lh if raw_lh in cls.VALID_LINE_HEIGHTS else "normal"
+        ta = raw_ta if raw_ta in cls.VALID_TEXT_ALIGNS else "auto"
+        try:
+            local_ts = int(cfg_dict.get("review_typography_updated_at") or 0)
+        except (TypeError, ValueError):
+            local_ts = 0
+
+        if col is not None and hasattr(col, "get_config"):
+            try:
+                synced = col.get_config(cls.TYPOGRAPHY_COL_CONFIG_KEY, None)
+                if isinstance(synced, dict):
+                    try:
+                        remote_ts = int(synced.get("updatedAt") or 0)
+                    except (TypeError, ValueError):
+                        remote_ts = 0
+                    if remote_ts >= local_ts:
+                        r_ff = str(synced.get("fontFamily") or "").strip().lower()
+                        r_lh = str(synced.get("lineHeight") or "").strip().lower()
+                        r_ta = str(synced.get("textAlign") or "").strip().lower()
+                        if r_ff in cls.VALID_FONT_FAMILIES:
+                            ff = r_ff
+                        if r_lh in cls.VALID_LINE_HEIGHTS:
+                            lh = r_lh
+                        if r_ta in cls.VALID_TEXT_ALIGNS:
+                            ta = r_ta
+            except Exception:
+                pass
+        return ff, lh, ta
+
+    @classmethod
+    def write_typography_to_col_config(
+        cls,
+        col: Any,
+        font_family: str,
+        line_height: str,
+        text_align: str,
+        updated_at_ms: int,
+    ) -> None:
+        """Persists cross-device typography preferences to col.config via official Anki API."""
+        if col is None or not hasattr(col, "set_config"):
+            return
+        try:
+            col.set_config(
+                cls.TYPOGRAPHY_COL_CONFIG_KEY,
+                {
+                    "fontFamily": font_family if font_family in cls.VALID_FONT_FAMILIES else "default",
+                    "lineHeight": line_height if line_height in cls.VALID_LINE_HEIGHTS else "normal",
+                    "textAlign": text_align if text_align in cls.VALID_TEXT_ALIGNS else "auto",
+                    "updatedAt": int(updated_at_ms),
+                },
+            )
+        except Exception:
+            pass
 
     @staticmethod
     def _normalize_review_dock_position(cfg: Dict[str, Any]) -> str:
@@ -809,6 +878,9 @@ class DeckService:
                     except Exception:
                         pass
             review_stage_width, review_content_scale = self._normalize_review_display_prefs(cfg)
+            review_font_family, review_line_height, review_text_align = (
+                self._normalize_review_typography_prefs(cfg, col=col)
+            )
             review_dock_position = self._normalize_review_dock_position(cfg)
             auto_play_front_audio, auto_play_back_audio = self._normalize_review_audio_prefs(cfg)
             zen_sound_enabled, zen_sfx_volume, zen_ambience_volume, zen_ambience = (
@@ -855,6 +927,9 @@ class DeckService:
                     "cardAudioVolume": self._normalize_audio_volume_prefs(cfg)[0],
                     "reviewStageWidth": review_stage_width,
                     "reviewContentScale": review_content_scale,
+                    "reviewFontFamily": review_font_family,
+                    "reviewLineHeight": review_line_height,
+                    "reviewTextAlign": review_text_align,
                     "reviewDockPosition": review_dock_position,
                     "reviewSwipeGestures": self._resolve_review_swipe_gestures(cfg),
                     "reviewSwipeLeftAction": self._normalize_review_swipe_actions(cfg)[0],
@@ -865,6 +940,9 @@ class DeckService:
                     "showReviewRatingToast": self._coerce_bool(
                         cfg.get("show_review_rating_toast", True), True
                     ),
+                    "showReviewMilestones": self._coerce_bool(
+                        cfg.get("show_review_milestones", True), True
+                    ),
                     "zenSoundEnabled": zen_sound_enabled,
                     "zenSfxVolume": zen_sfx_volume,
                     "zenAmbienceVolume": zen_ambience_volume,
@@ -872,6 +950,7 @@ class DeckService:
                     "supportPrompt": self._normalize_support_prompt(cfg),
                     "lastSeenWhatsNewId": self._normalize_whats_new_id(cfg),
                     "onboardingCompletedId": self._normalize_onboarding_id(cfg),
+                    "quickGuideSeen": self._coerce_bool(cfg.get("quick_guide_seen", False), False),
                     "studyGoalHintSeen": self._resolve_study_goal_hint_seen(cfg),
                     "debugMode": bool(cfg.get("debug_mode", False)),
                 },
@@ -3704,6 +3783,9 @@ class DeckService:
                 "showReviewRatingToast": cls._coerce_bool(
                     cfg.get("show_review_rating_toast", True), True
                 ),
+                "showReviewMilestones": cls._coerce_bool(
+                    cfg.get("show_review_milestones", True), True
+                ),
                 "zenSoundEnabled": cls._normalize_zen_audio_prefs(cfg)[0],
                 "zenSfxVolume": cls._normalize_zen_audio_prefs(cfg)[1],
                 "zenAmbienceVolume": cls._normalize_zen_audio_prefs(cfg)[2],
@@ -3711,6 +3793,7 @@ class DeckService:
                 "supportPrompt": cls._normalize_support_prompt(cfg),
                 "lastSeenWhatsNewId": cls._normalize_whats_new_id(cfg),
                 "onboardingCompletedId": cls._normalize_onboarding_id(cfg),
+                "quickGuideSeen": cls._coerce_bool(cfg.get("quick_guide_seen", False), False),
                 "studyGoalHintSeen": cls._resolve_study_goal_hint_seen(cfg),
                 "debugMode": bool(cfg.get("debug_mode", False)),
             },

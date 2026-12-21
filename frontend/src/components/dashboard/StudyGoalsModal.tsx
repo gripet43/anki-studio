@@ -1439,6 +1439,7 @@ export const StudyGoalsModal: React.FC = () => {
                   <input
                     ref={nameInputRef}
                     id={nameInputId}
+                    data-guide-anchor="goals.formInput"
                     name="goal_title"
                     type="text"
                     maxLength={MAX_STUDY_GOAL_TITLE_LEN}

@@ -20,6 +20,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
+  CustomStudyIcon,
   PlayTriangleIcon,
 } from '../common/Icons';
 
@@ -408,10 +409,7 @@ export const DecksView: React.FC = () => {
             onClick={() => appActions.openCustomStudyModal('mistakes')}
             className="btn-secondary !h-10 !px-4 flex items-center gap-1.5"
           >
-            <svg className="w-3.5 h-3.5 text-[var(--brand-text)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="10" />
-              <circle cx="12" cy="12" r="4" />
-            </svg>
+            <CustomStudyIcon className="w-3.5 h-3.5 text-[var(--brand-text)]" strokeWidth={2.1} />
             <span>{t('customStudyEntryBtn')}</span>
           </button>
 
@@ -559,7 +557,7 @@ export const DecksView: React.FC = () => {
               </div>
             ))
           ) : (
-            visibleDecks.map((deck) => {
+            visibleDecks.map((deck, idx) => {
               const hasChildren =
                 deck.childrenCount > 0 ||
                 decks.some((c) => c.parentId === deck.id || c.fullName.startsWith(`${deck.fullName}::`));
@@ -797,7 +795,7 @@ export const DecksView: React.FC = () => {
                       </div>
                     ) : (
                       <>
-                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150">
+                        <div className="deck-row-actions flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150">
                           {deck.totalCards > 0 && (
                             <Tooltip
                               variant="compact"
@@ -811,6 +809,7 @@ export const DecksView: React.FC = () => {
                             >
                               <button
                                 type="button"
+                                data-guide-anchor={idx === 0 ? 'decks.firstRow.suspend' : undefined}
                                 onClick={() => {
                                   setDeletingDeckId(null);
                                   setSuspendingDeckId(deck.id);

@@ -10,7 +10,7 @@
 
 Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，参考 Apple HIG、Linear、Radix Colors 与 Material 3 Dark Theme 的工程实践：
 
-1. **安静优先（Calm First）**：界面服务于每日复习专注力，拒绝游戏化噪音、夸张动效和高饱和霓虹色。
+1. **安静优先（Calm First）与微里程碑边界**：界面服务于每日复习专注力，拒绝数值焦虑、高饱和霓虹色与“答对连击（Combo）/答错惩罚”等干扰 FSRS 诚实评分的游戏化噪音；常规复习进度条支持克制的阶段里程碑微印章（`25% / 50% / 75%`，按本轮完成进度自适应触发，零常驻 `transform`、离场纯透明、尊重 `prefers-reduced-motion` 并可一键关闭，禅模式始终免疫）。
 2. **默认纯净画布，伴读插画可开关**：官方默认强调色 `indigo`（经典蓝）保持**纯中性极简画布**，其余 7 套强调色各自绑定一套低干扰轻纸感底色；全套 8 种配色均默认开启统一伴读小猫插画（可在「设置 → 外观」中随时一键关闭）。
 3. **语义原生与桌面手感**：优先使用原生 Web 语义控件（`<dialog>`、`<fieldset>`、`<details>`、`<input type="range">`、`role="tablist"`），适配 macOS / Windows / Linux 快捷键、窗口拖拽与 RTL 阅读方向。
 4. **内容与界面隔离**：界面主题绝不污染用户的 Anki 笔记内容（如表格内联样式），也不破坏第三方复杂卡片模板的原生排版。
@@ -68,15 +68,15 @@ Anki Studio 定位为**安静、克制、桌面级沉浸式学习工作区**，�
    - [`frontend/src/assets/illustrations/greeting/greeting-unified-2x.png`](../frontend/src/assets/illustrations/greeting/greeting-unified-2x.png)
    - [`frontend/src/assets/illustrations/celebration/celebration-unified-2x.png`](../frontend/src/assets/illustrations/celebration/celebration-unified-2x.png)
 2. **四大不可动摇的角色特征（正例）**：
-   - **画风**：稚拙手绘黑色记号笔/针管笔简笔线稿（David Shrigley 风格），线条略带手作质朴感、留白克制、轮廓简练（绝非圆润光滑的二次元矢量插画）。**毛发清爽原则**：猫身体内部保持干净纯白留白（**禁止**在额头、胸口、肚皮、四肢内部画杂乱的短毛碎线/排线造成“脏感”），仅在外轮廓的头顶、脸颊与尾巴保留少量轻巧的小毛簇以体现呆萌特色。
-   - **眼镜**：**超大细线圆框眼镜，镜框宽度明显大于猫脸两颊**；镜腿简短平直或微倾（**禁止**画成艺术花体/卷曲打结镜腿）。
-   - **眼睛与鼻子**：极小实心黑豆豆眼（打盹/闭眼态用极简微弯或平直线）+ 极小黑点/短横鼻头。
+   - **画风**：稚拙手绘黑色针管笔/细记号笔简笔插画（带独立绘本与轻度 David Shrigley 手作质感），线条自然微抖、克制留白、**严禁**光滑圆润的商业矢量/二次元萌宠画风。**毛发清爽原则**：猫身体与耳廓内部保持干净纯白留白（**禁止**在耳内、额头、胸口、肚皮、四肢内部画杂乱短毛碎线造成“脏感”）；**耳朵必须是干净利落的尖三角耳（禁止锯齿炸毛耳）**，仅在两耳之间的头顶正中保留 2–3 撮极轻巧的小呆毛，脸颊与身体轮廓简洁顺滑。
+   - **眼镜**：**超大细线圆框眼镜，镜框占满脸部且略宽于两颊**；两侧细镜腿略微向外上扬并在末端带极简小弯钩（参考 `greeting-unified-2x.png` 与 `zen-sound-unified-2x.png`，禁止画成生硬直棍或花体卷曲）。
+   - **眼睛与鼻子**：极小实心黑豆豆眼（绝非大椭圆卡通眼）+ 极小黑点/短横鼻头（绝非大黑实心三角鼻）+ 两颊各 2–3 根细短手绘胡须。
    - **嘴巴（最高红线）**：**始终保持呆萌、不笑的倒 V 形小嘴（`^`）**。哪怕在庆祝、禅修、喝茶场景下，Coco 也靠动作和道具表达情绪，面部维持标志性的冷幽默呆萌表情。
 3. **严格禁止的反例（一票否决）**：
    - **严禁笑脸嘴**：禁止出现 `ω` / `w` / 上扬弧线微笑嘴、张嘴大笑或吐舌。
-   - **严禁画风漂移**：禁止画成日系萌宠、毛茸茸大蓬松尾巴、大实心三角鼻、腮红或粗细变化剧烈的卡通矢量画。
+   - **严禁两个极端跑偏**：一禁“炸毛脏感”（禁止尖刺锯齿状炸毛耳、耳内杂乱短线、全身毛躁排线）；二禁“光滑矢量萌宠”（禁止圆滑无手作感的矢量粗细线、大椭圆动漫眼、大黑三角鼻、腮红、项圈或任何文字署名）。
 4. **标准提示词锚点（生成新场景时必须沿用）**：
-   > Naive minimalist black felt-tip ink doodle on pure white background, David Shrigley-inspired scruffy hand-drawn cat named Coco with slightly messy short fur and spiky ears, wearing oversized thin round wire-frame glasses wider than its cheeks with simple straight arms, tiny solid black dot eyes, tiny dot nose, and a deadpan unsmiling inverted-V (`^`) mouth. Strictly NO smiling `w` or `ω` mouth, NO anime/kawaii style, NO curled glasses arms, NO shading, NO gray tones, pure black ink lines only.
+   > Naive minimalist hand-drawn black fine-liner ink doodle on a pure solid #FFFFFF white background, indie picture-book / light David Shrigley editorial sketch style with organic slightly imperfect thin black ink lines (NOT slick smooth vector art, NOT kawaii anime). The cat Coco has clean pointed triangular ears with smooth outer edges and nearly empty white interiors (NO spiky jagged ears), just 2–3 tiny delicate fur tufts right on top of the head between the ears, clean uncluttered smooth body outline with pure white empty interior (NO scruffy messy fur or hatch lines), wearing oversized thin round wire-frame glasses slightly wider than the cheeks with thin arms angled slightly outward with tiny hooked tips, tiny solid black dot eyes, a tiny dot nose, 2–3 short whiskers per cheek, and a deadpan unsmiling inverted-V (`^`) mouth. Subtle sparse tiny hand-drawn dots/stars around the scene. Pure black ink on pure white only, NO text, NO collar, NO shading, NO gray tones, NO smiling mouth.
 5. **验收与资源管线规范**：
    - 生成后**必须视觉逐张复核**嘴巴、眼镜比例与画风，确认零笑脸、零跑偏后再入库。
    - 统一提取为纯黑透明 Alpha 蒙版，按 `1x`/`2x` 尺寸输出为 **4-bit 索引透明 PNG（ColorType 3，16 级 Alpha 调色板）**，禁止直接入库未经压缩的 32-bit RGBA 大图。
@@ -356,8 +356,8 @@ Windows 平台运行在 Qt6 WebEngine（Chromium ANGLE D3D11）之上，对 GPU 
 
 1. **事件目标防御**：严禁在 `frontend/src/utils/domTarget.ts` 之外直接调用 `.closest(`（Windows/WebView 下 `event.target` 可能是 `document` 或文本节点导致运行时崩溃）；统一使用 `getClosestFromTarget` 和 `isTypingTarget`。
 2. **第三方卡片模板与原生等价沙盒（Track B 默认）**：
-   - 复习模式（`ReviewerView` / `ZenReviewView`）、编辑器实时预览（`CardEditorModal`）与搜索预览（`CommandPaletteModal`）默认启用 **原生沙盒高保真引擎（`compatMode: true` / `cardRenderMode: "native"`）**，通过 `<SandboxCardFrame>` 在 `<iframe sandbox="allow-scripts">` 内完整还原 Anki 原生 `@font-face`、脚本、MathJax/KaTeX（含 `mhchem`）、`[[type:...]]` 与 TTS 音频，并可在显示设置中切换为「极简统一排版（`minimal`）」。
-   - `.anki-native-card` 与卡片库预览容器内的第三方 HTML 已通过 `index.css` 还原 `border-style: none` 和 `img, svg { display: inline-block }`，避免 Tailwind Preflight 破坏极简/静态模式下的词典与卡片模板样式。在非兼容模式（Track A）深色主题下，`build_card_css` 会按三档智能分级：显式声明 `.nightMode` / `.night_mode` / `.night-mode` 的模板（`dark-aware`）与仅含默认白底黑字根样式的极简模板（`basic`）自动撤除 `#ffffff` 白纸兜底并将夜色选择器接入宿主 `.dark`；未适配深色的硬编码浅色老模板（`light-only`）继续保留白纸兜底以保障对比度。
+   - 复习模式（`ReviewerView` / `ZenReviewView`）、编辑器实时预览（`CardEditorModal`）与搜索预览（`CommandPaletteModal`）已与移动端 Studio Cards §5.5 全面对齐双轨策略：默认启用 **默认精排模式（Track A，`compatMode: false` / `cardRenderMode: "minimal"`，通过 `render_mode_v2_migrated` 对新老用户执行一次性平滑迁移）**；遇到脚本、`[[type:...]]`、加密字段等复杂卡片自动升级至 **兼容模式（Track B，`<SandboxCardFrame>`）**，用户也可在设置页或复习顶栏 `Aa` 面板随时手动开启/关闭「兼容模式」。
+   - **Track A 视觉融合标准化（§5.5）**：`.anki-native-card` 取消深色白纸内框，根背景统一 `transparent`、根字色 `var(--text-primary)` 融入净白/暖纸/深色画布；`build_card_css` 内置子元素颜色分类适配引擎（成对 `background+color` 容器原样保留；未配背景的灰阶极端字自动映射语义色；高饱和学习强调色深色下保色相提亮至 WCAG ≥ 4.6:1；未配字色的纯白包裹层深色下自动剥离为 `transparent` / `var(--bg-subtle)`）。
    - **Track A 优先覆盖（内置选择题组件）**：Anki Studio 内置的单选/多选模板（`Anki Studio Single Choice` `1795790001` 与 `Anki Studio Multiple Choice` `1795790002`）默认绕过全局 `compatMode: true` 沙盒并走 `<McqReviewCard>` 原生 Track A 交互渲染（`.mcq-*` 语义样式与 `.reviewer-cta-recommended` 静止边框高亮，遵守 §5.4 防闪烁与逻辑方向约束），仅当用户在管理面板中把该模板显式加入 `sandboxNoteTypeIds` 时才回退至 Track B 沙盒。
 3. **笔记数据纯净**：
    - 富文本挖空序列化必须走 `serializeFromWysiwyg` 并保留 `innerHTML`，禁止退回 `textContent`。

@@ -38,20 +38,29 @@ from anki_modern_os.bridge.search_service import SearchService  # noqa: E402
 
 class TestNativeCardFidelity(unittest.TestCase):
     def test_compat_mode_migration_defaults_native_and_honors_minimal_opt_out(self) -> None:
-        self.assertTrue(DeckService._resolve_compat_mode({}))
-        self.assertTrue(DeckService._resolve_compat_mode({"compat_mode": False}))
-        self.assertTrue(
+        # §5.5 alignment: fresh & unmigrated legacy configs default to Track A (False)
+        self.assertFalse(DeckService._resolve_compat_mode({}))
+        self.assertFalse(DeckService._resolve_compat_mode({"compat_mode": False}))
+        self.assertFalse(
             DeckService._resolve_compat_mode(
                 {"compat_mode": True, "card_render_mode": "native"}
             )
         )
-        self.assertFalse(
+        # Once render_mode_v2_migrated is set, user's explicit choice is permanently respected
+        self.assertTrue(
             DeckService._resolve_compat_mode(
-                {"compat_mode": True, "card_render_mode": "minimal"}
+                {"compat_mode": True, "card_render_mode": "native", "render_mode_v2_migrated": True}
             )
         )
         self.assertFalse(
-            DeckService._resolve_compat_mode({"card_render_mode": "minimal"})
+            DeckService._resolve_compat_mode(
+                {"compat_mode": True, "card_render_mode": "minimal", "render_mode_v2_migrated": True}
+            )
+        )
+        self.assertFalse(
+            DeckService._resolve_compat_mode(
+                {"card_render_mode": "minimal", "render_mode_v2_migrated": True}
+            )
         )
 
     def test_save_preferences_persists_compat_mode_and_card_render_mode(self) -> None:
@@ -228,7 +237,35 @@ class TestNativeCardFidelity(unittest.TestCase):
             self.assertTrue(router.action_open_external_url({"url": "https://example.com"})["opened"])
             self.assertTrue(router.action_open_external_url({"url": "eudic://dict/hello"})["opened"])
             self.assertTrue(router.action_open_external_url({"url": "mailto:test@example.com"})["opened"])
-            self.assertEqual(len(opened_urls), 3)
+            self.assertTrue(
+                router.action_open_external_url(
+                    {"url": "obsidian://open?vault=default&file=Example.md"}
+                )["opened"]
+            )
+            self.assertTrue(
+                router.action_open_external_url({"url": "zotero://select/library/items/ABC123"})["opened"]
+            )
+            self.assertTrue(
+                router.action_open_external_url({"url": "notion://www.notion.so/page-123"})["opened"]
+            )
+            self.assertTrue(
+                router.action_open_external_url({"url": "logseq://graph/my-graph?page=Test"})["opened"]
+            )
+            self.assertEqual(len(opened_urls), 7)
+
+            # Custom user allowlist via config (while dangerous schemes remain hard-blocked)
+            cfg_router = BridgeRouter(
+                mw_getter=lambda: None,
+                config_getter=lambda: {
+                    "extra_allowed_url_schemes": ["raycast", "javascript", "file", "ms-msdt"]
+                },
+            )
+            self.assertTrue(
+                cfg_router.action_open_external_url({"url": "raycast://extensions/test"})["opened"]
+            )
+            self.assertFalse(
+                cfg_router.action_open_external_url({"url": "unlistedapp://open"})["opened"]
+            )
 
             for blocked in (
                 "javascript:alert(1)",
@@ -236,8 +273,9 @@ class TestNativeCardFidelity(unittest.TestCase):
                 "file:///etc/passwd",
                 "anki:card",
                 "vbscript:msgbox(1)",
+                "ms-msdt:/id/PCWDiagnostic",
             ):
-                res = router.action_open_external_url({"url": blocked})
+                res = cfg_router.action_open_external_url({"url": blocked})
                 self.assertFalse(res["opened"], f"Must block dangerous scheme: {blocked}")
 
     def test_render_editor_preview_uses_ephemeral_card_without_writing_db(self) -> None:

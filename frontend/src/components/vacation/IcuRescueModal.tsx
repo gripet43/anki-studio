@@ -187,6 +187,7 @@ export const IcuRescueModal: React.FC = () => {
             {/* Accessible 2-Tab Segmented Switcher */}
             <div
               role="tablist"
+              data-guide-anchor="rescue.panel"
               aria-label={t('backlogModalTitle')}
               {...({ focusgroup: 'tablist nomemory' } as any)}
               className="vacation-tablist"

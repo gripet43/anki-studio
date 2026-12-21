@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { DashboardTipLine } from './DashboardTipLine';
 import { HoverCard } from '../common/HoverCard';
-import { ZenModeIcon } from '../common/Icons';
+import { CustomStudyIcon, ZenModeIcon } from '../common/Icons';
 import {
   ChartTooltipContent,
   ChartTooltipPortal,
@@ -347,23 +347,7 @@ export const DashboardView: React.FC = () => {
         onClick={() => appActions.openCustomStudyModal('mistakes')}
         className={`btn-secondary hero-icon-btn bg-[var(--bg-card)]/90 text-[var(--text-secondary)] hover:text-[var(--brand-text)] shadow-2xs ${extraClass}`}
       >
-        <svg
-          className="w-4 h-4 shrink-0"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.85"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <line x1="4" y1="6" x2="20" y2="6" />
-          <circle cx="9" cy="6" r="2" />
-          <line x1="4" y1="12" x2="20" y2="12" />
-          <circle cx="15" cy="12" r="2" />
-          <line x1="4" y1="18" x2="20" y2="18" />
-          <circle cx="10" cy="18" r="2" />
-        </svg>
+        <CustomStudyIcon className="w-4 h-4" strokeWidth={1.9} />
       </button>
     </Tooltip>
   );

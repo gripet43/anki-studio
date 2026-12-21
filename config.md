@@ -38,13 +38,21 @@
   一般不需要手动修改。
 - `sidebar_collapsed`：`true` / `false`（默认 `false`）
   左侧主导航栏是否收起为紧凑图标栏（`72px`）。点击侧边栏顶部的缩放按钮或按 `Cmd+\`（Windows / Linux 为 `Ctrl+\`）后由界面自动保存。
-- `compat_mode`：`true` / `false`（默认 `true`）
-  全局原生沙盒兼容模式开关（`card_render_mode: "native"` 时启用）。开启后所有复习、预览与制卡场景统一在隔离 iframe 沙盒中以原生 Anki 模板渲染，保证任意 Anki 卡组开箱 100% 还原；用户也可在「设置 → 答题设置」或复习页显示浮层中随时切回「Studio 极简统一排版」（`"minimal"`）。
-- `card_render_mode`：`"native"` | `"minimal"`（默认 `"native"`）
-  显式记录当前卡片渲染策略：`"native"` 为原生保真沙盒渲染，`"minimal"` 为 Studio 极简统一排版。
+- `compat_mode`：`true` / `false`（默认 `false`）
+  全局原生沙盒兼容模式开关（`card_render_mode: "native"` 时启用）。默认关闭，采用新版「Studio 极简统一排版（Track A）」；开启后所有复习、预览与制卡场景统一在隔离 iframe 沙盒中以原生 Anki 模板渲染，保证复杂脚本 / 特殊模板开箱 100% 还原。历史版本用户升级后会通过 `render_mode_v2_migrated`（默认 `true`）一次性平滑迁移至默认精排模式，之后手动切换将永久记住选择。
+- `card_render_mode`：`"native"` | `"minimal"`（默认 `"minimal"`）
+  显式记录当前卡片渲染策略：`"minimal"` 为 Studio 极简统一排版，`"native"` 为原生保真沙盒渲染。
+- `render_mode_v2_migrated`：`true` / `false`（默认 `true`）
+  标记是否已完成向新版默认精排模式（Track A）的一次性迁移；内部状态字段，无需手动修改。
 - `sandbox_notetype_ids`：历史按卡型记录的兼容模式 ID 数组（保留用于向后兼容与升级迁移，一般不需要手动修改）。
 - `review_dock_position`：`"bottom"` | `"side"`（默认 `"bottom"`）
   学习页面操作栏位置。设为 `"side"` 时，控制区与评分按钮会固定在右侧栏，让左侧卡片阅读区域获得接近全屏高度的纵向阅读空间。
+- `review_font_family`：`"default"` | `"sans"` | `"serif"` | `"mono"`（默认 `"default"`）
+  学习卡片正文字体族覆盖（通过 `col.config` 跨端同步，仅在默认精排模式下生效）。
+- `review_line_height`：`"compact"` | `"normal"` | `"relaxed"`（默认 `"normal"`）
+  学习卡片正文行高档位（通过 `col.config` 跨端同步）。
+- `review_text_align`：`"auto"` | `"left"` | `"center"`（默认 `"auto"`）
+  学习卡片正文对齐方式（通过 `col.config` 跨端同步；`"auto"` 尊重卡片模板默认对齐）。
 - `review_swipe_gestures`：`"auto"` | `true` | `false`（默认 `"auto"`：macOS 默认开启，Windows / Linux 默认关闭，可在「设置 → 答题设置」手动开关）
   学习页面触控板双指滑动快捷手势开关（未翻面下拉翻面、翻面后左右滑动评分）。关闭后仅保留常规上下滚动与按钮/键盘操作。
 - `review_swipe_left_action` / `review_swipe_right_action`：`"again"` | `"hard"` | `"good"` | `"easy"`（默认左滑 `"again"`、右滑 `"good"`）
@@ -52,10 +60,11 @@
 - `mcq_shuffle_options`：`true` / `false`（默认 `true`）
   单选 / 多选题卡片复习时是否确定性随机打乱选项顺序（自动保护「以上皆是 / 以上均正确 / All of the above」等末尾固定项；可在「设置 → 答题设置」开关）。
 - `review_feedback_sound`：`true` / `false`（默认 `false`）
+  选择题作答后是否播放离线轻音效提示（默认关闭保持书房安静，可在「设置 → 答题设置」开启；禅模式静音态下始终静默）。
 - `card_audio_volume`：`0` ~ `100`（默认 `100`，控制卡片朗读音频播放音量）
 - `review_feedback_sound_volume`：`0` ~ `100`（默认 `60`，控制答对、答错及牌组完成学习提示音音量）
 - `show_review_rating_toast`：`true` / `false`（默认 `true`，控制普通复习模式下评分后是否显示顶部提示）
-  选择题作答后是否播放离线轻音效提示（默认关闭保持书房安静，可在「设置 → 答题设置」开启；禅模式静音态下始终静默）。
+- `show_review_milestones`：`true` / `false`（默认 `true`，控制普通复习进度条 25%/50%/75% 微里程碑节点与角落小猫 Coco 静默呼应；禅模式下始终静默）
 - `zen_sound_enabled`：`true` / `false`（默认 `true`）
   禅模式仪式与触感音效开关（燃香、颂钵、法鼓、和纸翻面与落卡声），与环境声景独立控制。
 - `zen_sfx_volume` / `zen_ambience_volume`：`0.0` ~ `1.0`（默认 `0.5`）
@@ -68,6 +77,8 @@
   最近一次查看的「新版亮点（What's New）」版本开屏弹窗 ID（全局配置，跨 Anki 用户档案共享）；首次启动或版本升级且该值不匹配当前亮点 ID 时自动展示一次，之后也可随时在「设置 → 关于」中手动重温。
 - `onboarding_completed_id`：`""`（默认空字符串）
   首次启动新手引导（First-Launch Onboarding）完成状态（全局配置，跨 Anki 用户档案共享）：`""` 表示未初始化的干净安装包、`"pending"` 表示全新安装待完成引导、`"legacy"` 表示由旧版本升级的存量用户自动免打扰豁免、`"v1"` 表示已完成引导；完成后也会同步写入当期 `last_seen_whats_new_id` 避免连续弹窗，并在「设置 → 关于」提供随时重温入口。
+- `quick_guide_seen`：`false`（默认 `false`）
+  侧边栏底部 `?`「常用功能速查」按钮的一次性红点提示是否已读（全局配置，跨 Anki 用户档案共享）；首次打开速查面板后自动置为 `true` 并永久隐藏红点。
 
 ## 匿名使用统计（可选）
 

@@ -25,6 +25,7 @@ export const Sidebar: React.FC = () => {
     showShortcutHints,
     debugModeUnlocked,
     settingsOpen,
+    quickGuideSeen,
   } = useAppStore();
 
   const t = (key: any, params?: Record<string, string | number>) =>
@@ -327,6 +328,46 @@ export const Sidebar: React.FC = () => {
             <span
               aria-hidden="true"
               className="absolute top-0.5 end-0.5 w-1.5 h-1.5 rounded-full bg-[var(--status-warning)]"
+            />
+          )}
+        </button>
+      </Tooltip>
+
+      {/* 3. 常用功能速查 (Quick Guide) */}
+      <Tooltip
+        variant="compact"
+        content={t('quickGuideTooltip')}
+        shortcut="?"
+        side={footerTooltipSide}
+      >
+        <button
+          type="button"
+          data-quick-guide-trigger="sidebar"
+          aria-label={t('quickGuideTitle')}
+          tabIndex={hasNativeFocusGroup ? undefined : activeToolbarIdx === 2 ? 0 : -1}
+          onFocus={() => setActiveToolbarIdx(2)}
+          onClick={() => appActions.openQuickGuide()}
+          className="sidebar-footer-tool-btn"
+        >
+          <svg
+            className="w-[15px] h-[15px] shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9.5" />
+            <path d="M9.4 9.5a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.6" />
+            <circle cx="12" cy="17.3" r="0.65" fill="currentColor" stroke="none" />
+          </svg>
+          {!quickGuideSeen && (
+            <span
+              data-quick-guide-dot="true"
+              aria-hidden="true"
+              className="absolute top-0.5 end-0.5 w-1.5 h-1.5 rounded-full bg-[var(--status-danger)]"
             />
           )}
         </button>

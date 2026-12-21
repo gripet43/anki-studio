@@ -9,6 +9,7 @@ import {
 import {
   buildSandboxSrcDoc,
   computeSandboxVhPx,
+  hasTypeAnsInput,
   normalizeSandboxHttpBaseUrl,
   sanitizeSandboxPreloadScripts,
   stabilizeSandboxInlineStyles,
@@ -1060,4 +1061,30 @@ test('parseBootNightParam extracts initial host night state from boot URL query 
   assert.equal(parseBootNightParam('?night=1'), true);
   assert.equal(parseBootNightParam('?accent=indigo&theme=auto'), null);
   assert.equal(parseBootNightParam(''), null);
+});
+
+test('type-in-the-answer (#typeans) detection and review auto-focus hook (GitHub #18)', () => {
+  assert.equal(hasTypeAnsInput('<div>Q</div><input id="typeans" type="text">'), true);
+  assert.equal(hasTypeAnsInput("<input type='text' id='typeans' />"), true);
+  assert.equal(hasTypeAnsInput('<div>No input here</div>'), false);
+  assert.equal(hasTypeAnsInput('<code id="typeans">not an input</code>'), false);
+  assert.equal(hasTypeAnsInput(''), false);
+
+  const reviewDoc = buildSandboxSrcDoc({
+    cardId: 'typeans-1',
+    initialBody: '<div>Spell it</div><input id="typeans" type="text" />',
+    cssText: '.card {}',
+    isDark: false,
+    initialZoom: 1,
+    initialIsFlipped: false,
+    isPreview: false,
+  });
+  assert.ok(
+    reviewDoc.includes('function focusTypeAnsInput()'),
+    'sandbox iframe must include focusTypeAnsInput helper'
+  );
+  assert.ok(
+    reviewDoc.includes("data.type === 'anki-sandbox-focus-typeans'"),
+    'sandbox iframe must handle anki-sandbox-focus-typeans message from parent'
+  );
 });

@@ -4,6 +4,11 @@ import { appActions, setAppState, useAppStore } from '../../stores/useAppStore';
 import { getClosestFromTarget, isTypingTarget } from '../../utils/domTarget';
 import { renderMathAndRichHtml } from '../../utils/mathRenderer';
 import { buildShuffledMcqOptions, evaluateMcqSelection } from '../../utils/mcq';
+import {
+  buildReviewTypographyOverrideCss,
+  resolveReviewFontFamilyCss,
+  resolveReviewLineHeightValue,
+} from '../../utils/cardTypography';
 import { McqReviewCard } from '../reviewer/McqReviewCard';
 import {
   resolveAutoPlayAudioFiles,
@@ -70,6 +75,9 @@ export const ZenReviewView: React.FC = () => {
     autoPlayBackAudio,
     reviewStageWidth,
     reviewContentScale,
+    reviewFontFamily,
+    reviewLineHeight,
+    reviewTextAlign,
     compatMode,
     sandboxNoteTypeIds,
     mcqShuffleOptions,
@@ -938,6 +946,29 @@ export const ZenReviewView: React.FC = () => {
       : 'max-w-[600px]';
 
   const scaleFactor = reviewContentScale / 100;
+  const resolvedCardFontFamily = resolveReviewFontFamilyCss(reviewFontFamily);
+  const resolvedCardLineHeight =
+    reviewLineHeight !== 'normal' ? resolveReviewLineHeightValue(reviewLineHeight) : undefined;
+  const trackATypographyCss = buildReviewTypographyOverrideCss({
+    scopeSelector: '.zen-typography-scope',
+    fontFamily: resolvedCardFontFamily,
+    lineHeight: resolvedCardLineHeight,
+    textAlign: reviewTextAlign,
+  });
+  const sandboxTypographyCss = buildReviewTypographyOverrideCss({
+    scopeSelector: '#qa',
+    fontFamily: resolvedCardFontFamily,
+    lineHeight: resolvedCardLineHeight,
+    textAlign: reviewTextAlign,
+  });
+  const mcqTypographyStyle: React.CSSProperties | undefined =
+    !resolvedCardFontFamily && !resolvedCardLineHeight && reviewTextAlign === 'auto'
+      ? undefined
+      : {
+          ...(resolvedCardFontFamily ? { fontFamily: resolvedCardFontFamily } : {}),
+          ...(resolvedCardLineHeight ? { lineHeight: resolvedCardLineHeight } : {}),
+          ...(reviewTextAlign !== 'auto' ? { textAlign: reviewTextAlign } : {}),
+        };
   const inlineImgMaxHeightPx = Math.round((isStageWidened ? 500 : 380) * scaleFactor);
   const inlineIoMaxHeightPx = Math.round((isStageWidened ? 560 : 420) * scaleFactor);
 
@@ -1199,6 +1230,7 @@ export const ZenReviewView: React.FC = () => {
                   onSelectOption={handleMcqSelectOption}
                   onConfirmMultiple={handleMcqConfirmMultiple}
                   scaleFactor={scaleFactor}
+                  typographyStyle={mcqTypographyStyle}
                   onImageZoom={(target) =>
                     setLightboxTarget({ mode: 'img', src: target.src, alt: target.alt || undefined })
                   }
@@ -1225,13 +1257,15 @@ export const ZenReviewView: React.FC = () => {
                   sandboxQuestionAudioFiles={currentCard.sandboxQuestionAudioFiles}
                   sandboxAnswerAudioFiles={currentCard.sandboxAnswerAudioFiles}
                   contentScale={scaleFactor}
+                  typographyCss={sandboxTypographyCss}
                   onImageZoom={(target) =>
                     setLightboxTarget({ mode: 'img', src: target.src, alt: target.alt })
                   }
                 />
               </div>
             ) : (
-              <>
+              <div className="zen-typography-scope">
+                {trackATypographyCss ? <style>{trackATypographyCss}</style> : null}
                 {!(isCardFlipped && currentCard.replaceFrontOnFlip) && (
                   <div className={`${isCardFlipped ? 'mb-7' : ''} select-text cursor-text selectable-text`}>
                     <div
@@ -1334,7 +1368,7 @@ export const ZenReviewView: React.FC = () => {
                   </div>
                   );
                 })()}
-              </>
+              </div>
             )}
           </article>
         </div>

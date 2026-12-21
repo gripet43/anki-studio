@@ -18,6 +18,7 @@ export interface McqReviewCardProps {
   onImageZoom?: (target: { src: string; alt: string }) => void;
   previewMode?: boolean;
   scaleFactor?: number;
+  typographyStyle?: React.CSSProperties;
 }
 
 export const McqReviewCard: React.FC<McqReviewCardProps> = ({
@@ -33,6 +34,7 @@ export const McqReviewCard: React.FC<McqReviewCardProps> = ({
   onImageZoom,
   previewMode = false,
   scaleFactor = 1,
+  typographyStyle,
 }) => {
   const t = useCallback(
     (key: string, params?: Record<string, string | number>) =>
@@ -99,14 +101,25 @@ export const McqReviewCard: React.FC<McqReviewCardProps> = ({
     [onImageZoom]
   );
 
-  const stemStyle =
-    scaleFactor !== 1 && !previewMode
-      ? { fontSize: `${Math.round(18 * scaleFactor * 10) / 10}px` }
-      : undefined;
+  const isScaled = scaleFactor !== 1 && !previewMode;
+  const scaledPx = (base: number) => `${Math.round(base * scaleFactor * 10) / 10}px`;
+  const stemStyle = isScaled ? { fontSize: scaledPx(18) } : undefined;
+  const optionStyle = isScaled ? { fontSize: scaledPx(15) } : undefined;
+  const badgeSizePx = Math.round(26 * Math.min(Math.max(scaleFactor, 0.8), 1.35));
+  const badgeStyle = isScaled
+    ? {
+        inlineSize: `${badgeSizePx}px`,
+        blockSize: `${badgeSizePx}px`,
+        fontSize: scaledPx(12),
+      }
+    : undefined;
+  const outcomeStyle = isScaled ? { fontSize: scaledPx(12.5) } : undefined;
+  const explanationStyle = isScaled ? { fontSize: scaledPx(14) } : undefined;
 
   return (
     <div
       className="mcq-card w-full select-text"
+      style={typographyStyle}
       data-mcq-mode={mcq.mode}
       data-mcq-submitted={submitted ? 'true' : 'false'}
     >
@@ -184,11 +197,14 @@ export const McqReviewCard: React.FC<McqReviewCardProps> = ({
               onClick={() => {
                 if (!submitted) onSelectOption(opt.index);
               }}
+              style={optionStyle}
               className={`mcq-option w-full text-start flex items-start gap-3 rounded-xl border ${
                 previewMode ? 'px-3 py-2 text-[13px]' : 'px-4 py-3 text-[15px]'
               } ${stateClass}`}
             >
-              <span className="mcq-badge shrink-0 mt-0.5">{letter}</span>
+              <span className="mcq-badge shrink-0 mt-0.5" style={badgeStyle}>
+                {letter}
+              </span>
 
               <span
                 className="mcq-option-body flex-1 min-w-0 leading-snug break-words"
@@ -288,18 +304,19 @@ export const McqReviewCard: React.FC<McqReviewCardProps> = ({
       {submitted && evaluation && (
         <div className="mt-4 space-y-3 ui-answer-reveal">
           <div
+            style={outcomeStyle}
             className={`mcq-outcome-banner px-3.5 py-2 rounded-xl border text-[12.5px] font-medium flex items-center justify-between gap-2 flex-wrap ${
               evaluation.isCorrect ? 'mcq-outcome-correct' : 'mcq-outcome-wrong'
             }`}
           >
             <span>
               {evaluation.isCorrect
-                ? t('mcqResultCorrect')
+                ? t('mcqResultCorrect', { rating: t('rateGood') })
                 : isDirectReveal
-                ? t('mcqResultRevealed')
+                ? t('mcqResultRevealed', { rating: t('rateAgain') })
                 : isMultiplePartialMiss
-                ? t('mcqResultIncomplete')
-                : t('mcqResultIncorrect')}
+                ? t('mcqResultIncomplete', { rating: t('rateAgain') })
+                : t('mcqResultIncorrect', { rating: t('rateAgain') })}
             </span>
             {!evaluation.isCorrect && (
               <span className="text-[11.5px] opacity-90">
@@ -318,6 +335,7 @@ export const McqReviewCard: React.FC<McqReviewCardProps> = ({
                 {t('mcqExplanationHeading')}
               </div>
               <div
+                style={explanationStyle}
                 className="rich-card-content text-[14px] leading-relaxed text-[var(--text-primary)] break-words"
                 onClick={handleRichContentClick}
                 dangerouslySetInnerHTML={{ __html: renderedExplanation }}

@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { callAnki, isAnkiNativeEnv, type SandboxFontSpec } from '../../bridge/pycmd';
-import { appActions } from '../../stores/useAppStore';
+import { appActions, getAppState } from '../../stores/useAppStore';
 import { KATEX_SANDBOX_LAYOUT_CSS } from '../../utils/katexSandboxCss';
 import { renderLatexForSandboxWithMeta, renderLatexInSandboxHtml } from '../../utils/mathRenderer';
 import { getSandboxPlayAudioFile } from '../../utils/reviewAudio';
@@ -190,6 +190,11 @@ export function computeSandboxClozeFallbackCss(cssText: string): string {
   }`;
 }
 
+export function hasTypeAnsInput(html: string | null | undefined): boolean {
+  if (!html) return false;
+  return /<input\b[^>]*\bid\s*=\s*["']typeans["']/i.test(html);
+}
+
 interface SandboxCardFrameProps {
   cardId: string;
   cardOrd?: number;
@@ -208,6 +213,7 @@ interface SandboxCardFrameProps {
   sandboxQuestionAudioFiles?: string[];
   sandboxAnswerAudioFiles?: string[];
   contentScale?: number;
+  typographyCss?: string;
   platform?: 'mac' | 'win' | 'linux';
   dir?: 'ltr' | 'rtl';
   variant?: 'review' | 'preview';
@@ -315,6 +321,7 @@ export interface BuildSandboxSrcDocParams {
   dir?: 'ltr' | 'rtl';
   variant?: 'review' | 'preview';
   needsMathJaxFallback?: boolean;
+  typographyCss?: string;
 }
 
 export function buildSandboxSrcDoc({
@@ -335,6 +342,7 @@ export function buildSandboxSrcDoc({
   dir,
   variant = 'review',
   needsMathJaxFallback = false,
+  typographyCss = '',
 }: BuildSandboxSrcDocParams): string {
   const safeVhPx =
     typeof initialVhPx === 'number' && Number.isFinite(initialVhPx) && initialVhPx > 0
@@ -1354,6 +1362,17 @@ ${preloadScriptTags}
 
   var sandboxIsFlipped = ${initialIsFlipped ? 'true' : 'false'};
 
+  function focusTypeAnsInput() {
+    if (IS_PREVIEW || sandboxIsFlipped) return;
+    var ta = document.getElementById('typeans');
+    if (!ta || ta.tagName !== 'INPUT' || ta.disabled || ta.readOnly) return;
+    try {
+      ta.focus({ preventScroll: true });
+    } catch (e) {
+      try { ta.focus(); } catch (e2) {}
+    }
+  }
+
   window.addEventListener('message', function(ev) {
     var data = ev.data;
     if (!data) return;
@@ -1409,15 +1428,24 @@ ${preloadScriptTags}
       runAnkiLifecycleHooks(qaCard);
       if (typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(function() {
+          focusTypeAnsInput();
           reportHeight('card');
-          setTimeout(function() { reportHeight('card'); }, 60);
+          setTimeout(function() {
+            focusTypeAnsInput();
+            reportHeight('card');
+          }, 60);
         });
       } else {
+        focusTypeAnsInput();
         reportHeight('card');
       }
       return;
     }
     if (data.cardId !== activeCardId) return;
+    if (data.type === 'anki-sandbox-focus-typeans') {
+      focusTypeAnsInput();
+      return;
+    }
     if (data.type === 'anki-sandbox-read-media-result') {
       var cb = data.reqId ? pendingMediaResolvers[data.reqId] : null;
       if (data.reqId) delete pendingMediaResolvers[data.reqId];
@@ -1516,6 +1544,20 @@ ${preloadScriptTags}
           setTimeout(function() { reportHeight('scale'); }, 60);
         });
       }
+      return;
+    }
+    if (data.type === 'anki-sandbox-typography') {
+      var typoEl = document.getElementById('anki-sandbox-typography-override');
+      if (!typoEl) {
+        typoEl = document.createElement('style');
+        typoEl.id = 'anki-sandbox-typography-override';
+        document.head.appendChild(typoEl);
+      }
+      typoEl.textContent = String(data.css || '');
+      requestAnimationFrame(function() {
+        reportHeight('typography');
+        setTimeout(function() { reportHeight('typography'); }, 60);
+      });
       return;
     }
     if (data.type !== 'anki-sandbox-flip') return;
@@ -1782,7 +1824,11 @@ ${preloadScriptTags}
           }
           return;
         }
-        if (/^(?:https?|mailto|eudic|plecoapi|goldendict|mkdictionaries|monokakido|yomichan):/i.test(rawHref)) {
+        if (/^(?:javascript|vbscript|data|file|anki|about|blob|chrome|edge|ms-msdt|shell|cmd|powershell|search-ms):/i.test(rawHref)) {
+          e.preventDefault();
+          return;
+        }
+        if (/^[a-z][a-z0-9+.-]{1,31}:/i.test(rawHref)) {
           e.preventDefault();
           parent.postMessage({
             type: 'anki-sandbox-open-url',
@@ -1790,10 +1836,6 @@ ${preloadScriptTags}
             frameId: FRAME_ID,
             url: rawHref
           }, '*');
-          return;
-        }
-        if (/^(?:javascript|vbscript|data|file|anki):/i.test(rawHref)) {
-          e.preventDefault();
           return;
         }
       }
@@ -1818,12 +1860,17 @@ ${preloadScriptTags}
       document.fonts.ready.then(function() { reportHeight('fonts'); }).catch(function() {});
     }
     reportHeight('init');
-    setTimeout(function() { reportHeight('init'); }, 80);
+    focusTypeAnsInput();
+    setTimeout(function() {
+      focusTypeAnsInput();
+      reportHeight('init');
+    }, 80);
     setTimeout(function() { reportHeight('init'); }, 250);
   });
 })();
 </script>
-${stabilizedHeadHtml ? `${stabilizedHeadHtml}\n` : ''}</head>
+${stabilizedHeadHtml ? `${stabilizedHeadHtml}\n` : ''}<style id="anki-sandbox-typography-override">${typographyCss || ''}</style>
+</head>
 <body class="${bodyClass}">
   <div id="qa">${stabilizedInitialBody}</div>
 </body>
@@ -1848,6 +1895,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   sandboxQuestionAudioFiles,
   sandboxAnswerAudioFiles,
   contentScale = 1,
+  typographyCss = '',
   platform,
   dir,
   variant = 'review',
@@ -1865,6 +1913,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   const latestMediaBaseRef = useRef<string | undefined>(mediaHttpBaseUrl);
   const latestSideHtmlRef = useRef<string>(currentSideHtml);
   const latestScaleRef = useRef<number>(contentScale);
+  const latestTypographyCssRef = useRef<string>(typographyCss);
   const latestFlippedRef = useRef<boolean>(isFlipped);
   const latestActionPropsRef = useRef({
     variant,
@@ -1885,6 +1934,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   latestMediaBaseRef.current = mediaHttpBaseUrl;
   latestSideHtmlRef.current = currentSideHtml;
   latestScaleRef.current = contentScale;
+  latestTypographyCssRef.current = typographyCss;
   latestFlippedRef.current = isFlipped;
   latestActionPropsRef.current = {
     variant,
@@ -1904,6 +1954,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
   const bakedSideHtmlRef = useRef<string>(currentSideHtml);
   const bakedFlippedRef = useRef<boolean>(isFlipped);
   const bakedScaleRef = useRef<number>(contentScale);
+  const bakedTypographyCssRef = useRef<string>(typographyCss);
   const bakedKatexFontsRef = useRef<string>(cachedSandboxKatexFontCss || '');
   const iframeLoadedRef = useRef<boolean>(false);
   const sentCustomFontKeysRef = useRef<Set<string>>(new Set());
@@ -1936,6 +1987,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
     bakedSideHtmlRef.current = latestSideHtmlRef.current;
     bakedFlippedRef.current = latestFlippedRef.current;
     bakedScaleRef.current = latestScaleRef.current;
+    bakedTypographyCssRef.current = latestTypographyCssRef.current;
     bakedKatexFontsRef.current = cachedSandboxKatexFontCss || '';
     verifiedOriginRef.current = null;
     return buildSandboxSrcDoc({
@@ -1956,6 +2008,7 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
       dir,
       variant,
       needsMathJaxFallback,
+      typographyCss: latestTypographyCssRef.current,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -2046,6 +2099,32 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
       },
       '*'
     );
+    if (variant === 'review' && !isFlipped && hasTypeAnsInput(currentSideHtml)) {
+      const live = getAppState();
+      const blocked =
+        live.inlineEditing ||
+        live.scratchpadOpen ||
+        live.cmdKOpen ||
+        live.settingsOpen ||
+        live.quickAddOpen ||
+        live.quickGuideOpen ||
+        Boolean(live.editingCardData);
+      if (!blocked) {
+        try {
+          win.focus();
+        } catch {
+          // Ignore focus errors in restricted hosts
+        }
+        win.postMessage(
+          {
+            type: 'anki-sandbox-focus-typeans',
+            cardId,
+            frameId: frameInstanceId,
+          },
+          '*'
+        );
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cardId, cardOrd, cssText, srcDocHtml]);
 
@@ -2179,6 +2258,36 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
         sendCompareTypedAnswer(typedAnswerRef.current);
       }
     }
+    if (
+      latestActionPropsRef.current.variant === 'review' &&
+      !latestFlippedRef.current &&
+      hasTypeAnsInput(latestSideHtmlRef.current)
+    ) {
+      const live = getAppState();
+      const blocked =
+        live.inlineEditing ||
+        live.scratchpadOpen ||
+        live.cmdKOpen ||
+        live.settingsOpen ||
+        live.quickAddOpen ||
+        live.quickGuideOpen ||
+        Boolean(live.editingCardData);
+      if (!blocked) {
+        try {
+          win.focus();
+        } catch {
+          // Ignore focus errors in restricted hosts
+        }
+        win.postMessage(
+          {
+            type: 'anki-sandbox-focus-typeans',
+            cardId: latestCardIdRef.current,
+            frameId: frameInstanceId,
+          },
+          '*'
+        );
+      }
+    }
     postCachedCustomFonts(win);
     if (cachedSandboxKatexFontCss && bakedKatexFontsRef.current !== cachedSandboxKatexFontCss) {
       bakedKatexFontsRef.current = cachedSandboxKatexFontCss;
@@ -2228,6 +2337,18 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
           cardId: latestCardIdRef.current,
           frameId: frameInstanceId,
           scale: latestScaleRef.current,
+        },
+        '*'
+      );
+    }
+    if (latestTypographyCssRef.current !== bakedTypographyCssRef.current) {
+      bakedTypographyCssRef.current = latestTypographyCssRef.current;
+      win.postMessage(
+        {
+          type: 'anki-sandbox-typography',
+          cardId: latestCardIdRef.current,
+          frameId: frameInstanceId,
+          css: latestTypographyCssRef.current,
         },
         '*'
       );
@@ -2288,6 +2409,28 @@ export const SandboxCardFrame: React.FC<SandboxCardFrameProps> = ({
       '*'
     );
   }, [cardId, contentScale, frameInstanceId]);
+
+  // Update internal typography override CSS live without reloading the iframe
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    if (bakedCardIdRef.current !== cardId) {
+      return;
+    }
+    if (typographyCss === bakedTypographyCssRef.current) {
+      return;
+    }
+    bakedTypographyCssRef.current = typographyCss;
+    win.postMessage(
+      {
+        type: 'anki-sandbox-typography',
+        cardId,
+        frameId: frameInstanceId,
+        css: typographyCss,
+      },
+      '*'
+    );
+  }, [cardId, typographyCss, frameInstanceId]);
 
   // Listen for height updates, pycmd whitelist commands, image zoom, typed answers, and shortcuts
   useEffect(() => {

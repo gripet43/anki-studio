@@ -362,3 +362,41 @@ export function playMcqWrongTone(): void {
 export function playReviewCompleteFanfare(): void {
   playFeedbackSample('complete', playSynthCompleteFallback);
 }
+
+/**
+ * 复习进度条跨过阶段里程碑（25% / 50% / 75%）时的轻柔 Web Audio 泛音。
+ * 音量跟随「学习提示音音量」滑块（0% 时静默），峰值轻于单卡评分提示音，建议错峰调用。
+ */
+export function playReviewMilestoneChime(percent: 25 | 50 | 75): void {
+  if (feedbackVolumePct <= 0) return;
+  const notes =
+    percent === 25
+      ? [523.25, 659.25]
+      : percent === 50
+      ? [587.33, 739.99]
+      : [659.25, 783.99, 987.77];
+  withRunningAudioContext((ctx) => {
+    try {
+      const now = ctx.currentTime + 0.005;
+      const peak = Math.max(0.0002, 0.13 * (feedbackVolumePct / 100));
+      notes.forEach((freq, idx) => {
+        const start = now + idx * 0.068;
+        const isLast = idx === notes.length - 1;
+        const duration = isLast ? 0.28 : 0.16;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(peak, start + 0.014);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + duration + 0.02);
+      });
+    } catch {
+      // 忽略音频播放异常
+    }
+  });
+}

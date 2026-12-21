@@ -477,8 +477,8 @@ test('all 8 accent colors (including indigo when enabled) render valid accessibl
       const cornerHtml = render(React.createElement(ReviewerCornerDecor, { accentColor: accent, isDark, enabled: true }));
       ok(
         cornerHtml.includes('reviewer-corner-decor') &&
-          cornerHtml.includes('reviewer-corner-glyph--left') &&
-          cornerHtml.includes('reviewer-corner-glyph--right') &&
+          cornerHtml.includes('reviewer-corner-cel--left') &&
+          cornerHtml.includes('reviewer-corner-cel--right') &&
           cornerHtml.includes(`data-accent="${accent}"`) &&
           cornerHtml.includes('aria-hidden="true"') &&
           cornerHtml.includes(isDark ? 'opacity-45' : 'opacity-65') &&

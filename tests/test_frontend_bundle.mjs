@@ -1632,7 +1632,7 @@ assert(
 
 // Item #59: 视图与字号弹层卡片 UI 升级（语义单选画幅、一体分段缩放条、原生/降级开关、去像素与模板副标题噪音）
 const displayPopoverStart = reviewerSrc.indexOf('id={displayPopoverId}');
-const displayPopoverEnd = reviewerSrc.indexOf('<progress', displayPopoverStart);
+const displayPopoverEnd = reviewerSrc.indexOf('const renderProgressBar =', displayPopoverStart);
 const displayPopoverSrc = reviewerSrc.slice(displayPopoverStart, displayPopoverEnd);
 assert(
   displayPopoverStart > 0 &&
@@ -2276,7 +2276,7 @@ const whatsNewCssBlock = indexCssSrc.slice(
   indexCssSrc.indexOf('.reviewer-complete-btn--primary:focus-visible')
 );
 assert(
-  whatsNewUtilSrc.includes("CURRENT_WHATS_NEW_ID = '1.9-highlights'") &&
+  whatsNewUtilSrc.includes("CURRENT_WHATS_NEW_ID = '1.10-highlights'") &&
     whatsNewUtilSrc.includes('shouldAutoOpenWhatsNew') &&
     whatsNewModalSrc.includes('<dialog') &&
     whatsNewModalSrc.includes("closedby: 'none'") &&
@@ -2522,6 +2522,17 @@ assert(
   'Anti-flicker guardrail: __init__.py must sync QWebEnginePage.setBackgroundColor when theme changes'
 );
 
+const progressBarSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/reviewer/ReviewerProgressBar.tsx')
+);
+assert(
+  progressBarSrc.includes('insetInlineStart') &&
+    !progressBarSrc.includes(' title=') &&
+    indexCssSrc.includes('.reviewer-milestone-whisper[data-state="leaving"]') &&
+    indexCssSrc.includes('.reviewer-milestone-badge[data-just-reached="true"]'),
+  'Review progress milestones must use logical inset-inline-start, zero native title=, and anti-flicker leaving CSS'
+);
+
 // ============================================================================
 // Design System & Delivery Gates (Automated Guardrails)
 // ============================================================================
@@ -2696,6 +2707,12 @@ const builtBundleMtime = Math.min(
 assert(
   builtBundleMtime + 2000 >= newestFrontendSrcMtime,
   'Delivery Gate (Stale Bundle): frontend/src/ is newer than web/assets/index.js or index.css — run `npm --prefix frontend run build` before delivering'
+);
+
+assert(
+  indexCssSrc.includes(':root.dark .coco-corner-stage .reviewer-corner-glyph.reviewer-corner-cel[data-cel-active="false"]') &&
+    !indexCssSrc.includes('.reviewer-corner-cel[data-cel-active="true"]'),
+  'Corner cel dark-mode guard: inactive rule must override :root.dark .reviewer-corner-glyph opacity without clobbering active opacity'
 );
 
 // 4. Release Gate (--release / ANKI_RELEASE_GATE=1) — Verify .ankiaddon archive integrity, freshness, no stale archives, and ~/Downloads parity

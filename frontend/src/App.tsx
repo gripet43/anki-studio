@@ -16,6 +16,8 @@ import { IcuRescueModal } from './components/vacation/IcuRescueModal';
 import { SupportPromptModal } from './components/common/SupportPromptModal';
 import { WhatsNewModal } from './components/common/WhatsNewModal';
 import { OnboardingModal } from './components/common/OnboardingModal';
+import { QuickGuideModal } from './components/common/QuickGuideModal';
+import { GuideSpotlight } from './components/common/GuideSpotlight';
 import { ZenHomeView } from './components/zen/ZenHomeView';
 import { ZenReviewView } from './components/zen/ZenReviewView';
 import { ZenThresholdOverlay } from './components/zen/ZenThresholdOverlay';
@@ -69,6 +71,7 @@ export const App: React.FC = () => {
     onboardingShownThisSession,
     onboardingCompletedId,
     studyGoalsModalOpen,
+    quickGuideOpen,
     inlineEditing,
     scratchpadOpen,
     supportPrompt,
@@ -227,7 +230,8 @@ export const App: React.FC = () => {
 
     let lastWakeCheckMs = 0;
     const onWakeCheck = (source: string) => {
-      if (getAppState().isInitialSyncing) return;
+      const live = getAppState();
+      if (live.isInitialSyncing || live.syncing) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const now = Date.now();
       if (now - lastWakeCheckMs < 3000) return;
@@ -371,7 +375,8 @@ export const App: React.FC = () => {
       supportPromptModalOpen ||
       whatsNewModalOpen ||
       onboardingModalOpen ||
-      studyGoalsModalOpen;
+      studyGoalsModalOpen ||
+      quickGuideOpen;
     const eligible = shouldAutoOpenOnboarding({
       completedId: onboardingCompletedId,
       hydrated: onboardingHydrated,
@@ -404,6 +409,7 @@ export const App: React.FC = () => {
         live.whatsNewModalOpen ||
         live.onboardingModalOpen ||
         live.studyGoalsModalOpen ||
+        live.quickGuideOpen ||
         hasNativeDialogOpen ||
         typingNow;
       if (
@@ -447,6 +453,7 @@ export const App: React.FC = () => {
     onboardingShownThisSession,
     onboardingCompletedId,
     studyGoalsModalOpen,
+    quickGuideOpen,
   ]);
 
   // What's New feature showcase: waits until initial sync settles cleanly on Dashboard
@@ -465,7 +472,8 @@ export const App: React.FC = () => {
       supportPromptModalOpen ||
       whatsNewModalOpen ||
       onboardingModalOpen ||
-      studyGoalsModalOpen;
+      studyGoalsModalOpen ||
+      quickGuideOpen;
     const onboardingPendingOrShown =
       onboardingCompletedId === ONBOARDING_PENDING_ID ||
       onboardingModalOpen ||
@@ -504,6 +512,7 @@ export const App: React.FC = () => {
         live.whatsNewModalOpen ||
         live.onboardingModalOpen ||
         live.studyGoalsModalOpen ||
+        live.quickGuideOpen ||
         hasNativeDialogOpen ||
         typingNow;
       if (
@@ -555,6 +564,7 @@ export const App: React.FC = () => {
     onboardingShownThisSession,
     onboardingCompletedId,
     studyGoalsModalOpen,
+    quickGuideOpen,
   ]);
 
   // Calm Dashboard support prompt trigger for search, creation, organization, and partial-review users:
@@ -586,7 +596,8 @@ export const App: React.FC = () => {
       whatsNewShownThisSession ||
       onboardingModalOpen ||
       onboardingShownThisSession ||
-      studyGoalsModalOpen;
+      studyGoalsModalOpen ||
+      quickGuideOpen;
     const eligible = shouldTriggerWorkspaceSupportPrompt({
       state: supportPrompt,
       streakDays: dashboard.streak?.current ?? 0,
@@ -621,6 +632,7 @@ export const App: React.FC = () => {
         live.onboardingModalOpen ||
         live.onboardingShownThisSession ||
         live.studyGoalsModalOpen ||
+        live.quickGuideOpen ||
         hasNativeDialogOpen ||
         typingNow;
       if (live.activeTab !== 'dashboard' || live.inReviewMode || live.zenMode || stillBusy) {
@@ -652,6 +664,7 @@ export const App: React.FC = () => {
     onboardingModalOpen,
     onboardingShownThisSession,
     studyGoalsModalOpen,
+    quickGuideOpen,
     supportPrompt,
     supportPromptTaskCompleted,
     dashboard.streak?.current,
@@ -664,6 +677,7 @@ export const App: React.FC = () => {
   // - Cmd+\ / Ctrl+\: Collapse / Expand Left Navigation Sidebar (suppressed in Zen Mode / Reviewer)
   // - Ctrl+P / Cmd+, / Ctrl+,: Preferences & Settings Modal (suppressed in Zen Mode)
   // - N: Quick Add Drawer (suppressed in Zen Mode)
+  // - ?: Quick Guide Modal (suppressed in Zen Mode / Reviewer)
   // - Ctrl+Opt+M / Ctrl+Alt+M: Fail-safe Native UI Toggle (always active)
   // - Ctrl+Shift+D: Developer Design System View (suppressed in Zen Mode)
   useEffect(() => {
@@ -697,7 +711,8 @@ export const App: React.FC = () => {
           !supportPromptModalOpen &&
           !whatsNewModalOpen &&
           !onboardingModalOpen &&
-          !studyGoalsModalOpen
+          !studyGoalsModalOpen &&
+          !quickGuideOpen
         ) {
           e.preventDefault();
           appActions.toggleZenMode();
@@ -732,7 +747,8 @@ export const App: React.FC = () => {
         supportPromptModalOpen ||
         whatsNewModalOpen ||
         onboardingModalOpen ||
-        studyGoalsModalOpen;
+        studyGoalsModalOpen ||
+        quickGuideOpen;
 
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
         if (!typing && !hasBlockingOverlayOpen && !cmdKOpen && !settingsOpen) {
@@ -805,6 +821,27 @@ export const App: React.FC = () => {
         return;
       }
 
+      // ?: Quick Guide Modal (toggle when open, open when workspace is idle)
+      if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === '?') {
+        if (quickGuideOpen) {
+          e.preventDefault();
+          appActions.closeQuickGuide();
+          return;
+        }
+        if (
+          !zenMode &&
+          !inReviewMode &&
+          !inlineEditing &&
+          !cmdKOpen &&
+          !settingsOpen &&
+          !hasBlockingOverlayOpen
+        ) {
+          e.preventDefault();
+          appActions.openQuickGuide();
+          return;
+        }
+      }
+
       // Y: Anki Standard Manual Cloud Sync (also quietly supported on Zen Home)
       if (
         !typing &&
@@ -842,6 +879,7 @@ export const App: React.FC = () => {
     whatsNewModalOpen,
     onboardingModalOpen,
     studyGoalsModalOpen,
+    quickGuideOpen,
   ]);
 
   const rootBg =
@@ -915,6 +953,12 @@ export const App: React.FC = () => {
 
           {/* Study Countdowns & Exam Pacing Modal */}
           <StudyGoalsModal />
+
+          {/* Quick Guide / Feature Cheatsheet Modal (Shortcut ?) */}
+          <QuickGuideModal />
+
+          {/* Interactive Post-Navigation Spotlight Tour */}
+          <GuideSpotlight />
         </>
       )}
 

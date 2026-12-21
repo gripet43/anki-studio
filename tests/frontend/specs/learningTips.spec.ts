@@ -12,8 +12,8 @@ import { getEffectiveDayKey } from '../../../frontend/src/utils/localDate';
 
 section('content · learning tips invariants');
 
-test('总数已扩充至 40 条且 id 唯一非空', () => {
-  equal(LEARNING_TIPS.length, 40);
+test('总数已扩充至 44 条且 id 唯一非空', () => {
+  equal(LEARNING_TIPS.length, 44);
   const ids = new Set<string>();
   for (const tip of LEARNING_TIPS) {
     ok(tip.id.trim().length > 0, 'tip id must be non-empty');

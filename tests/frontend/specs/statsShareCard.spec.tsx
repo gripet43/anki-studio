@@ -131,6 +131,8 @@ test('StatsShareCardModal renders Ticket & Polaroid style switcher cleanly in SS
   ok(html.includes('拍立得'), 'renders Polaroid style option');
   ok(html.includes('换一句'), 'renders quote shuffle button');
   ok(html.includes('<canvas'), 'renders preview canvas');
+  ok(html.includes('data-share-canvas-loading="true"'), 'shows loading placeholder before first Canvas draw');
+  ok(html.includes('正在绘制分享卡…'), 'renders localized rendering status copy');
   ok(!/\stitle=/.test(html), 'no native title= attribute allowed');
 });
 

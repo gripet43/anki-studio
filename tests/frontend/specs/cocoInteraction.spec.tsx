@@ -111,36 +111,35 @@ test('cocoInteraction: every prop defines all 3 stage durations within sensible 
   }
 });
 
-test('cocoInteraction: GreetingVignette renders GPU motion wrappers without foreign SVGs', () => {
+test('cocoInteraction: GreetingVignette renders rigid hourglass and true 6-frame cel sprites without foreign SVGs', () => {
   const normalHtml = renderToStaticMarkup(
     <GreetingVignette accentColor="indigo" enabled />
   );
   ok(normalHtml.includes('coco-prop-motion--greeting-hourglass'), 'hourglass motion wrapper rendered');
-  ok(normalHtml.includes('coco-prop-motion--greeting-sprout'), 'sprout motion wrapper rendered');
+  ok(normalHtml.includes('greeting-watermark-glyph--sprout-cel'), 'sprout 6-frame cel sprite rendered');
   ok(normalHtml.includes('data-coco-interactive="greeting-book"'), 'book hotspot rendered');
   ok(!normalHtml.includes('<svg'), 'zero foreign vector SVG particles');
 
   const doneHtml = renderToStaticMarkup(
     <GreetingVignette accentColor="indigo" enabled allDone />
   );
-  ok(doneHtml.includes('coco-prop-motion--done-steam'), 'tea steam motion wrapper rendered');
-  ok(doneHtml.includes('coco-prop-motion--done-stars'), 'tea stars motion wrapper rendered');
+  ok(doneHtml.includes('greeting-watermark-glyph--done-sprout-cel'), 'done sprout 6-frame cel sprite rendered');
+  ok(doneHtml.includes('greeting-watermark-glyph--done-tea-cel'), 'done tea steam & stars 6-frame cel sprite rendered');
   ok(!doneHtml.includes('<svg'), 'zero foreign vector SVG particles in done desk');
 });
 
-test('cocoInteraction: ReviewerCornerDecor renders clipped right-tail motion wrapper and suppresses when scratchpad is open', () => {
+test('cocoInteraction: ReviewerCornerDecor renders true 6-frame cel sprite layers and suppresses hotspots when scratchpad is open', () => {
   const openHtml = renderToStaticMarkup(
     <ReviewerCornerDecor accentColor="indigo" enabled />
   );
-  ok(openHtml.includes('coco-prop-motion--left-cat'), 'left seamless cat motion wrapper rendered');
-  ok(openHtml.includes('coco-prop-motion--left-eyes'), 'left eyes motion wrapper rendered');
-  ok(openHtml.includes('coco-prop-motion--left-eyes-closed'), 'left closed eyelids motion wrapper rendered');
-  ok(openHtml.includes('coco-prop-motion--left-eyes-happy'), 'left happy crescent eyes motion wrapper rendered');
-  ok(openHtml.includes('coco-prop-motion--left-tail'), 'left tail motion wrapper rendered');
-  ok(openHtml.includes('coco-prop-motion--left-pencil'), 'left pencil motion wrapper rendered');
-  ok(openHtml.includes('coco-prop-motion--right-sprout'), 'right sprout motion wrapper rendered');
-  ok(openHtml.includes('coco-tail-right-clip'), 'right fluffy tail clipped behind book stack');
-  ok(openHtml.includes('coco-prop-motion--right-tail'), 'right tail motion wrapper rendered');
+  ok(openHtml.includes('reviewer-corner-cel--left'), 'left 6-frame cel sprite rendered');
+  ok(openHtml.includes('data-cel-clip="wave"'), 'left corner defaults to wave cel anchor');
+  ok(openHtml.includes('data-cel-clip="groom"'), 'left corner pre-mounts groom 6-frame cel sprite');
+  ok(openHtml.includes('reviewer-corner-cel--right'), 'right 6-frame cel sprite rendered');
+  ok(openHtml.includes('data-cel-clip="sprout"'), 'right corner defaults to sprout cel anchor');
+  ok(openHtml.includes('data-coco-interactive="corner-left-tail"'), 'left Coco hotspot rendered');
+  ok(openHtml.includes('data-coco-interactive="corner-right-sprout"'), 'right sprout hotspot rendered');
+  ok(openHtml.includes('data-coco-interactive="corner-right-tail"'), 'right tail hotspot rendered');
   ok(!openHtml.includes('<svg'), 'zero foreign vector SVG particles in corner decor');
 
   const suppressedHtml = renderToStaticMarkup(
@@ -152,7 +151,7 @@ test('cocoInteraction: ReviewerCornerDecor renders clipped right-tail motion wra
   );
 });
 
-test('cocoInteraction: CelebrationIllustration renders WAAPI motion wrappers only when animated', () => {
+test('cocoInteraction: CelebrationIllustration renders true 6-frame cel jump only when animated', () => {
   const staticHtml = renderToStaticMarkup(
     <CelebrationIllustration accentColor="indigo" enabled animated={false} />
   );
@@ -162,8 +161,8 @@ test('cocoInteraction: CelebrationIllustration renders WAAPI motion wrappers onl
     <CelebrationIllustration accentColor="indigo" enabled animated />
   );
   ok(animatedHtml.includes('data-coco-interactive="celebration"'), 'animated celebration is clickable');
-  ok(animatedHtml.includes('coco-prop-motion--celebration-hero'), 'hero motion wrapper present');
-  ok(animatedHtml.includes('coco-prop-motion--celebration-stars'), 'stars motion wrappers present');
+  ok(animatedHtml.includes('celebration-illustration-glyph--cel'), 'celebration 6-frame cel sprite present');
+  ok(animatedHtml.includes('data-cel-playing="true"'), 'celebration plays entrance jump automatically');
   ok(!animatedHtml.includes('<svg'), 'zero foreign vector SVG particles in celebration');
 });
 

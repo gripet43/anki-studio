@@ -311,7 +311,7 @@ def run_checks(runner: ScenarioRunner) -> None:
                 raise AssertionError(f"preferences.{key} 应为 bool，实际 {prefs.get(key)!r}")
         if prefs.get("reviewStageWidth") not in ("standard", "auto", "wide", "full"):
             raise AssertionError(f"reviewStageWidth 非法：{prefs.get('reviewStageWidth')!r}")
-        if int(prefs.get("reviewContentScale") or 0) not in (90, 100, 115, 130, 150):
+        if int(prefs.get("reviewContentScale") or 0) not in (70, 80, 90, 100, 115, 130, 150):
             raise AssertionError(f"reviewContentScale 非法：{prefs.get('reviewContentScale')!r}")
         if prefs.get("reviewDockPosition") not in ("bottom", "side"):
             raise AssertionError(f"reviewDockPosition 非法：{prefs.get('reviewDockPosition')!r}")

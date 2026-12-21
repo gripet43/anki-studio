@@ -580,7 +580,9 @@ class BridgeRouterAuditTest(unittest.TestCase):
         card = res["data"]["cards"][0]
 
         self.assertIn("<b>分治</b>", card["backHtml"])
-        self.assertIn('style="color:red"', card["backHtml"])
+        self.assertIn('style="color:red;', card["backHtml"])
+        self.assertIn("--anki-fg-l:", card["backHtml"])
+        self.assertIn("--anki-fg-d:", card["backHtml"])
         self.assertIn("file://", card["backHtml"])
         self.assertIn("diagram.png", card["backHtml"])
         self.assertIn("qsort.mp3", card["audioFiles"])
@@ -840,6 +842,17 @@ class BridgeRouterAuditTest(unittest.TestCase):
         )
         rating_toast_on = self._call("save_preferences", {"showReviewRatingToast": True})["data"]
         self.assertTrue(rating_toast_on["preferences"]["showReviewRatingToast"])
+
+        # Progress bar milestones preference defaults on and round-trips cleanly across preferences & dashboard
+        self.assertTrue(self._call("get_preferences", {})["data"]["showReviewMilestones"])
+        milestones_off = self._call("save_preferences", {"showReviewMilestones": False})["data"]
+        self.assertFalse(milestones_off["preferences"]["showReviewMilestones"])
+        self.assertFalse(self._call("get_preferences", {})["data"]["showReviewMilestones"])
+        self.assertFalse(
+            self._call("get_dashboard", {})["data"]["preferences"]["showReviewMilestones"]
+        )
+        milestones_on = self._call("save_preferences", {"showReviewMilestones": True})["data"]
+        self.assertTrue(milestones_on["preferences"]["showReviewMilestones"])
 
         batch_unsuspend = self._call("batch_action", {"actionType": "unsuspend", "cardIds": ["201"]})
         self.assertEqual(batch_unsuspend["status"], "success")
@@ -2714,8 +2727,8 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertIn(".card", text)
 
         css = build_card_css(soup, self.temp_media)
-        # 2. 每条选择器都收进容器；body 前缀被替换成容器本身
-        self.assertIn(".anki-native-card .card", css)
+        # 2. 每条选择器都收进容器；body 前缀被替换成容器本身，根 .card 归一透明基座
+        self.assertIn(".anki-native-card > .card", css)
         self.assertIn(".anki-native-card .section", css)
         self.assertIn(".anki-native-card .x", css)
         self.assertNotIn("body .x", css)
@@ -2749,7 +2762,7 @@ class BridgeRouterAuditTest(unittest.TestCase):
         html, audio, page_css = render_native_card_html(card, self.temp_media)
         self.assertIn("vt.察觉", html)
         self.assertEqual(audio, [])
-        self.assertIn(".anki-native-card .card", page_css)
+        self.assertIn(".anki-native-card > .card", page_css)
         self.assertNotIn("display:none", page_css.replace(" ", ""))
         self.assertNotIn("<style", page_css)
         self.assertNotIn("</style", page_css)
@@ -2781,7 +2794,7 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertEqual(len(res["cardStyles"]), 1)
         model_id = next(iter(res["cardStyles"]))
         css = res["cardStyles"][model_id]
-        self.assertIn(".anki-native-card .card", css)
+        self.assertIn(".anki-native-card > .card", css)
         self.assertNotIn("display:none", css.replace(" ", ""))
 
         # 2. 卡片要能指回自己的卡型，否则前端挑不到样式表
@@ -2863,7 +2876,7 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertIn("高中", sides.answer)
         self.assertEqual(sides.question_audio, ["koukou.mp3"])
         self.assertEqual(sides.answer_audio, ["koukou.mp3"])
-        self.assertIn(".anki-native-card .card", sides.css)
+        self.assertIn(".anki-native-card > .card", sides.css)
         # [anki:play:a:0] 是给 Anki 自己的重播按钮用的占位符，我们不复刻那个按钮
         for side in (sides.question, sides.answer):
             self.assertNotIn("[anki:play", side)
@@ -3487,12 +3500,12 @@ class BridgeRouterAuditTest(unittest.TestCase):
         self.assertEqual(review_card["notetypeId"], companion_mid)
         self.assertEqual(review_card["noteTypeName"], "My Custom Note (Cloze)")
         self.assertIn("anki-native-card", review_card["frontHtml"])
-        self.assertIn("#1e293b", review_card["frontHtml"])
+        self.assertIn("Georgia, serif", review_card["frontHtml"])
         self.assertIn("custom-wrap", review_card["frontHtml"])
         self.assertIn("[...]", review_card["frontHtml"])
         self.assertNotIn("{{c1::", review_card["frontHtml"])
         self.assertIn("Mitochondria", review_card["frontAnswerHtml"])
-        self.assertIn("#1e293b", review_card["frontAnswerHtml"])
+        self.assertIn("Georgia, serif", review_card["frontAnswerHtml"])
         self.assertIn("extra", review_card["backHtml"])
         self.assertIn("Bio", review_card["backHtml"])
         self.assertIn("libraryCard", upd_data)

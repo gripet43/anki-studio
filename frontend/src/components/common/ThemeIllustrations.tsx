@@ -13,12 +13,17 @@ import {
   CocoPropStage,
   buildCocoPropKeyframes,
   createCocoPropState,
+  getCocoPropDurationMs,
   playCocoDizzySound,
   playCocoPropSound,
   readLiveTransform,
   runCocoElementAnimation,
   stepCocoProp,
 } from '../../utils/cocoInteraction';
+import {
+  getCocoMilestoneChoreography,
+  type ReviewMilestonePercent,
+} from '../../utils/reviewMilestones';
 import { getAppState, useAppStore } from '../../stores/useAppStore';
 
 interface IllustrationProps {
@@ -79,12 +84,16 @@ export interface GreetingVignetteProps extends IllustrationProps {
   syncing?: boolean;
 }
 
+const GREETING_SPROUT_CEL_MS = 1180;
+const GREETING_TEA_CEL_MS = 1380;
+const CELEBRATION_JUMP_CEL_MS = 1240;
+
 /**
  * 位点 A · 首页问候右侧水印插画（Placement A · 贴合问候语向中部留白渐变淡出，避开长昵称重叠）。
- * 桌面地平线与闪卡纹丝不动，按原画物件切层 + Web Animations API 合成层驱动三阶段微交互：
- * - 左侧沙漏：180° 翻转 → 反向落桌余震 → 360° 利落空翻；
- * - 中间 Coco：常规态不重建 DOM 持续提速翻页（1× → 1.55× → 2.25×），下班态原画茶气浮升与星点呼吸；
- * - 右侧书桌嫩芽：柔韧拂风 → 抖落露珠微颤 → 舒展长高并保持（再点回落）。
+ * 桌面地平线与闪卡纹丝不动，按原画物件切层 + 逐帧手绘 6 帧赛璐璐精灵驱动微交互：
+ * - 左侧沙漏：刚体 180° 翻转 → 反向落桌余震 → 360° 利落空翻；
+ * - 中间 Coco：常规态不重建 DOM 持续提速翻页（1× → 1.55× → 2.25×），下班态 6 帧手绘茶气浮升与星点交替闪烁；
+ * - 右侧书桌嫩芽：6 帧手绘微风弯折 + 甩落露珠 + 回弹复原。
  */
 export const GreetingVignette: React.FC<GreetingVignetteProps> = ({
   accentColor,
@@ -97,14 +106,20 @@ export const GreetingVignette: React.FC<GreetingVignetteProps> = ({
   const bookTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dizzyThresholdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dizzyRecoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sproutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const teaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const hourglassMotionRef = useRef<HTMLDivElement>(null);
-  const sproutMotionRef = useRef<HTMLDivElement>(null);
-  const steamMotionRef = useRef<HTMLDivElement>(null);
-  const starsMotionRef = useRef<HTMLDivElement>(null);
   const bookSpriteRef = useRef<HTMLDivElement>(null);
 
-  const [sproutGrown, setSproutGrown] = useState(false);
+  const [sproutCel, setSproutCel] = useState<{ playing: boolean; seq: number }>({
+    playing: false,
+    seq: 0,
+  });
+  const [teaCel, setTeaCel] = useState<{ playing: boolean; seq: number }>({
+    playing: false,
+    seq: 0,
+  });
   const [bookFlipping, setBookFlipping] = useState(false);
   const [bookDizzy, setBookDizzy] = useState(false);
   const [bookStage, setBookStage] = useState<CocoPropStage>(1);
@@ -137,6 +152,14 @@ export const GreetingVignette: React.FC<GreetingVignetteProps> = ({
       if (bookTimerRef.current) {
         clearTimeout(bookTimerRef.current);
         bookTimerRef.current = null;
+      }
+      if (sproutTimerRef.current) {
+        clearTimeout(sproutTimerRef.current);
+        sproutTimerRef.current = null;
+      }
+      if (teaTimerRef.current) {
+        clearTimeout(teaTimerRef.current);
+        teaTimerRef.current = null;
       }
       clearDizzyTimers();
     };
@@ -187,14 +210,12 @@ export const GreetingVignette: React.FC<GreetingVignetteProps> = ({
     if (isPokeFlipping) stopBookFlip();
     const res = stepCocoProp(stateRef.current, 'sprout', Date.now());
     if (!res.accepted) return;
-    if (res.stage === 3) {
-      setSproutGrown(true);
-    } else if (res.stage === 1 && sproutGrown) {
-      setSproutGrown(false);
-    }
-    const el = sproutMotionRef.current;
-    const bundle = buildCocoPropKeyframes('sprout', res.stage, readLiveTransform(el));
-    runCocoElementAnimation(el, bundle.primary, res.durationMs);
+    if (sproutTimerRef.current) clearTimeout(sproutTimerRef.current);
+    setSproutCel((prev) => ({ playing: true, seq: prev.seq + 1 }));
+    sproutTimerRef.current = setTimeout(() => {
+      sproutTimerRef.current = null;
+      setSproutCel((prev) => ({ ...prev, playing: false }));
+    }, GREETING_SPROUT_CEL_MS);
     notifyCocoFeedback('sprout', res.stage);
   };
 
@@ -204,12 +225,12 @@ export const GreetingVignette: React.FC<GreetingVignetteProps> = ({
     if (isDone) {
       const res = stepCocoProp(stateRef.current, 'tea', Date.now());
       if (!res.accepted) return;
-      const steamEl = steamMotionRef.current;
-      const bundle = buildCocoPropKeyframes('tea', res.stage, readLiveTransform(steamEl));
-      runCocoElementAnimation(steamEl, bundle.primary, res.durationMs);
-      if (bundle.secondary) {
-        runCocoElementAnimation(starsMotionRef.current, bundle.secondary, res.durationMs);
-      }
+      if (teaTimerRef.current) clearTimeout(teaTimerRef.current);
+      setTeaCel((prev) => ({ playing: true, seq: prev.seq + 1 }));
+      teaTimerRef.current = setTimeout(() => {
+        teaTimerRef.current = null;
+        setTeaCel((prev) => ({ ...prev, playing: false }));
+      }, GREETING_TEA_CEL_MS);
       notifyCocoFeedback('tea', res.stage);
       return;
     }
@@ -294,37 +315,19 @@ export const GreetingVignette: React.FC<GreetingVignetteProps> = ({
               />
             </div>
             <div
-              ref={sproutMotionRef}
-              className={`coco-prop-motion coco-prop-motion--done-sprout ${
-                sproutGrown ? 'coco-state--sprout-grown' : ''
-              }`}
+              className="greeting-watermark-glyph greeting-watermark-glyph--done-sprout-cel"
+              data-accent={accentColor}
+              data-cel-playing={sproutCel.playing ? 'true' : 'false'}
+              data-cel-parity={sproutCel.seq % 2}
               aria-hidden="true"
-            >
-              <div
-                className="greeting-watermark-glyph greeting-watermark-glyph--done-sprout"
-                data-accent={accentColor}
-              />
-            </div>
+            />
             <div
-              ref={steamMotionRef}
-              className="coco-prop-motion coco-prop-motion--done-steam"
+              className="greeting-watermark-glyph greeting-watermark-glyph--done-tea-cel"
+              data-accent={accentColor}
+              data-cel-playing={teaCel.playing ? 'true' : 'false'}
+              data-cel-parity={teaCel.seq % 2}
               aria-hidden="true"
-            >
-              <div
-                className="greeting-watermark-glyph greeting-watermark-glyph--done-steam"
-                data-accent={accentColor}
-              />
-            </div>
-            <div
-              ref={starsMotionRef}
-              className="coco-prop-motion coco-prop-motion--done-stars"
-              aria-hidden="true"
-            >
-              <div
-                className="greeting-watermark-glyph greeting-watermark-glyph--done-stars"
-                data-accent={accentColor}
-              />
-            </div>
+            />
           </>
         ) : (
           <>
@@ -372,17 +375,12 @@ export const GreetingVignette: React.FC<GreetingVignetteProps> = ({
               />
             </div>
             <div
-              ref={sproutMotionRef}
-              className={`coco-prop-motion coco-prop-motion--greeting-sprout ${
-                sproutGrown ? 'coco-state--sprout-grown' : ''
-              }`}
+              className="greeting-watermark-glyph greeting-watermark-glyph--sprout-cel"
+              data-accent={accentColor}
+              data-cel-playing={sproutCel.playing ? 'true' : 'false'}
+              data-cel-parity={sproutCel.seq % 2}
               aria-hidden="true"
-            >
-              <div
-                className="greeting-watermark-glyph greeting-watermark-glyph--sprout"
-                data-accent={accentColor}
-              />
-            </div>
+            />
           </>
         )}
 
@@ -583,72 +581,173 @@ export interface ReviewerCornerDecorProps extends IllustrationProps {
   inspectorOpen?: boolean;
   /** 草稿本遮罩打开时暂停交互与淡出，避免画笔靠近边角时误触 */
   scratchpadOpen?: boolean;
+  /** 复习进度条跨过 25% / 50% / 75% 里程碑时的静默伴读联动信号 */
+  milestoneSignal?: { seq: number; percent: ReviewMilestonePercent } | null;
+  /** 当前复习卡片/翻面活跃标识，静默停留 45 秒后自动触发一次安静洗脸陪伴 */
+  activityKey?: string;
 }
 
+type LeftCornerCelClip = 'wave' | 'pat' | 'groom' | 'doze';
+type RightCornerCelClip = 'sprout' | 'tail';
+
+const LEFT_CORNER_CEL_DURATIONS_MS: Record<LeftCornerCelClip, number> = {
+  wave: 1180,
+  pat: 1260,
+  groom: 2520,
+  doze: 1680,
+};
+
+const LEFT_CORNER_GROOM_IDLE_MS = 45000;
+const LEFT_CORNER_CLICK_CYCLE: readonly LeftCornerCelClip[] = ['wave', 'pat', 'groom', 'doze'];
+
+const RIGHT_CORNER_CEL_DURATIONS_MS: Record<RightCornerCelClip, number> = {
+  sprout: 1160,
+  tail: 1560,
+};
+
 /**
- * 位点 C · 学习专注页左下与右下外围轻巧边饰（仅辅助情绪氛围，不抢卡片焦点）。
- * 外层独立 GPU 合成容器承载 Web Animations API 连续物理采样动效，内层静态 Alpha 蒙版永不重绘：
- * - 左下角陪读细尾：尾尖轻勾 → 惬意双扫 → 傲娇啪甩顿住；
- * - 左下角桌上铅笔：顺轴轻滚 → 轻敲桌面两下思考 → 轻拨滑远再滚回；
- * - 右下角书顶嫩芽：点头致意 → 弹性双摆 → 歪头偏向卡片偷看再回正；
- * - 右下角书后大毛尾：探头轻晃 → 轻微炸毛一抖 → 害羞缩进书堆后躲藏片刻再探出。
+ * 位点 C · 学习专注页左下与右下外围真·逐帧手绘伴读边饰（彻底摒弃 scale/skew 纸片拉伸）。
+ * 全套 6 组 6 帧 4-bit 透明精灵图通过像素配准锁定笔记本/书堆锚点，点击、静默陪伴或进度条里程碑触发时流畅逐帧播放：
+ * - 左下角 Coco（4 阶段轮换）：抬爪挥手眨眼（wave）→ 飞机耳眯眼享受（pat）→ 舔爪洗脸（groom）→ 低头打盹惊醒竖耳（doze）；
+ * - 右下角书堆（双热区独立）：书顶嫩芽柔风弯曲抖露珠（sprout）、书后大毛尾 S 形波浪与探耳躲猫猫（tail）。
  */
 export const ReviewerCornerDecor: React.FC<ReviewerCornerDecorProps> = ({
   accentColor,
   isDark = false,
   inspectorOpen = false,
   scratchpadOpen = false,
+  milestoneSignal = null,
+  activityKey,
   enabled,
 }) => {
   const { showIllustrations } = useAppStore();
   const stateRef = useRef(createCocoPropState());
+  const lastMilestoneSeqRef = useRef<number>(0);
+  const leftTapIndexRef = useRef<number>(0);
+  const leftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idleGroomTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const leftCatRef = useRef<HTMLDivElement>(null);
-  const leftEyesRef = useRef<HTMLDivElement>(null);
-  const leftEyesClosedRef = useRef<HTMLDivElement>(null);
-  const leftEyesHappyRef = useRef<HTMLDivElement>(null);
-  const leftTailRef = useRef<HTMLDivElement>(null);
-  const pencilRef = useRef<HTMLDivElement>(null);
-  const rightSproutRef = useRef<HTMLDivElement>(null);
-  const rightTailRef = useRef<HTMLDivElement>(null);
+  const [leftCel, setLeftCel] = useState<{
+    clip: LeftCornerCelClip;
+    playing: boolean;
+    seq: number;
+  }>({ clip: 'wave', playing: false, seq: 0 });
 
-  if (!(enabled ?? showIllustrations)) return null;
+  const [rightCel, setRightCel] = useState<{
+    clip: RightCornerCelClip;
+    playing: boolean;
+    seq: number;
+  }>({ clip: 'sprout', playing: false, seq: 0 });
 
+  const isVisible = Boolean(enabled ?? showIllustrations);
   const isSuppressed = inspectorOpen || scratchpadOpen;
+
+  useEffect(() => {
+    return () => {
+      if (leftTimerRef.current) clearTimeout(leftTimerRef.current);
+      if (rightTimerRef.current) clearTimeout(rightTimerRef.current);
+      if (idleGroomTimerRef.current) clearTimeout(idleGroomTimerRef.current);
+    };
+  }, []);
+
+  const playLeftCel = useCallback((clip: LeftCornerCelClip) => {
+    if (idleGroomTimerRef.current) {
+      clearTimeout(idleGroomTimerRef.current);
+      idleGroomTimerRef.current = null;
+    }
+    if (leftTimerRef.current) {
+      clearTimeout(leftTimerRef.current);
+      leftTimerRef.current = null;
+    }
+    setLeftCel((prev) => ({ clip, playing: true, seq: prev.seq + 1 }));
+    leftTimerRef.current = setTimeout(() => {
+      leftTimerRef.current = null;
+      setLeftCel((prev) => (prev.clip === clip ? { ...prev, playing: false } : prev));
+    }, LEFT_CORNER_CEL_DURATIONS_MS[clip] + 40);
+  }, []);
+
+  const playRightCel = useCallback((clip: RightCornerCelClip) => {
+    if (rightTimerRef.current) {
+      clearTimeout(rightTimerRef.current);
+      rightTimerRef.current = null;
+    }
+    setRightCel((prev) => ({ clip, playing: true, seq: prev.seq + 1 }));
+    rightTimerRef.current = setTimeout(() => {
+      rightTimerRef.current = null;
+      setRightCel((prev) => (prev.clip === clip ? { ...prev, playing: false } : prev));
+    }, RIGHT_CORNER_CEL_DURATIONS_MS[clip] + 40);
+  }, []);
+
+  const playCornerCelAction = useCallback(
+    (
+      propId: 'tail-left' | 'pencil' | 'sprout-right' | 'tail-right',
+      stage: CocoPropStage,
+      silent: boolean
+    ) => {
+      if (propId === 'tail-left') {
+        const clip: LeftCornerCelClip = silent
+          ? stage === 2
+            ? 'pat'
+            : stage === 3
+            ? 'doze'
+            : 'wave'
+          : LEFT_CORNER_CLICK_CYCLE[leftTapIndexRef.current % LEFT_CORNER_CLICK_CYCLE.length];
+        if (!silent) {
+          leftTapIndexRef.current += 1;
+        }
+        playLeftCel(clip);
+      } else if (propId === 'pencil') {
+        playLeftCel('wave');
+      } else if (propId === 'sprout-right') {
+        playRightCel('sprout');
+      } else {
+        playRightCel('tail');
+      }
+      if (!silent) {
+        notifyCocoFeedback(propId, stage);
+      }
+    },
+    [playLeftCel, playRightCel]
+  );
+
+  useEffect(() => {
+    if (!milestoneSignal || !isVisible || isSuppressed) return;
+    if (milestoneSignal.seq <= lastMilestoneSeqRef.current) return;
+    lastMilestoneSeqRef.current = milestoneSignal.seq;
+    const { propId, stage } = getCocoMilestoneChoreography(milestoneSignal.percent);
+    playCornerCelAction(propId, stage, true);
+  }, [milestoneSignal, isVisible, isSuppressed, playCornerCelAction]);
+
+  useEffect(() => {
+    if (idleGroomTimerRef.current) {
+      clearTimeout(idleGroomTimerRef.current);
+      idleGroomTimerRef.current = null;
+    }
+    if (!activityKey || !isVisible || isSuppressed) return;
+    idleGroomTimerRef.current = setTimeout(() => {
+      idleGroomTimerRef.current = null;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      playLeftCel('groom');
+    }, LEFT_CORNER_GROOM_IDLE_MS);
+    return () => {
+      if (idleGroomTimerRef.current) {
+        clearTimeout(idleGroomTimerRef.current);
+        idleGroomTimerRef.current = null;
+      }
+    };
+  }, [activityKey, isVisible, isSuppressed, playLeftCel]);
+
+  if (!isVisible) return null;
 
   const triggerCornerProp = (
     propId: 'tail-left' | 'pencil' | 'sprout-right' | 'tail-right',
-    el: HTMLDivElement | null,
     e: React.MouseEvent<HTMLButtonElement>
   ) => {
     e.stopPropagation();
     const res = stepCocoProp(stateRef.current, propId, Date.now());
     if (!res.accepted) return;
-    const bundle = buildCocoPropKeyframes(propId, res.stage, readLiveTransform(el));
-    runCocoElementAnimation(el, bundle.primary, res.durationMs);
-    if (propId === 'tail-left' || propId === 'pencil') {
-      if (bundle.secondary) {
-        runCocoElementAnimation(leftCatRef.current, bundle.secondary, res.durationMs);
-      }
-      if (bundle.tertiary) {
-        runCocoElementAnimation(leftEyesRef.current, bundle.tertiary, res.durationMs);
-      }
-      // 每次切阶段时取消上一个表情层残留动画，确保闭眼与弯弯眯眯眼绝不叠加打架
-      if (bundle.eyesClosed) {
-        runCocoElementAnimation(leftEyesClosedRef.current, bundle.eyesClosed, res.durationMs);
-      } else {
-        leftEyesClosedRef.current?.getAnimations?.().forEach((a) => a.cancel());
-      }
-      if (bundle.eyesHappy) {
-        runCocoElementAnimation(leftEyesHappyRef.current, bundle.eyesHappy, res.durationMs);
-      } else {
-        leftEyesHappyRef.current?.getAnimations?.().forEach((a) => a.cancel());
-      }
-      if (propId === 'pencil' && bundle.quaternary) {
-        runCocoElementAnimation(leftTailRef.current, bundle.quaternary, res.durationMs);
-      }
-    }
-    notifyCocoFeedback(propId, res.stage);
+    playCornerCelAction(propId, res.stage, false);
   };
 
   return (
@@ -658,76 +757,26 @@ export const ReviewerCornerDecor: React.FC<ReviewerCornerDecorProps> = ({
       }`}
     >
       <div className="w-full h-28 relative">
-        {/* Bottom-Left Corner: grounded notebook (base) + seamless unbroken Coco (paws-anchored lean/squash + eyes + nested tail) + desk pencil */}
+        {/* Bottom-Left Corner: Pre-mounted 6-frame hand-drawn cel sprites (zero mask-image swap flash) */}
         <div
           className="coco-corner-stage absolute bottom-0 start-0 w-24 h-24 md:w-28 md:h-28"
           data-suppressed={isSuppressed ? 'true' : 'false'}
         >
-          <div
-            className="reviewer-corner-glyph reviewer-corner-glyph--left-base"
-            data-accent={accentColor}
-            aria-hidden="true"
-          />
-          <div
-            ref={leftCatRef}
-            className="coco-prop-motion coco-prop-motion--left-cat"
-            aria-hidden="true"
-          >
-            <div
-              className="reviewer-corner-glyph reviewer-corner-glyph--left-cat"
-              data-accent={accentColor}
-            />
-            <div
-              ref={leftEyesRef}
-              className="coco-prop-motion coco-prop-motion--left-eyes"
-              aria-hidden="true"
-            >
+          {(['wave', 'pat', 'groom', 'doze'] as const).map((clip) => {
+            const isActive = leftCel.clip === clip;
+            return (
               <div
-                className="reviewer-corner-glyph reviewer-corner-glyph--left-eyes"
+                key={clip}
+                className="reviewer-corner-glyph reviewer-corner-cel reviewer-corner-cel--left"
                 data-accent={accentColor}
+                data-cel-clip={clip}
+                data-cel-active={isActive ? 'true' : 'false'}
+                data-cel-playing={isActive && leftCel.playing ? 'true' : 'false'}
+                data-cel-parity={isActive ? leftCel.seq % 2 : 0}
+                aria-hidden="true"
               />
-            </div>
-            <div
-              ref={leftEyesClosedRef}
-              className="coco-prop-motion coco-prop-motion--left-eyes-closed"
-              aria-hidden="true"
-            >
-              <div
-                className="reviewer-corner-glyph reviewer-corner-glyph--left-eyes-closed"
-                data-accent={accentColor}
-              />
-            </div>
-            <div
-              ref={leftEyesHappyRef}
-              className="coco-prop-motion coco-prop-motion--left-eyes-happy"
-              aria-hidden="true"
-            >
-              <div
-                className="reviewer-corner-glyph reviewer-corner-glyph--left-eyes-happy"
-                data-accent={accentColor}
-              />
-            </div>
-            <div
-              ref={leftTailRef}
-              className="coco-prop-motion coco-prop-motion--left-tail"
-              aria-hidden="true"
-            >
-              <div
-                className="reviewer-corner-glyph reviewer-corner-glyph--left-tail"
-                data-accent={accentColor}
-              />
-            </div>
-          </div>
-          <div
-            ref={pencilRef}
-            className="coco-prop-motion coco-prop-motion--left-pencil"
-            aria-hidden="true"
-          >
-            <div
-              className="reviewer-corner-glyph reviewer-corner-glyph--left-pencil"
-              data-accent={accentColor}
-            />
-          </div>
+            );
+          })}
           {!isSuppressed && (
             <>
               <button
@@ -738,7 +787,7 @@ export const ReviewerCornerDecor: React.FC<ReviewerCornerDecorProps> = ({
                 data-coco-interactive="corner-left-tail"
                 onMouseDown={preventFocusAndDrag}
                 onDoubleClick={stopDoubleClick}
-                onClick={(e) => triggerCornerProp('tail-left', leftTailRef.current, e)}
+                onClick={(e) => triggerCornerProp('tail-left', e)}
                 className="coco-hotspot coco-hotspot--corner-left-coco"
               />
               <button
@@ -749,44 +798,33 @@ export const ReviewerCornerDecor: React.FC<ReviewerCornerDecorProps> = ({
                 data-coco-interactive="corner-left-pencil"
                 onMouseDown={preventFocusAndDrag}
                 onDoubleClick={stopDoubleClick}
-                onClick={(e) => triggerCornerProp('pencil', pencilRef.current, e)}
+                onClick={(e) => triggerCornerProp('pencil', e)}
                 className="coco-hotspot coco-hotspot--corner-left-pencil"
               />
             </>
           )}
         </div>
 
-        {/* Bottom-Right Corner: 3-book stack (base) + peeking top sprout + hiding fluffy tail behind books */}
+        {/* Bottom-Right Corner: Pre-mounted 6-frame hand-drawn cel sprites (zero mask-image swap flash) */}
         <div
           className="coco-corner-stage absolute bottom-0 end-0 w-24 h-24 md:w-28 md:h-28"
           data-suppressed={isSuppressed ? 'true' : 'false'}
         >
-          <div
-            className="reviewer-corner-glyph reviewer-corner-glyph--right-base"
-            data-accent={accentColor}
-            aria-hidden="true"
-          />
-          <div
-            ref={rightSproutRef}
-            className="coco-prop-motion coco-prop-motion--right-sprout"
-            aria-hidden="true"
-          >
-            <div
-              className="reviewer-corner-glyph reviewer-corner-glyph--right-sprout"
-              data-accent={accentColor}
-            />
-          </div>
-          <div className="coco-tail-right-clip" aria-hidden="true">
-            <div
-              ref={rightTailRef}
-              className="coco-prop-motion coco-prop-motion--right-tail"
-            >
+          {(['sprout', 'tail'] as const).map((clip) => {
+            const isActive = rightCel.clip === clip;
+            return (
               <div
-                className="reviewer-corner-glyph reviewer-corner-glyph--right-tail"
+                key={clip}
+                className="reviewer-corner-glyph reviewer-corner-cel reviewer-corner-cel--right"
                 data-accent={accentColor}
+                data-cel-clip={clip}
+                data-cel-active={isActive ? 'true' : 'false'}
+                data-cel-playing={isActive && rightCel.playing ? 'true' : 'false'}
+                data-cel-parity={isActive ? rightCel.seq % 2 : 0}
+                aria-hidden="true"
               />
-            </div>
-          </div>
+            );
+          })}
           {!isSuppressed && (
             <>
               <button
@@ -797,7 +835,7 @@ export const ReviewerCornerDecor: React.FC<ReviewerCornerDecorProps> = ({
                 data-coco-interactive="corner-right-sprout"
                 onMouseDown={preventFocusAndDrag}
                 onDoubleClick={stopDoubleClick}
-                onClick={(e) => triggerCornerProp('sprout-right', rightSproutRef.current, e)}
+                onClick={(e) => triggerCornerProp('sprout-right', e)}
                 className="coco-hotspot coco-hotspot--corner-right-sprout"
               />
               <button
@@ -808,7 +846,7 @@ export const ReviewerCornerDecor: React.FC<ReviewerCornerDecorProps> = ({
                 data-coco-interactive="corner-right-tail"
                 onMouseDown={preventFocusAndDrag}
                 onDoubleClick={stopDoubleClick}
-                onClick={(e) => triggerCornerProp('tail-right', rightTailRef.current, e)}
+                onClick={(e) => triggerCornerProp('tail-right', e)}
                 className="coco-hotspot coco-hotspot--corner-right-tail"
               />
             </>
@@ -827,7 +865,8 @@ export interface CelebrationIllustrationProps extends IllustrationProps {
 /**
  * 位点 D1 · 学习完成仪式页中心主插画。
  * 开启「显示插画」时渲染统一伴读小猫庆祝插画；关闭时回退至原有 ✓ 对勾徽章。
- * 当 `animated` 为 true 时拆分主体层与两组手绘星光层，点击通过 WAAPI 丝滑重播欢呼与星光脉冲，不闪屏不重建 DOM。
+ * 当 `animated` 为 true 时使用 6 帧逐帧手绘赛璐璐精灵（下蹲蓄力 → 起跳腾空 → 轻盈落回闪卡堆，闪卡堆纹丝不动），
+ * 入场自动播放一次，点击通过奇偶帧动画名切换实现零重建 DOM 丝滑重播。
  */
 export const CelebrationIllustration: React.FC<CelebrationIllustrationProps> = ({
   accentColor,
@@ -836,9 +875,39 @@ export const CelebrationIllustration: React.FC<CelebrationIllustrationProps> = (
 }) => {
   const { showIllustrations } = useAppStore();
   const stateRef = useRef(createCocoPropState());
-  const heroMotionRef = useRef<HTMLSpanElement>(null);
-  const starsAMotionRef = useRef<HTMLSpanElement>(null);
-  const starsBMotionRef = useRef<HTMLSpanElement>(null);
+  const celTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wasAnimatedRef = useRef(animated);
+  const [cel, setCel] = useState<{ playing: boolean; seq: number }>({
+    playing: animated,
+    seq: animated ? 1 : 0,
+  });
+
+  useEffect(() => {
+    const justEnabled = !wasAnimatedRef.current && animated;
+    wasAnimatedRef.current = animated;
+    if (!animated) {
+      if (celTimerRef.current) {
+        clearTimeout(celTimerRef.current);
+        celTimerRef.current = null;
+      }
+      setCel((prev) => (prev.playing ? { ...prev, playing: false } : prev));
+      return;
+    }
+    if (justEnabled) {
+      setCel((prev) => ({ playing: true, seq: prev.seq + 1 }));
+    }
+    if (celTimerRef.current) clearTimeout(celTimerRef.current);
+    celTimerRef.current = setTimeout(() => {
+      celTimerRef.current = null;
+      setCel((prev) => ({ ...prev, playing: false }));
+    }, CELEBRATION_JUMP_CEL_MS);
+    return () => {
+      if (celTimerRef.current) {
+        clearTimeout(celTimerRef.current);
+        celTimerRef.current = null;
+      }
+    };
+  }, [animated]);
 
   if (!(enabled ?? showIllustrations)) return null;
 
@@ -861,13 +930,12 @@ export const CelebrationIllustration: React.FC<CelebrationIllustrationProps> = (
     e.stopPropagation();
     const res = stepCocoProp(stateRef.current, 'celebration', Date.now());
     if (!res.accepted) return;
-    const heroEl = heroMotionRef.current;
-    const bundle = buildCocoPropKeyframes('celebration', res.stage, readLiveTransform(heroEl));
-    runCocoElementAnimation(heroEl, bundle.primary, res.durationMs);
-    if (bundle.secondary) {
-      runCocoElementAnimation(starsAMotionRef.current, bundle.secondary, res.durationMs);
-      runCocoElementAnimation(starsBMotionRef.current, bundle.secondary, Math.round(res.durationMs * 1.12));
-    }
+    if (celTimerRef.current) clearTimeout(celTimerRef.current);
+    setCel((prev) => ({ playing: true, seq: prev.seq + 1 }));
+    celTimerRef.current = setTimeout(() => {
+      celTimerRef.current = null;
+      setCel((prev) => ({ ...prev, playing: false }));
+    }, CELEBRATION_JUMP_CEL_MS);
     notifyCocoFeedback('celebration', res.stage);
   };
 
@@ -888,35 +956,13 @@ export const CelebrationIllustration: React.FC<CelebrationIllustrationProps> = (
         onClick={handleCelebrationClick}
         className="coco-celebration-btn absolute inset-0"
       >
-        <span className="block relative w-full h-full" aria-hidden="true">
-          <span
-            ref={heroMotionRef}
-            className="coco-prop-motion coco-prop-motion--celebration-hero"
-          >
-            <span
-              className="block celebration-illustration-glyph celebration-illustration-glyph--hero absolute inset-0"
-              data-accent={accentColor}
-            />
-          </span>
-          <span
-            ref={starsAMotionRef}
-            className="coco-prop-motion coco-prop-motion--celebration-stars"
-          >
-            <span
-              className="block celebration-illustration-glyph celebration-illustration-glyph--stars-a absolute inset-0"
-              data-accent={accentColor}
-            />
-          </span>
-          <span
-            ref={starsBMotionRef}
-            className="coco-prop-motion coco-prop-motion--celebration-stars"
-          >
-            <span
-              className="block celebration-illustration-glyph celebration-illustration-glyph--stars-b absolute inset-0"
-              data-accent={accentColor}
-            />
-          </span>
-        </span>
+        <span
+          className="block celebration-illustration-glyph celebration-illustration-glyph--cel absolute inset-0"
+          data-accent={accentColor}
+          data-cel-playing={cel.playing ? 'true' : 'false'}
+          data-cel-parity={cel.seq % 2}
+          aria-hidden="true"
+        />
       </button>
     </div>
   );
@@ -1093,6 +1139,9 @@ export const ThanksHeartIllustration: React.FC<IllustrationProps> = ({
 };
 
 export type WhatsNewIllustrationVariant =
+  | 'customize'
+  | 'celebration'
+  | 'workspace'
   | 'stats_upgrade'
   | 'share_card'
   | 'scratchpad'
@@ -1118,7 +1167,13 @@ export const WhatsNewSlideIllustration: React.FC<WhatsNewSlideIllustrationProps>
   if (!enabled) return null;
 
   const glyphClass =
-    variant === 'stats_upgrade'
+    variant === 'customize'
+      ? 'onboarding-customize-glyph'
+      : variant === 'celebration'
+      ? 'celebration-illustration-glyph'
+      : variant === 'workspace'
+      ? 'onboarding-workspace-glyph'
+      : variant === 'stats_upgrade'
       ? 'whats-new-stats-upgrade-glyph'
       : variant === 'share_card'
       ? 'whats-new-share-card-glyph'

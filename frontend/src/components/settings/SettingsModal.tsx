@@ -205,6 +205,7 @@ export const SettingsModal: React.FC = () => {
     reviewFeedbackSound,
     reviewFeedbackSoundVolume,
     showReviewRatingToast,
+    showReviewMilestones,
     compatMode,
     supportPrompt,
   } = useAppStore();
@@ -227,6 +228,7 @@ export const SettingsModal: React.FC = () => {
   const [dbReport, setDbReport] = useState<any | null>(null);
   const [emptyReport, setEmptyReport] = useState<any | null>(null);
   const [mediaReport, setMediaReport] = useState<any | null>(null);
+  const [mcqReadyReport, setMcqReadyReport] = useState<string | null>(null);
 
   const resolvedTheme = resolveThemeMode(theme, systemDark);
   const isDark = resolvedTheme === 'dark';
@@ -249,6 +251,8 @@ export const SettingsModal: React.FC = () => {
   const feedbackSoundDescId = useId();
   const ratingToastSwitchId = useId();
   const ratingToastDescId = useId();
+  const reviewMilestonesSwitchId = useId();
+  const reviewMilestonesDescId = useId();
   const shortcutHintsSwitchId = useId();
   const shortcutHintsDescId = useId();
   const analyticsSwitchId = useId();
@@ -703,7 +707,10 @@ export const SettingsModal: React.FC = () => {
                   <span className="text-[13px] font-semibold">
                     {t('settingsThemeColorTitle')}
                   </span>
-                  <div className="inline-flex items-center gap-2 shrink-0">
+                  <div
+                    data-guide-anchor="settings.appearance.illustrations"
+                    className="inline-flex items-center gap-2 shrink-0 rounded-lg px-1.5 py-0.5 -mx-1.5"
+                  >
                     <label
                       htmlFor={illustrationsSwitchId}
                       className={`text-[12px] font-medium cursor-pointer select-none ${subText}`}
@@ -728,9 +735,10 @@ export const SettingsModal: React.FC = () => {
                 </div>
 
                 <div
+                  data-guide-anchor="settings.appearance.accent"
                   role="radiogroup"
                   aria-label={t('settingsThemeColorTitle')}
-                  className="grid grid-cols-4 gap-2"
+                  className="grid grid-cols-4 gap-2 rounded-xl"
                 >
                   {ACCENT_COLOR_LIST.map((a) => {
                     const active = accentColor === a.id;
@@ -1195,7 +1203,10 @@ export const SettingsModal: React.FC = () => {
               </h3>
 
               {/* Answer Buttons Layout */}
-              <article className={`rounded-xl border px-4 py-3.5 ${cardSurface}`}>
+              <article
+                data-guide-anchor="settings.answer.buttons"
+                className={`rounded-xl border px-4 py-3.5 ${cardSurface}`}
+              >
                 <fieldset className="reviewer-width-fieldset">
                   <legend className="text-[13px] font-semibold p-0 mb-2.5 settings-heading">
                     {t('settingsAnswerButtonsTitle')}
@@ -1335,7 +1346,7 @@ export const SettingsModal: React.FC = () => {
                     </fieldset>
                   </div>
 
-                  <div className="pt-3.5">
+                  <div data-guide-anchor="settings.answer.dock" className="pt-3.5 rounded-xl">
                     <fieldset className="reviewer-width-fieldset space-y-2">
                       <legend className="text-[13px] font-semibold p-0 settings-heading">
                         {t('reviewDockPositionTitle')}
@@ -1382,17 +1393,26 @@ export const SettingsModal: React.FC = () => {
                   <div className={`pt-2 border-t ${isDark ? 'border-white/[0.06]' : 'border-[#E5E5EA]/70'} flex items-center justify-between gap-4`}>
                     <label
                       htmlFor={compatModeSwitchId}
-                      className="text-[12.5px] font-medium cursor-pointer min-w-0 flex-1"
+                      className="cursor-pointer min-w-0 flex-1 space-y-0.5"
                     >
-                      {t('compatMode')}
+                      <span className="block text-[12.5px] font-medium">
+                        {t('compatMode')}
+                      </span>
+                      <span className={`block text-[11px] leading-snug ${subText}`}>
+                        {t('compatModeSub')}
+                      </span>
                     </label>
                     <input
                       id={compatModeSwitchId}
                       type="checkbox"
                       checked={compatMode}
                       onChange={(e) => appActions.toggleCompatMode(e.target.checked)}
-                      {...(supportsNativeSwitch ? ({ switch: '' } as any) : {})}
-                      className={supportsNativeSwitch ? 'anki-switch anki-switch-sm' : 'anki-checkbox'}
+                      {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                      {...(supportsNativeSwitch
+                        ? {}
+                        : { role: 'switch', 'aria-checked': compatMode })}
+                      data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                      className="anki-switch shrink-0"
                     />
                   </div>
                 </div>
@@ -1467,7 +1487,10 @@ export const SettingsModal: React.FC = () => {
               </article>
 
               {/* Toggle Switch Card: Trackpad Swipe Gestures + Left/Right Action Mapping */}
-              <article className={`rounded-xl border px-4 py-3.5 space-y-2.5 ${cardSurface}`}>
+              <article
+                data-guide-anchor="settings.answer.swipe"
+                className={`rounded-xl border px-4 py-3.5 space-y-2.5 ${cardSurface}`}
+              >
                 <div className="flex items-center justify-between gap-4">
                   <div className="space-y-0.5 min-w-0">
                     <label
@@ -1668,11 +1691,43 @@ export const SettingsModal: React.FC = () => {
                       className="anki-switch shrink-0"
                     />
                   </div>
+
+                  <div className="py-2.5 last:pb-0 flex items-center justify-between gap-4">
+                    <div className="space-y-0.5 min-w-0">
+                      <label
+                        htmlFor={reviewMilestonesSwitchId}
+                        className="block text-[13px] font-medium cursor-pointer"
+                      >
+                        {t('settingsReviewMilestonesTitle')}
+                      </label>
+                      <p id={reviewMilestonesDescId} className={`text-[11px] ${subText} leading-relaxed`}>
+                        {t('settingsReviewMilestonesSub')}
+                      </p>
+                    </div>
+                    <input
+                      id={reviewMilestonesSwitchId}
+                      type="checkbox"
+                      checked={showReviewMilestones}
+                      onChange={(e) => {
+                        appActions.updatePreferences({ showReviewMilestones: e.target.checked });
+                      }}
+                      aria-describedby={reviewMilestonesDescId}
+                      {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                      {...(supportsNativeSwitch
+                        ? {}
+                        : { role: 'switch', 'aria-checked': showReviewMilestones })}
+                      data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                      className="anki-switch shrink-0"
+                    />
+                  </div>
                 </div>
               </article>
 
               {/* Choice Question Option Shuffling (Standalone MCQ Rule Card) */}
-              <article className={`rounded-xl border px-4 py-3.5 flex items-center justify-between gap-4 ${cardSurface}`}>
+              <article
+                data-guide-anchor="settings.answer.mcqShuffle"
+                className={`rounded-xl border px-4 py-3.5 flex items-center justify-between gap-4 ${cardSurface}`}
+              >
                 <div className="space-y-0.5 min-w-0">
                   <label
                     htmlFor={mcqShuffleSwitchId}
@@ -1706,9 +1761,27 @@ export const SettingsModal: React.FC = () => {
           {/* TAB 3: Keyboard Shortcuts */}
           {activeTab === 'shortcuts' && (
             <div className="space-y-4">
-              <h3 className="text-[17px] font-bold tracking-tight">
-                {t('settingsTabShortcuts')}
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-[17px] font-bold tracking-tight">
+                  {t('settingsTabShortcuts')}
+                </h3>
+                <button
+                  type="button"
+                  data-quick-guide-trigger="settings-shortcuts"
+                  onClick={() => {
+                    setAppState({ settingsOpen: false });
+                    appActions.openQuickGuide();
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
+                    isDark
+                      ? 'border-white/[0.12] bg-white/[0.04] text-[#ECECF2] hover:bg-white/[0.08] hover:border-white/[0.2]'
+                      : 'border-[#DCDCE2] bg-white text-[#1D1D1F] hover:border-[var(--brand-border)] hover:bg-[var(--brand-surface)] shadow-2xs'
+                  }`}
+                >
+                  <span>{t('quickGuideTitle')}</span>
+                  <Keycap>?</Keycap>
+                </button>
+              </div>
 
               {/* Toggle Switch Card: Show/Hide Shortcut Badges */}
               <article className={`rounded-xl border p-4 flex items-center justify-between gap-4 ${cardSurface}`}>
@@ -1787,6 +1860,12 @@ export const SettingsModal: React.FC = () => {
                         <dt className={`${subText} truncate`}>{t('sidebarToggleLabel')}</dt>
                         <dd className="shrink-0">
                           <Keycap>{formatShortcut('Cmd + \\', envInfo.platform)}</Keycap>
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('quickGuideTitle')}</dt>
+                        <dd className="shrink-0">
+                          <Keycap>?</Keycap>
                         </dd>
                       </div>
                     </dl>
@@ -2017,7 +2096,10 @@ export const SettingsModal: React.FC = () => {
               </article>
 
               {/* Section 1.5: Interactive Choice Note Type Templates */}
-              <article className={`rounded-xl border p-4 ${cardSurface}`}>
+              <article
+                data-guide-anchor="settings.maintenance.initMcq"
+                className={`rounded-xl border p-4 ${cardSurface}`}
+              >
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-[13px] font-semibold">
@@ -2033,7 +2115,10 @@ export const SettingsModal: React.FC = () => {
                     onClick={async () => {
                       setRunningTool('init_mcq');
                       try {
-                        await appActions.ensureMcqNoteTypes();
+                        const res = await appActions.ensureMcqNoteTypes();
+                        if (res?.success !== false) {
+                          setMcqReadyReport(t('mcqTemplatesReadyToast'));
+                        }
                       } finally {
                         setRunningTool(null);
                       }
@@ -2044,6 +2129,14 @@ export const SettingsModal: React.FC = () => {
                       ? t('processingText')
                       : t('settingsInitMcqTemplatesBtn')}
                   </button>
+                </div>
+                <div role="status" aria-live="polite" className="text-[11px] mt-1.5">
+                  {mcqReadyReport && (
+                    <span className="inline-flex items-center gap-1.5 text-[var(--status-success)] font-semibold">
+                      <CheckIcon className="w-3.5 h-3.5" strokeWidth={2.5} />
+                      <span>{mcqReadyReport}</span>
+                    </span>
+                  )}
                 </div>
               </article>
 
@@ -2239,7 +2332,10 @@ export const SettingsModal: React.FC = () => {
               </h3>
 
               {/* Switch Action Card (Neutral semantics: reversible & lossless) */}
-              <article className={`rounded-xl border p-5 flex items-center justify-between gap-4 ${cardSurface}`}>
+              <article
+                data-guide-anchor="settings.native.switch"
+                className={`rounded-xl border p-5 flex items-center justify-between gap-4 ${cardSurface}`}
+              >
                 <div className="min-w-0">
                   <div className="text-[14px] font-bold">{t('settingsSwitchNativeCardTitle')}</div>
                   <div className={`text-[12px] ${subText} mt-0.5`}>
@@ -2315,6 +2411,28 @@ export const SettingsModal: React.FC = () => {
                     <dd className="text-[13px] font-semibold mt-0.5 break-words">FSRS Ready</dd>
                   </div>
                 </dl>
+
+                <div className="pt-3.5 border-t border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold tracking-tight">{t('quickGuideTitle')}</div>
+                    <p className={`text-[12px] ${subText} mt-0.5 text-pretty`}>{t('quickGuideSettingsSub')}</p>
+                  </div>
+                  <button
+                    type="button"
+                    data-quick-guide-trigger="settings-about"
+                    onClick={() => {
+                      setAppState({ settingsOpen: false });
+                      appActions.openQuickGuide();
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
+                      isDark
+                        ? 'border-white/[0.12] bg-white/[0.04] text-[#ECECF2] hover:bg-white/[0.08] hover:border-white/[0.2]'
+                        : 'border-[#DCDCE2] bg-white text-[#1D1D1F] hover:border-[var(--brand-border)] hover:bg-[var(--brand-surface)] shadow-2xs'
+                    }`}
+                  >
+                    <span>{t('quickGuideOpenBtn')}</span>
+                  </button>
+                </div>
 
                 <div className="pt-3.5 border-t border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">

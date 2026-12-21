@@ -36,6 +36,7 @@
 | `Cmd+,` 或 `Cmd+P` / `Ctrl+,` 或 `Ctrl+P` | 打开 / 关闭设置弹窗 | 非禅模式、无其他阻塞型模态弹窗或原生 `<dialog>`（如头像裁切框）打开时生效 |
 | `Ctrl+Shift+D` | 解锁并打开开发者设计系统视图 | 非禅模式、非输入态、无模态弹窗打开 |
 | `N` | 打开快速制卡抽屉 | 非禅模式、非输入态、非复习态、无弹窗打开 |
+| `?` | 打开 / 关闭常用功能速查弹窗（`QuickGuideModal`） | 非禅模式、非输入态、非复习态、无其他弹窗打开（已打开时再按 `?` 或 `Esc` 关闭） |
 | `Y` | 触发 Anki 原生云同步 | 非输入态、非复习态、无弹窗打开（禅意首页亦静默支持） |
 
 ### 2.3 复习舞台快捷键（[`ReviewerView.tsx`](../frontend/src/components/reviewer/ReviewerView.tsx)）
@@ -76,6 +77,7 @@
 | **命令面板**（`CommandPaletteModal`） | `ArrowUp` / `ArrowDown`、`Enter`、`Esc` | 上下选择命令、执行、关闭 |
 | **首次启动引导**（`OnboardingModal`） | `ArrowLeft` / `ArrowRight`、`Tab`、`Esc` | 5 步卡片弹窗（`role="dialog" aria-modal="true"` + 焦点保存/恢复与 `Tab` 循环焦点陷阱）；左右方向键前后翻页（RTL 自动反转，主题色 `radiogroup` 内部方向键独立切换配色）；按 `Esc` 或点击顶部「跳过」可立即跳过并标记完成；仅全新安装自动弹出（存量升级自动记为 `"legacy"` 豁免），支持在「设置 → 关于」随时重温 |
 | **新版亮点引导**（`WhatsNewModal`） | `ArrowLeft` / `ArrowRight` | 前后翻页浏览新功能亮点（RTL 下左右方向自动反转）；屏蔽右上角关闭与 `Esc` 提前退出（`closedby="none"` + 拦截 `cancel`），唯一出口为第 4 页主按钮关闭并持久化全局 `last_seen_whats_new_id`；启动优先级低于 `OnboardingModal` 且同会话内与 `SupportPromptModal` 严格互斥，避免连续弹窗打扰 |
+| **常用功能速查**（`QuickGuideModal`） | `ArrowLeft` / `ArrowRight`、`Home` / `End`、`?`、`Esc` | 4 个分类标签页支持 Roving tabindex 方向键切换（RTL 自动反转）；`?` 或 `Esc` 关闭弹窗并恢复触发焦点；支持跨端深链跳转并在首次打开后永久消除侧栏未读红点 |
 | **侧栏底栏 & 设置标签栏** | `ArrowLeft/Right` 或 `ArrowUp/Down`、`Home` / `End` | Roving tabindex 焦点移动（RTL 下左右方向自动反转） |
 | **学习统计图表与周期切换**（`StatsView`） | `ArrowLeft` / `ArrowRight`、`Home` / `End` | 未来 30 天预测、记忆留存曲线与 24 小时活跃分布采用 Roving `tabIndex` 单 Tab 焦点漫游（RTL 下左右方向自动反转）；周期切换采用原生 `<fieldset>` + `<input type="radio">` 分段单选组 |
 | **卡片库多选模式**（`LibraryView`） | `Cmd/Ctrl+A`、`Esc` | 非输入态下全选当前页卡片（若已全选当前页且存在未加载分页，再按一次升级为全选全部筛选结果）；`Esc` 按「下拉菜单 → 批量子面板 → 清空已选 → 退出多选模式」分层退出 |
@@ -155,4 +157,4 @@
   - 单选题点击或按快捷键选中即刻判分并翻面展开解析；多选题需按严格集合全等判分，点击确认或按 `Space`/`Enter` 提交，同时用绿色（选对）、红色（选错）、琥珀色（漏选）标明各选项状态。
   - 判题自动翻面后设置 `350ms` 键盘防误触冷却窗口，避免双击空格/回车直接误提交 FSRS 评分。
   - FSRS 评分栏仅通过 `.reviewer-cta-recommended` 推荐对应等级（答对推「良好」，答错推「重来」），**绝不自动提交评分**，最终遗忘/巩固判断始终由用户掌控。
-- **可选轻量音效**：`reviewFeedbackSound` 默认关闭，开启后仅在桌面常规复习视图通过 Web Audio API 播放轻量对错提示音；禅模式（Zen Review）全程保持静音。
+- **可选轻量音效与进度微里程碑**：`reviewFeedbackSound` 默认关闭，开启后仅在桌面常规复习视图通过 Web Audio API 播放轻量对错提示音（跨过 `25% / 50% / 75%` 进度里程碑时错峰 `+220ms` 补一声轻和弦）；`showReviewMilestones` 默认开启，按本轮真实完成数自适应呈现阶段节点（`< 8` 张隐藏、`8–11` 张仅 `50%`、`>= 12` 张为 `25% / 50% / 75%`），同会话内撤销回退再跨过不重复触发动画/微胶囊/Coco 联动，节点不抢占键盘焦点与窗口拖拽；禅模式（Zen Review）全程保持静音且零里程碑打扰。

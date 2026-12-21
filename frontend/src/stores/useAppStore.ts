@@ -34,8 +34,11 @@ import {
   ReviewCardItem,
   ReviewContentScale,
   ReviewDockPosition,
+  ReviewFontFamily,
+  ReviewLineHeight,
   ReviewStageWidth,
   ReviewSwipeAction,
+  ReviewTextAlign,
   StudyGoalDeckPacing,
   StudyGoalDraft,
   StudyGoalItem,
@@ -53,6 +56,13 @@ import {
   DEFAULT_SWIPE_RIGHT_ACTION,
   normalizeReviewSwipeAction,
 } from '../utils/reviewSwipeGesture';
+import {
+  ActiveGuideTour,
+  GUIDE_TOURS,
+  GuidePrepareAction,
+  REVIEWER_HINT_TOURS,
+  ReviewerHintId,
+} from '../utils/guideTours';
 import {
   computeOfflineStudyGoalsSnapshot,
   resolveLocalLogicalDate,
@@ -75,8 +85,11 @@ export type {
   ReviewCardItem,
   ReviewContentScale,
   ReviewDockPosition,
+  ReviewFontFamily,
+  ReviewLineHeight,
   ReviewStageWidth,
   ReviewSwipeAction,
+  ReviewTextAlign,
   StudyGoalDeckPacing,
   StudyGoalDraft,
   StudyGoalItem,
@@ -114,6 +127,7 @@ import {
   normalizeOnboardingId,
   ONBOARDING_PENDING_ID,
 } from '../utils/onboarding';
+import type { QuickGuideActionId, QuickGuideCategoryId } from '../utils/quickGuide';
 import { EMPTY_ADVANCED_STATS, EMPTY_DASHBOARD } from '../data/mockData';
 import {
   detectBrowserLanguage,
@@ -286,6 +300,11 @@ export interface AppState {
   onboardingManualOpen: boolean;
   onboardingHydrated: boolean;
   onboardingShownThisSession: boolean;
+  quickGuideOpen: boolean;
+  quickGuideInitialTab: QuickGuideCategoryId;
+  quickGuideHighlightItemId: string | null;
+  activeGuideTour: ActiveGuideTour | null;
+  pendingReviewerHints: ReviewerHintId[];
   studyGoalsModalOpen: boolean;
   studyGoalsModalMode: 'overview' | 'create' | 'edit';
   studyGoalsInitialGoalId: string | null;
@@ -348,6 +367,12 @@ export interface AppState {
   reviewStageWidth: ReviewStageWidth;
   /** 学习模式卡片内容流式缩放比例（%）。 */
   reviewContentScale: ReviewContentScale;
+  /** 学习模式卡片字体（跨端同步）。 */
+  reviewFontFamily: ReviewFontFamily;
+  /** 学习模式卡片行距（跨端同步）。 */
+  reviewLineHeight: ReviewLineHeight;
+  /** 学习模式卡片对齐方式（跨端同步）。 */
+  reviewTextAlign: ReviewTextAlign;
   /** 学习模式操作栏位置（bottom | side）。 */
   reviewDockPosition: ReviewDockPosition;
   /** 学习页面双指滑动快捷手势开关（默认开启）。 */
@@ -366,12 +391,16 @@ export interface AppState {
   reviewFeedbackSoundVolume: number;
   /** 评分后显示顶部提示（默认开启；禅模式下静默）。 */
   showReviewRatingToast: boolean;
+  /** 复习进度条阶段里程碑与伴读小猫轻呼应（默认开启；禅模式下静默）。 */
+  showReviewMilestones: boolean;
   /** AnkiWeb 支持引导弹窗全局持久化状态。 */
   supportPrompt: SupportPromptState;
   /** 最近一次查看的新版亮点弹窗 ID（全局持久化）。 */
   lastSeenWhatsNewId: string;
   /** 首次打开新手引导完成状态（全局持久化：'' / 'pending' / 'legacy' / 'v1'）。 */
   onboardingCompletedId: string;
+  /** 侧边栏常用功能速查按钮的一次性未读红点是否已查看（默认 true 避免未水合前闪烁）。 */
+  quickGuideSeen: boolean;
   /** 当前 Profile 是否已见过首页倒计时一次性发现小红点（默认 true 避免未水合前闪烁）。 */
   studyGoalHintSeen: boolean;
   envInfo: EnvInfo;
@@ -408,6 +437,8 @@ export interface AppState {
   sessionUniqueCardIds: string[];
   sessionNativeRemainingCount: number | null;
   sessionCorrectCount: number;
+  /** 每次开启新复习会话时单调递增（撤销不递增），用于里程碑高水位去重隔离。 */
+  reviewSessionEpoch: number;
   undoStack: UndoSnapshot[];
   playingAudioFile: string | null;
 
@@ -575,6 +606,11 @@ const initialState: AppState = {
   onboardingManualOpen: false,
   onboardingHydrated: false,
   onboardingShownThisSession: initialBootOnboarding,
+  quickGuideOpen: false,
+  quickGuideInitialTab: 'review',
+  quickGuideHighlightItemId: null,
+  activeGuideTour: null,
+  pendingReviewerHints: [],
   studyGoalsModalOpen: false,
   studyGoalsModalMode: 'overview',
   studyGoalsInitialGoalId: null,
@@ -617,6 +653,9 @@ const initialState: AppState = {
   cardAudioVolume: 100,
   reviewStageWidth: 'auto',
   reviewContentScale: 100,
+  reviewFontFamily: 'default',
+  reviewLineHeight: 'normal',
+  reviewTextAlign: 'auto',
   reviewDockPosition: 'bottom',
   reviewSwipeGestures: initialPlatform === 'mac',
   reviewSwipeLeftAction: DEFAULT_SWIPE_LEFT_ACTION,
@@ -625,9 +664,11 @@ const initialState: AppState = {
   reviewFeedbackSound: false,
   reviewFeedbackSoundVolume: 60,
   showReviewRatingToast: true,
+  showReviewMilestones: true,
   supportPrompt: { ...DEFAULT_SUPPORT_PROMPT_STATE },
   lastSeenWhatsNewId: '',
   onboardingCompletedId: initialBootOnboarding ? ONBOARDING_PENDING_ID : '',
+  quickGuideSeen: true,
   studyGoalHintSeen: true,
   envInfo: {
     platform: initialPlatform,
@@ -649,7 +690,7 @@ const initialState: AppState = {
   collapsedDeckIds: [],
   deckOrderIds: [],
   sidebarCollapsed: false,
-  compatMode: true,
+  compatMode: false,
   sandboxNoteTypeIds: [],
 
   reviewQueue: [],
@@ -663,6 +704,7 @@ const initialState: AppState = {
   sessionUniqueCardIds: [],
   sessionNativeRemainingCount: null,
   sessionCorrectCount: 0,
+  reviewSessionEpoch: 0,
   undoStack: [],
   playingAudioFile: null,
 
@@ -1923,6 +1965,21 @@ export const appActions = {
           REVIEW_CONTENT_SCALES.includes(prefs.reviewContentScale as ReviewContentScale)
             ? (prefs.reviewContentScale as ReviewContentScale)
             : state.reviewContentScale,
+        reviewFontFamily:
+          prefs?.reviewFontFamily &&
+          ['default', 'sans', 'serif', 'mono'].includes(prefs.reviewFontFamily)
+            ? prefs.reviewFontFamily
+            : state.reviewFontFamily,
+        reviewLineHeight:
+          prefs?.reviewLineHeight &&
+          ['compact', 'normal', 'relaxed'].includes(prefs.reviewLineHeight)
+            ? prefs.reviewLineHeight
+            : state.reviewLineHeight,
+        reviewTextAlign:
+          prefs?.reviewTextAlign &&
+          ['auto', 'left', 'center'].includes(prefs.reviewTextAlign)
+            ? prefs.reviewTextAlign
+            : state.reviewTextAlign,
         reviewDockPosition:
           prefs?.reviewDockPosition === 'side' || prefs?.reviewDockPosition === 'bottom'
             ? prefs.reviewDockPosition
@@ -1960,6 +2017,10 @@ export const appActions = {
           prefs?.showReviewRatingToast !== undefined
             ? Boolean(prefs.showReviewRatingToast)
             : state.showReviewRatingToast,
+        showReviewMilestones:
+          prefs?.showReviewMilestones !== undefined
+            ? Boolean(prefs.showReviewMilestones)
+            : state.showReviewMilestones,
         zenSoundEnabled:
           prefs?.zenSoundEnabled !== undefined
             ? Boolean(prefs.zenSoundEnabled)
@@ -1990,6 +2051,10 @@ export const appActions = {
             ? normalizeOnboardingId(prefs.onboardingCompletedId)
             : state.onboardingCompletedId,
         onboardingHydrated: dashValid ? true : state.onboardingHydrated,
+        quickGuideSeen:
+          prefs?.quickGuideSeen !== undefined
+            ? Boolean(prefs.quickGuideSeen)
+            : state.quickGuideSeen,
         studyGoalHintSeen:
           dashValid && (dash!.studyGoals?.goals?.length ?? 0) > 0
             ? true
@@ -2293,7 +2358,7 @@ export const appActions = {
   },
 
   async checkDayRollover(source = 'frontend') {
-    if (!isAnkiNativeEnv() || state.isInitialSyncing) return;
+    if (!isAnkiNativeEnv() || state.isInitialSyncing || state.syncing) return;
     if (rolloverCheckInFlight) return rolloverCheckInFlight;
 
     rolloverCheckInFlight = (async () => {
@@ -2401,6 +2466,9 @@ export const appActions = {
     cardAudioVolume?: number;
     reviewStageWidth?: ReviewStageWidth;
     reviewContentScale?: ReviewContentScale;
+    reviewFontFamily?: ReviewFontFamily;
+    reviewLineHeight?: ReviewLineHeight;
+    reviewTextAlign?: ReviewTextAlign;
     reviewDockPosition?: ReviewDockPosition;
     reviewSwipeGestures?: boolean;
     reviewSwipeLeftAction?: ReviewSwipeAction;
@@ -2409,9 +2477,11 @@ export const appActions = {
     reviewFeedbackSound?: boolean;
     reviewFeedbackSoundVolume?: number;
     showReviewRatingToast?: boolean;
+    showReviewMilestones?: boolean;
     supportPrompt?: SupportPromptState;
     lastSeenWhatsNewId?: string;
     onboardingCompletedId?: string;
+    quickGuideSeen?: boolean;
     studyGoalHintSeen?: boolean;
   }): Promise<boolean> {
     const normalizedTheme = patch.theme !== undefined ? normalizeThemeMode(patch.theme) : undefined;
@@ -2474,6 +2544,9 @@ export const appActions = {
         : {}),
       ...(patch.reviewStageWidth !== undefined ? { reviewStageWidth: patch.reviewStageWidth } : {}),
       ...(patch.reviewContentScale !== undefined ? { reviewContentScale: patch.reviewContentScale } : {}),
+      ...(patch.reviewFontFamily !== undefined ? { reviewFontFamily: patch.reviewFontFamily } : {}),
+      ...(patch.reviewLineHeight !== undefined ? { reviewLineHeight: patch.reviewLineHeight } : {}),
+      ...(patch.reviewTextAlign !== undefined ? { reviewTextAlign: patch.reviewTextAlign } : {}),
       ...(patch.reviewDockPosition !== undefined ? { reviewDockPosition: patch.reviewDockPosition } : {}),
       ...(patch.reviewSwipeGestures !== undefined
         ? { reviewSwipeGestures: Boolean(patch.reviewSwipeGestures) }
@@ -2519,6 +2592,9 @@ export const appActions = {
       ...(patch.showReviewRatingToast !== undefined
         ? { showReviewRatingToast: Boolean(patch.showReviewRatingToast) }
         : {}),
+      ...(patch.showReviewMilestones !== undefined
+        ? { showReviewMilestones: Boolean(patch.showReviewMilestones) }
+        : {}),
       ...(patch.supportPrompt !== undefined
         ? { supportPrompt: normalizeSupportPromptState(patch.supportPrompt) }
         : {}),
@@ -2527,6 +2603,9 @@ export const appActions = {
         : {}),
       ...(patch.onboardingCompletedId !== undefined
         ? { onboardingCompletedId: normalizeOnboardingId(patch.onboardingCompletedId) }
+        : {}),
+      ...(patch.quickGuideSeen !== undefined
+        ? { quickGuideSeen: Boolean(patch.quickGuideSeen) }
         : {}),
       ...(patch.studyGoalHintSeen !== undefined
         ? { studyGoalHintSeen: Boolean(patch.studyGoalHintSeen) }
@@ -2577,6 +2656,9 @@ export const appActions = {
         if (
           patch.reviewStageWidth !== undefined ||
           patch.reviewContentScale !== undefined ||
+          patch.reviewFontFamily !== undefined ||
+          patch.reviewLineHeight !== undefined ||
+          patch.reviewTextAlign !== undefined ||
           patch.reviewDockPosition !== undefined ||
           patch.reviewSwipeGestures !== undefined ||
           patch.reviewSwipeLeftAction !== undefined ||
@@ -2584,6 +2666,7 @@ export const appActions = {
           patch.mcqShuffleOptions !== undefined ||
           patch.reviewFeedbackSound !== undefined ||
           patch.showReviewRatingToast !== undefined ||
+          patch.showReviewMilestones !== undefined ||
           patch.answerButtonMode !== undefined
         ) {
           trackAnalytics('feature_use', { feature: 'view_tuning' });
@@ -3159,6 +3242,11 @@ export const appActions = {
       } = { synced: true };
 
       if (isAnkiNativeEnv()) {
+        if (typeof requestAnimationFrame === 'function') {
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => setTimeout(resolve, 0));
+          });
+        }
         syncRes = await callAnki('sync');
       }
 
@@ -3495,6 +3583,280 @@ export const appActions = {
       void appActions.updatePreferences(patch);
     }
     trackAnalytics('feature_use', { feature: 'onboarding_complete' });
+  },
+
+  openQuickGuide(opts?: { tab?: QuickGuideCategoryId; highlightItemId?: string | null }) {
+    setAppState({
+      quickGuideOpen: true,
+      quickGuideInitialTab: opts?.tab ?? 'review',
+      quickGuideHighlightItemId: opts?.highlightItemId ?? null,
+    });
+    if (!state.quickGuideSeen) {
+      void appActions.updatePreferences({ quickGuideSeen: true });
+    }
+    trackAnalytics('feature_use', { feature: 'quick_guide_open' });
+  },
+
+  closeQuickGuide() {
+    setAppState({
+      quickGuideOpen: false,
+      quickGuideHighlightItemId: null,
+    });
+  },
+
+  _runGuidePrepare(prepare?: GuidePrepareAction) {
+    if (!prepare) return;
+    switch (prepare) {
+      case 'open_settings_maintenance':
+        setAppState({
+          quickAddOpen: false,
+          cmdKOpen: false,
+          vacationModalOpen: false,
+          icuModalOpen: false,
+          studyGoalsModalOpen: false,
+          settingsOpen: true,
+          settingsInitialTab: 'maintenance',
+        });
+        break;
+      case 'open_settings_answer':
+        setAppState({
+          quickAddOpen: false,
+          cmdKOpen: false,
+          vacationModalOpen: false,
+          icuModalOpen: false,
+          studyGoalsModalOpen: false,
+          settingsOpen: true,
+          settingsInitialTab: 'answer',
+        });
+        break;
+      case 'open_settings_appearance':
+        setAppState({
+          quickAddOpen: false,
+          cmdKOpen: false,
+          vacationModalOpen: false,
+          icuModalOpen: false,
+          studyGoalsModalOpen: false,
+          settingsOpen: true,
+          settingsInitialTab: 'appearance',
+        });
+        break;
+      case 'open_settings_native':
+        setAppState({
+          quickAddOpen: false,
+          cmdKOpen: false,
+          vacationModalOpen: false,
+          icuModalOpen: false,
+          studyGoalsModalOpen: false,
+          settingsOpen: true,
+          settingsInitialTab: 'native',
+        });
+        break;
+      case 'open_decks':
+        setAppState({
+          settingsOpen: false,
+          quickAddOpen: false,
+          cmdKOpen: false,
+          activeTab: 'decks',
+        });
+        break;
+      case 'open_library':
+        setAppState({
+          settingsOpen: false,
+          quickAddOpen: false,
+          cmdKOpen: false,
+          activeTab: 'library',
+        });
+        break;
+      case 'open_stats':
+        setAppState({
+          settingsOpen: false,
+          quickAddOpen: false,
+          cmdKOpen: false,
+          activeTab: 'stats',
+        });
+        break;
+      case 'open_cmdk':
+        setAppState({
+          settingsOpen: false,
+          quickAddOpen: false,
+          cmdKOpen: true,
+        });
+        break;
+      case 'open_quick_add':
+        setAppState({
+          settingsOpen: false,
+          cmdKOpen: false,
+        });
+        appActions.openQuickAdd();
+        break;
+      case 'open_goals_create':
+        setAppState({
+          settingsOpen: false,
+          quickAddOpen: false,
+          cmdKOpen: false,
+        });
+        appActions.openStudyGoalsModal(null, 'create');
+        break;
+      case 'open_vacation':
+        setAppState({
+          settingsOpen: false,
+          quickAddOpen: false,
+          cmdKOpen: false,
+        });
+        appActions.openVacationModal('status');
+        break;
+      case 'open_rescue':
+        setAppState({
+          settingsOpen: false,
+          quickAddOpen: false,
+          cmdKOpen: false,
+        });
+        appActions.openIcuModal('rescue');
+        break;
+      case 'toggle_zen':
+        setAppState({
+          settingsOpen: false,
+          quickAddOpen: false,
+          cmdKOpen: false,
+        });
+        appActions.toggleZenMode();
+        break;
+      default:
+        break;
+    }
+  },
+
+  startGuideTour(tourId: string) {
+    setAppState({
+      quickGuideOpen: false,
+      quickGuideHighlightItemId: null,
+    });
+    if (tourId === 'zen') {
+      appActions._runGuidePrepare('toggle_zen');
+      return;
+    }
+    const steps = GUIDE_TOURS[tourId];
+    if (!steps || steps.length === 0) return;
+    appActions._runGuidePrepare(steps[0].prepare);
+    setAppState({
+      activeGuideTour: {
+        tourId,
+        stepIndex: 0,
+        steps,
+      },
+    });
+  },
+
+  advanceGuideTour() {
+    const tour = state.activeGuideTour;
+    if (!tour) return;
+    const nextIndex = tour.stepIndex + 1;
+    if (nextIndex >= tour.steps.length) {
+      setAppState({ activeGuideTour: null });
+      return;
+    }
+    appActions._runGuidePrepare(tour.steps[nextIndex].prepare);
+    setAppState({
+      activeGuideTour: {
+        ...tour,
+        stepIndex: nextIndex,
+      },
+    });
+  },
+
+  dismissGuideTour() {
+    if (state.activeGuideTour) {
+      setAppState({ activeGuideTour: null });
+    }
+  },
+
+  queueReviewerHint(hintId: ReviewerHintId, startNow = false) {
+    const nextHints = state.pendingReviewerHints.includes(hintId)
+      ? state.pendingReviewerHints
+      : [...state.pendingReviewerHints, hintId];
+    setAppState({
+      quickGuideOpen: false,
+      quickGuideHighlightItemId: null,
+      pendingReviewerHints: nextHints,
+    });
+    if (startNow && state.dashboard.todayStats.totalPending > 0) {
+      void appActions.startReview();
+      return;
+    }
+    showToast(translate(state.resolvedLang, 'guideReviewerHintQueuedToast'));
+  },
+
+  consumePendingReviewerHint() {
+    if (state.activeGuideTour || state.pendingReviewerHints.length === 0) return;
+    const [hintId, ...rest] = state.pendingReviewerHints;
+    const step = REVIEWER_HINT_TOURS[hintId];
+    setAppState({
+      pendingReviewerHints: rest,
+      activeGuideTour: step
+        ? {
+            tourId: `reviewer_${hintId}`,
+            stepIndex: 0,
+            steps: [step],
+          }
+        : null,
+    });
+  },
+
+  runQuickGuideAction(actionId: QuickGuideActionId) {
+    setAppState({
+      quickGuideOpen: false,
+      quickGuideHighlightItemId: null,
+    });
+    switch (actionId) {
+      case 'start_review':
+        if (state.dashboard.todayStats.totalPending > 0) {
+          void appActions.startReview();
+        } else {
+          setAppState({ activeTab: 'dashboard' });
+        }
+        break;
+      case 'open_settings_answer':
+        setAppState({ settingsOpen: true, settingsInitialTab: 'answer' });
+        break;
+      case 'open_settings_appearance':
+        setAppState({ settingsOpen: true, settingsInitialTab: 'appearance' });
+        break;
+      case 'open_settings_shortcuts':
+        setAppState({ settingsOpen: true, settingsInitialTab: 'shortcuts' });
+        break;
+      case 'toggle_zen':
+        appActions.toggleZenMode();
+        break;
+      case 'open_decks':
+        setAppState({ activeTab: 'decks' });
+        break;
+      case 'open_library':
+        setAppState({ activeTab: 'library' });
+        break;
+      case 'open_stats':
+        setAppState({ activeTab: 'stats' });
+        break;
+      case 'open_cmdk':
+        setAppState({ cmdKOpen: true });
+        break;
+      case 'open_quick_add':
+        appActions.openQuickAdd();
+        break;
+      case 'open_study_goals':
+        appActions.openStudyGoalsModal();
+        break;
+      case 'open_vacation':
+        appActions.openVacationModal('status');
+        break;
+      case 'open_rescue':
+        appActions.openIcuModal('rescue');
+        break;
+      case 'open_onboarding':
+        appActions.openOnboardingModal(true);
+        break;
+      default:
+        break;
+    }
   },
 
   openStudyGoalsModal(
@@ -3849,6 +4211,7 @@ export const appActions = {
           sessionNativeRemainingCount: null,
           sessionCorrectCount: 0,
           sessionTotalTimeMs: 0,
+          reviewSessionEpoch: state.reviewSessionEpoch + 1,
           undoStack: [],
           revealedHintsCount: 2,
           inlineEditing: false,
@@ -4053,11 +4416,13 @@ export const appActions = {
     shiftReviewCards?: boolean;
     freezeStreak?: boolean;
   }) {
+    const reqGen = state.profileGeneration;
     setAppState({
       isLoading: true,
       vacationProgress: { action: 'set_vacation', stage: 'preparing', processed: 0, total: 0 },
     });
     await yieldForPaint();
+    if (reqGen !== state.profileGeneration) return;
     try {
       const res = await callAnki<{
         success: boolean;
@@ -4065,6 +4430,7 @@ export const appActions = {
         vacation?: any;
         vacationHistory?: any[];
       }>('set_vacation', params);
+      if (reqGen !== state.profileGeneration) return;
       if (res?.success === false) {
         setAppState({ isLoading: false, vacationProgress: null });
         showToast(res?.message || tState('vacationModalTitle'));
@@ -4093,22 +4459,26 @@ export const appActions = {
       trackAnalytics('feature_use', { feature: 'vacation' });
       showToast(`${tState('vacationActiveBadge')} (${params.days} ${tState('daysUnit')})`);
       setTimeout(() => {
+        if (reqGen !== state.profileGeneration) return;
         void appActions.refreshDashboard(true);
         appActions.syncCollection();
       }, 80);
       return res;
     } catch (err: any) {
+      if (reqGen !== state.profileGeneration) return;
       setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('vacationModalTitle'));
     }
   },
 
   async endVacation() {
+    const reqGen = state.profileGeneration;
     setAppState({
       isLoading: true,
       vacationProgress: { action: 'end_vacation', stage: 'preparing', processed: 0, total: 0 },
     });
     await yieldForPaint();
+    if (reqGen !== state.profileGeneration) return;
     try {
       const res = await callAnki<{
         success: boolean;
@@ -4119,6 +4489,7 @@ export const appActions = {
         pendingLimitRestore?: any;
         vacationHistory?: any[];
       }>('end_vacation', {});
+      if (reqGen !== state.profileGeneration) return;
       const restoreFailed = res?.limitRestoreOk === false;
       const nextDashboard = {
         ...state.dashboard,
@@ -4161,22 +4532,26 @@ export const appActions = {
         showToast(res?.message || tState('endVacationBtn'));
       }
       setTimeout(() => {
+        if (reqGen !== state.profileGeneration) return;
         void appActions.refreshDashboard(true);
         appActions.syncCollection();
       }, 80);
       return res;
     } catch (err: any) {
+      if (reqGen !== state.profileGeneration) return;
       setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('endVacationBtn'));
     }
   },
 
   async cancelVacation() {
+    const reqGen = state.profileGeneration;
     setAppState({
       isLoading: true,
       vacationProgress: { action: 'cancel_vacation', stage: 'preparing', processed: 0, total: 0 },
     });
     await yieldForPaint();
+    if (reqGen !== state.profileGeneration) return;
     try {
       const res = await callAnki<{
         success: boolean;
@@ -4187,6 +4562,7 @@ export const appActions = {
         pendingLimitRestore?: any;
         vacationHistory?: any[];
       }>('cancel_vacation', {});
+      if (reqGen !== state.profileGeneration) return;
       if (res?.success === false) {
         setAppState({
           isLoading: false,
@@ -4196,6 +4572,7 @@ export const appActions = {
         });
         showToast(res?.message || tState('vacationRevertBtn'));
         setTimeout(() => {
+          if (reqGen !== state.profileGeneration) return;
           void appActions.refreshDashboard(true);
         }, 80);
         return res;
@@ -4242,11 +4619,13 @@ export const appActions = {
         showToast(res?.message || tState('vacationRevertBtn'));
       }
       setTimeout(() => {
+        if (reqGen !== state.profileGeneration) return;
         void appActions.refreshDashboard(true);
         appActions.syncCollection();
       }, 80);
       return res;
     } catch (err: any) {
+      if (reqGen !== state.profileGeneration) return;
       setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('vacationRevertBtn'));
     }
@@ -4257,11 +4636,13 @@ export const appActions = {
     fallbackLimit?: number;
     dismiss?: boolean;
   }) {
+    const reqGen = state.profileGeneration;
     setAppState({
       isLoading: true,
       vacationProgress: { action: 'restore_vacation_limits', stage: 'preparing', processed: 0, total: 0 },
     });
     await yieldForPaint();
+    if (reqGen !== state.profileGeneration) return;
     try {
       const res = await callAnki<{
         success: boolean;
@@ -4273,6 +4654,7 @@ export const appActions = {
         message?: string;
         error?: string;
       }>('restore_vacation_limits', opts || {});
+      if (reqGen !== state.profileGeneration) return;
       const nextDashboard = {
         ...state.dashboard,
         ...(state.dashboard.vacation
@@ -4288,6 +4670,7 @@ export const appActions = {
       if (res?.dismissed) {
         showToast(tState('vacationLimitRestoreDismissBtn'));
         setTimeout(() => {
+          if (reqGen !== state.profileGeneration) return;
           void appActions.refreshDashboard(true);
         }, 80);
         return res;
@@ -4299,6 +4682,7 @@ export const appActions = {
           })
         );
         setTimeout(() => {
+          if (reqGen !== state.profileGeneration) return;
           void appActions.refreshDashboard(true);
           appActions.syncCollection();
         }, 80);
@@ -4315,11 +4699,13 @@ export const appActions = {
             : res?.message || res?.error || tState('vacationLimitRestoreWarningTitle')
         );
         setTimeout(() => {
+          if (reqGen !== state.profileGeneration) return;
           void appActions.refreshDashboard(true);
         }, 80);
       }
       return res;
     } catch (err: any) {
+      if (reqGen !== state.profileGeneration) return;
       setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('vacationLimitRestoreWarningTitle'));
     }
@@ -4331,11 +4717,13 @@ export const appActions = {
     deckId?: string;
     includeTodayDue?: boolean;
   }) {
+    const reqGen = state.profileGeneration;
     setAppState({
       isLoading: true,
       vacationProgress: { action: 'rescue_backlog', stage: 'preparing', processed: 0, total: 0 },
     });
     await yieldForPaint();
+    if (reqGen !== state.profileGeneration) return { success: false, message: '' };
     try {
       const res = await callAnki<{
         success: boolean;
@@ -4345,6 +4733,7 @@ export const appActions = {
         receipt?: RescueReceipt;
         rescueHistory?: RescueReceipt[];
       }>('rescue_backlog', params);
+      if (reqGen !== state.profileGeneration) return { success: false, message: '' };
 
       if (res?.success !== true) {
         setAppState({ isLoading: false, vacationProgress: null });
@@ -4373,11 +4762,13 @@ export const appActions = {
       trackAnalytics('feature_use', { feature: 'relief' });
       showToast(res?.message || tState('backlogModalTitle'));
       setTimeout(() => {
+        if (reqGen !== state.profileGeneration) return;
         void appActions.initFromAnki(true);
         appActions.syncCollection();
       }, 80);
       return res || { success: true, message: tState('backlogModalTitle') };
     } catch (err: any) {
+      if (reqGen !== state.profileGeneration) return { success: false, message: '' };
       setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('backlogModalTitle'));
       return { success: false, message: String(err) };
@@ -4385,11 +4776,13 @@ export const appActions = {
   },
 
   async undoRescue() {
+    const reqGen = state.profileGeneration;
     setAppState({
       isLoading: true,
       vacationProgress: { action: 'undo_rescue', stage: 'preparing', processed: 0, total: 0 },
     });
     await yieldForPaint();
+    if (reqGen !== state.profileGeneration) return { success: false, message: '' };
     try {
       const res = await callAnki<{
         success: boolean;
@@ -4400,11 +4793,13 @@ export const appActions = {
         receipt?: RescueReceipt;
         rescueHistory?: RescueReceipt[];
       }>('undo_rescue', {});
+      if (reqGen !== state.profileGeneration) return { success: false, message: '' };
       if (res?.success !== true) {
         setAppState({ isLoading: false, vacationProgress: null });
         showToast(res?.message || tState('icuUndoReliefBtn'));
         if (res?.hasConflicts) {
           setTimeout(() => {
+            if (reqGen !== state.profileGeneration) return;
             void appActions.initFromAnki(true);
           }, 80);
         }
@@ -4436,11 +4831,13 @@ export const appActions = {
       });
       showToast(res?.message || tState('icuUndoReliefBtn'));
       setTimeout(() => {
+        if (reqGen !== state.profileGeneration) return;
         void appActions.initFromAnki(true);
         appActions.syncCollection();
       }, 80);
       return res;
     } catch (err: any) {
+      if (reqGen !== state.profileGeneration) return { success: false, message: '' };
       setAppState({ isLoading: false, vacationProgress: null });
       showToast(err?.message || tState('icuUndoReliefBtn'));
       return { success: false, message: String(err) };
@@ -4980,6 +5377,7 @@ export const appActions = {
         sessionNativeRemainingCount: null,
         sessionCorrectCount: 0,
         sessionTotalTimeMs: 0,
+        reviewSessionEpoch: state.reviewSessionEpoch + 1,
         undoStack: [],
         revealedHintsCount: 2,
         inlineEditing: false,
@@ -5018,6 +5416,7 @@ export const appActions = {
       sessionNativeRemainingCount: null,
       sessionCorrectCount: 0,
       sessionTotalTimeMs: 0,
+      reviewSessionEpoch: state.reviewSessionEpoch + 1,
       undoStack: [],
       revealedHintsCount: 2,
       inlineEditing: false,
@@ -7853,10 +8252,15 @@ export const appActions = {
       whatsNewManualOpen: false,
       onboardingModalOpen: false,
       onboardingManualOpen: false,
+      quickGuideOpen: false,
+      quickGuideHighlightItemId: null,
+      activeGuideTour: null,
+      pendingReviewerHints: [],
       studyGoalsModalOpen: false,
       studyGoalsModalMode: 'overview',
       studyGoalsInitialGoalId: null,
       studyGoalHintSeen: true,
+      vacationProgress: null,
       pendingDeckOptionsId: null,
       inspectorOpen: false,
       scratchpadOpen: false,
@@ -7892,6 +8296,7 @@ export const appActions = {
       sessionUniqueCardIds: [],
       sessionNativeRemainingCount: null,
       sessionCorrectCount: 0,
+      reviewSessionEpoch: prev.reviewSessionEpoch + 1,
       undoStack: [],
       playingAudioFile: null,
       inlineEditing: false,

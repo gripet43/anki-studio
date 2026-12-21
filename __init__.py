@@ -479,6 +479,7 @@ class AnkiModernHost:
         self.webview: Optional[Any] = None
         self.is_modern_visible: bool = False
         self._pending_theme_sync: bool = False
+        self._bulk_op_depth: int = 0
         self._webview_profile_key: Optional[str] = None
         self._webview_needs_profile_reset: bool = False
         self._sync_error_in_flight: Optional[str] = None
@@ -1074,6 +1075,7 @@ class AnkiModernHost:
     def emit_vacation_progress(self, payload: Dict[str, Any]) -> None:
         """Pushes live vacation/rescue progress to the SPA and briefly pumps paint events without re-entering user input."""
         self._emit_js_event("anki:vacation-progress", payload)
+        self._bulk_op_depth += 1
         try:
             from aqt.qt import QCoreApplication, QEventLoop
 
@@ -1085,6 +1087,8 @@ class AnkiModernHost:
                     app.processEvents(exclude_input, 32)
         except Exception:
             pass
+        finally:
+            self._bulk_op_depth = max(0, self._bulk_op_depth - 1)
 
     def get_startup_sync_state(self) -> Dict[str, Any]:
         """Reports Anki's startup auto-sync status so the SPA can coordinate a single seamless sync transition."""
@@ -1379,10 +1383,31 @@ class AnkiModernHost:
             except Exception:
                 pass
 
-    def _schedule_next_rollover_shot(self) -> None:
+    def _is_collection_busy(self, *, ignore_progress: bool = False) -> bool:
+        """True while a background Anki task (sync or periodic backup) may hold the Rust collection mutex."""
+        if getattr(self, "_sync_in_progress", False):
+            return True
+        if ignore_progress:
+            return False
+        mw = self._get_active_mw()
+        progress = getattr(mw, "progress", None) if mw is not None else None
+        busy_fn = getattr(progress, "busy", None) if progress is not None else None
+        if callable(busy_fn):
+            try:
+                if busy_fn() is True:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _schedule_next_rollover_shot(self, *, ignore_progress: bool = False) -> None:
         """Arm the single-shot timer for `day_cutoff + 2s` (clamped for 32-bit Qt)."""
         timer = self._rollover_shot_timer
         if timer is None:
+            return
+        if getattr(self, "_bulk_op_depth", 0) > 0 or self._is_collection_busy(
+            ignore_progress=ignore_progress
+        ):
             return
         col = None
         try:
@@ -1409,6 +1434,11 @@ class AnkiModernHost:
 
     def _check_day_rollover(self, source: str = "timer", force_reschedule: bool = False) -> bool:
         """Refresh overdue scheduler cutoff, evaluate day rollover, and notify webview."""
+        ignore_progress = source == "sync"
+        if getattr(self, "_bulk_op_depth", 0) > 0 or self._is_collection_busy(
+            ignore_progress=ignore_progress
+        ):
+            return False
         col = None
         try:
             from aqt import mw
@@ -1423,7 +1453,7 @@ class AnkiModernHost:
         res = self.router.day_tracker.evaluate(timing)
         changed = bool(res.get("changed"))
         if changed or force_reschedule:
-            self._schedule_next_rollover_shot()
+            self._schedule_next_rollover_shot(ignore_progress=ignore_progress)
         if changed and self.is_modern_visible:
             self._emit_js_event(
                 "anki:day-changed",

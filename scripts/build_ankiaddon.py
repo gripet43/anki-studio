@@ -223,6 +223,8 @@ def create_ankiaddon_package() -> Path:
                         raw["last_seen_whats_new_id"] = ""
                     if "onboarding_completed_id" in raw:
                         raw["onboarding_completed_id"] = ""
+                    if "quick_guide_seen" in raw:
+                        raw["quick_guide_seen"] = False
                     zf.writestr(filename, json.dumps(raw, ensure_ascii=False, indent=2))
                 else:
                     if not filepath.exists():

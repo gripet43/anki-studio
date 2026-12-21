@@ -1,11 +1,11 @@
 import type { TranslationKey } from '../i18n/translations';
 import type { WhatsNewIllustrationVariant } from '../components/common/ThemeIllustrations';
 
-export const CURRENT_WHATS_NEW_ID = '1.9-highlights';
-export const WHATS_NEW_DISPLAY_VERSION = '1.9';
+export const CURRENT_WHATS_NEW_ID = '1.10-highlights';
+export const WHATS_NEW_DISPLAY_VERSION = '1.10';
 export const WHATS_NEW_SETTLE_MS = 650;
 
-export type WhatsNewSlideId = 'stats_upgrade' | 'share_card' | 'scratchpad' | 'native_editor';
+export type WhatsNewSlideId = 'typography_render' | 'quiet_milestones' | 'quick_guide' | 'audio_polish';
 
 export interface WhatsNewSlide {
   id: WhatsNewSlideId;
@@ -18,29 +18,29 @@ export interface WhatsNewSlide {
 
 export const WHATS_NEW_SLIDES: readonly WhatsNewSlide[] = [
   {
-    id: 'stats_upgrade',
-    illustration: 'stats_upgrade',
+    id: 'typography_render',
+    illustration: 'customize',
     titleKey: 'whatsNewSlide1Title',
     descKey: 'whatsNewSlide1Desc',
     whereKey: 'whatsNewSlide1Where',
   },
   {
-    id: 'share_card',
-    illustration: 'share_card',
+    id: 'quiet_milestones',
+    illustration: 'celebration',
     titleKey: 'whatsNewSlide2Title',
     descKey: 'whatsNewSlide2Desc',
     whereKey: 'whatsNewSlide2Where',
   },
   {
-    id: 'scratchpad',
-    illustration: 'scratchpad',
+    id: 'quick_guide',
+    illustration: 'workspace',
     titleKey: 'whatsNewSlide3Title',
     descKey: 'whatsNewSlide3Desc',
     whereKey: 'whatsNewSlide3Where',
   },
   {
-    id: 'native_editor',
-    illustration: 'native_editor',
+    id: 'audio_polish',
+    illustration: 'zen',
     titleKey: 'whatsNewSlide4Title',
     descKey: 'whatsNewSlide4Desc',
     whereKey: 'whatsNewSlide4Where',

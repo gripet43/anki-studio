@@ -11,6 +11,7 @@ import {
   HORIZONTAL_LOCK_MIN_PX,
   HORIZONTAL_LOCK_SLOPE_RATIO,
   normalizeReviewSwipeAction,
+  noteBlockedWheelInertia,
   PULL_FLIP_THRESHOLD_PX,
   resetSwipeForCardChange,
   stepNativeWheelPhase,
@@ -758,4 +759,56 @@ test('fast flick deceleration still continuing forward does not double-fire stro
     atScrollTop: true,
   });
   assert.equal(commitCross.hapticPattern, null);
+});
+
+test('post-swipe inertia tail during fly-off and tiny unflipped drift do not wobble incoming card', () => {
+  const s = createSwipeGestureState(false);
+  // Commit a right swipe at t=1000
+  stepSwipeWheel(s, { deltaX: 40, deltaY: 0, deltaMode: 0, timestampMs: 960, isCardFlipped: true, atScrollTop: true });
+  stepSwipeWheel(s, { deltaX: 90, deltaY: 0, deltaMode: 0, timestampMs: 990, isCardFlipped: true, atScrollTop: true });
+  const dec = stepSwipeRelease(s, true, 1000, true);
+  assert.equal(dec.kind, 'rate');
+
+  // Outgoing card flies off 1000..1200ms while momentum wheel events keep firing
+  noteBlockedWheelInertia(s, 1080);
+  noteBlockedWheelInertia(s, 1160);
+  resetSwipeForCardChange(s, 1200, { preserveCooldown: true });
+
+  // Trailing momentum continues past cooldown (1380..1500ms) at 40ms intervals -> must stay locked
+  for (const ts of [1240, 1280, 1320, 1360, 1400, 1440, 1480]) {
+    const step = stepSwipeWheel(s, {
+      deltaX: 18,
+      deltaY: 0,
+      deltaMode: 0,
+      timestampMs: ts,
+      isCardFlipped: false,
+      atScrollTop: true,
+    });
+    assert.equal(step.handled, false, `inertia event at ${ts}ms should not wobble incoming card`);
+    assert.equal(step.pose.visualX, 0);
+  }
+
+  // After genuine silence (>180ms), tiny 12px stray horizontal drift on unflipped front still does not wobble
+  const tinyDrift = stepSwipeWheel(s, {
+    deltaX: 12,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 1750,
+    isCardFlipped: false,
+    atScrollTop: true,
+  });
+  assert.equal(tinyDrift.handled, false);
+  assert.equal(tinyDrift.pose.visualX, 0);
+
+  // Deliberate horizontal swipe (>24px) on unflipped front still provides rubber-band wobble feedback
+  const deliberate = stepSwipeWheel(s, {
+    deltaX: 18,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 1770,
+    isCardFlipped: false,
+    atScrollTop: true,
+  });
+  assert.equal(deliberate.handled, true);
+  assert.ok(Math.abs(deliberate.pose.visualX) > 0);
 });

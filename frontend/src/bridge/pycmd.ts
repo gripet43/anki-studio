@@ -444,8 +444,11 @@ export interface SupportPromptState {
   lastActiveDate?: string;
   coreActionCount?: number;
 }
-export type ReviewContentScale = 90 | 100 | 115 | 130 | 150;
-export const REVIEW_CONTENT_SCALES: readonly ReviewContentScale[] = [90, 100, 115, 130, 150] as const;
+export type ReviewContentScale = 70 | 80 | 90 | 100 | 115 | 130 | 150;
+export const REVIEW_CONTENT_SCALES: readonly ReviewContentScale[] = [70, 80, 90, 100, 115, 130, 150] as const;
+export type ReviewFontFamily = 'default' | 'sans' | 'serif' | 'mono';
+export type ReviewLineHeight = 'compact' | 'normal' | 'relaxed';
+export type ReviewTextAlign = 'auto' | 'left' | 'center';
 
 export const AVATAR_PRESET_IDS = [
   'book',
@@ -513,6 +516,12 @@ export interface UserPreferences {
   reviewStageWidth?: ReviewStageWidth;
   /** 学习模式卡片内容流式缩放比例（%）。 */
   reviewContentScale?: ReviewContentScale;
+  /** 学习模式卡片字体（跨端同步）。 */
+  reviewFontFamily?: ReviewFontFamily;
+  /** 学习模式卡片行距（跨端同步）。 */
+  reviewLineHeight?: ReviewLineHeight;
+  /** 学习模式卡片对齐方式（跨端同步）。 */
+  reviewTextAlign?: ReviewTextAlign;
   /** 学习模式操作栏位置：'bottom'（底部，默认）或 'side'（右侧栏）。 */
   reviewDockPosition?: ReviewDockPosition;
   /** 学习页面双指滑动手势开关（左右滑评分 / 下拉翻面），默认开启。 */
@@ -531,6 +540,8 @@ export interface UserPreferences {
   reviewFeedbackSoundVolume?: number;
   /** 评分后显示顶部提示开关（默认开启；禅模式下保持静默）。 */
   showReviewRatingToast?: boolean;
+  /** 复习进度条阶段里程碑与伴读小猫轻呼应开关（默认开启；禅模式下保持静默）。 */
+  showReviewMilestones?: boolean;
   /** 禅模式音效开关（默认开启）。 */
   zenSoundEnabled?: boolean;
   /** 禅模式音效音量（0–1，默认 0.5）。 */
@@ -545,6 +556,8 @@ export interface UserPreferences {
   lastSeenWhatsNewId?: string;
   /** 首次打开新手引导（Onboarding）完成状态（全局：'' / 'pending' / 'legacy' / 'v1'）。 */
   onboardingCompletedId?: string;
+  /** 侧边栏常用功能速查按钮的一次性未读红点是否已查看（全局）。 */
+  quickGuideSeen?: boolean;
   /** 当前 Profile 是否已见过首页倒计时一次性发现小红点（按 Profile 隔离持久化）。 */
   studyGoalHintSeen?: boolean;
 }

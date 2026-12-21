@@ -13,9 +13,19 @@ import {
   REVIEW_CONTENT_SCALES,
   ReviewContentScale,
   ReviewDockPosition,
+  ReviewFontFamily,
+  ReviewLineHeight,
   ReviewStageWidth,
+  ReviewTextAlign,
   triggerNativeHaptic,
+  callAnki,
+  isAnkiNativeEnv,
 } from '../../bridge/pycmd';
+import {
+  buildReviewTypographyOverrideCss,
+  resolveReviewFontFamilyCss,
+  resolveReviewLineHeightValue,
+} from '../../utils/cardTypography';
 import { formatShortcut, translate } from '../../i18n/translations';
 import { usePresence } from '../../hooks/usePresence';
 import {
@@ -36,10 +46,18 @@ import { buildShuffledMcqOptions, evaluateMcqSelection } from '../../utils/mcq';
 import {
   playMcqCorrectChime,
   playMcqWrongTone,
+  playReviewMilestoneChime,
   preloadReviewFeedbackSounds,
 } from '../../utils/reviewFeedbackAudio';
+import {
+  evaluateReviewMilestoneProgress,
+  REVIEW_MILESTONE_SOUND_DELAY_MS,
+  REVIEW_MILESTONE_WHISPER_MS,
+  type ReviewMilestonePercent,
+} from '../../utils/reviewMilestones';
 import { shouldTriggerSupportPromptModal } from '../../utils/supportPrompt';
 import { McqReviewCard } from './McqReviewCard';
+import { ReviewerProgressBar } from './ReviewerProgressBar';
 import {
   resolveManualPlayAudioFiles,
   resolveVisibleAudioFiles,
@@ -60,6 +78,7 @@ import {
   type SwipeVisualPose,
   UNFLIPPED_WOBBLE_WATCHDOG_MS,
   WHEEL_NATIVE_WATCHDOG_MS,
+  noteBlockedWheelInertia,
   WHEEL_SILENCE_RELEASE_MS,
 } from '../../utils/reviewSwipeGesture';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
@@ -263,6 +282,7 @@ export const ReviewerView: React.FC = () => {
     sessionUniqueCardIds,
     sessionNativeRemainingCount,
     sessionCorrectCount,
+    reviewSessionEpoch,
     inlineEditing,
     editingField,
     inspectorOpen,
@@ -286,6 +306,9 @@ export const ReviewerView: React.FC = () => {
     cardAudioVolume,
     reviewStageWidth,
     reviewContentScale,
+    reviewFontFamily,
+    reviewLineHeight,
+    reviewTextAlign,
     reviewDockPosition,
     reviewSwipeGestures,
     reviewSwipeLeftAction,
@@ -293,6 +316,7 @@ export const ReviewerView: React.FC = () => {
     mcqShuffleOptions,
     reviewFeedbackSound,
     reviewFeedbackSoundVolume,
+    showReviewMilestones,
     supportPrompt,
     whatsNewModalOpen,
     whatsNewShownThisSession,
@@ -632,8 +656,20 @@ export const ReviewerView: React.FC = () => {
   useEffect(() => {
     return () => {
       setAppState({ scratchpadOpen: false });
+      appActions.dismissGuideTour();
     };
   }, []);
+
+  // Trigger deferred Quick Guide reviewer hint once the first card is ready
+  useEffect(() => {
+    if (!currentCard || isSessionComplete || inlineEditing) return;
+    const live = getAppState();
+    if (live.pendingReviewerHints.length === 0 || live.activeGuideTour) return;
+    const timer = window.setTimeout(() => {
+      appActions.consumePendingReviewerHint();
+    }, 360);
+    return () => window.clearTimeout(timer);
+  }, [currentCard?.id, isSessionComplete, inlineEditing]);
 
   const audioPopoverId = useId();
   const autoFrontSwitchId = useId();
@@ -1518,6 +1554,10 @@ export const ReviewerView: React.FC = () => {
         return;
       }
       const machine = swipeMachineRef.current;
+      if (gestureGuardRef.current.swipingDir !== null && e.deltaMode === 0) {
+        noteBlockedWheelInertia(machine, performance.now());
+        return;
+      }
       const alreadyLocked = machine.axis !== 'idle';
       const targetEl =
         e.target instanceof Element
@@ -1564,6 +1604,10 @@ export const ReviewerView: React.FC = () => {
           }
         | undefined;
       if (!detail || detail.cardId !== gestureGuardRef.current.currentCardId) return;
+      if (gestureGuardRef.current.swipingDir !== null && Number(detail.deltaMode || 0) === 0) {
+        noteBlockedWheelInertia(swipeMachineRef.current, performance.now());
+        return;
+      }
       if (isBlocked()) return;
       processWheelDelta({
         deltaX: Number(detail.deltaX || 0),
@@ -1909,8 +1953,9 @@ export const ReviewerView: React.FC = () => {
       if ((e.metaKey || e.ctrlKey) && (e.key === '=' || e.key === '+')) {
         e.preventDefault();
         const curIdx = REVIEW_CONTENT_SCALES.indexOf(reviewContentScale);
+        const defaultIdx = REVIEW_CONTENT_SCALES.indexOf(100);
         const nextScale =
-          REVIEW_CONTENT_SCALES[Math.min(REVIEW_CONTENT_SCALES.length - 1, Math.max(0, (curIdx >= 0 ? curIdx : 1) + 1))];
+          REVIEW_CONTENT_SCALES[Math.min(REVIEW_CONTENT_SCALES.length - 1, Math.max(0, (curIdx >= 0 ? curIdx : defaultIdx) + 1))];
         if (nextScale !== reviewContentScale) {
           appActions.updatePreferences({ reviewContentScale: nextScale });
         }
@@ -1920,8 +1965,9 @@ export const ReviewerView: React.FC = () => {
       if ((e.metaKey || e.ctrlKey) && (e.key === '-' || e.key === '_')) {
         e.preventDefault();
         const curIdx = REVIEW_CONTENT_SCALES.indexOf(reviewContentScale);
+        const defaultIdx = REVIEW_CONTENT_SCALES.indexOf(100);
         const nextScale =
-          REVIEW_CONTENT_SCALES[Math.min(REVIEW_CONTENT_SCALES.length - 1, Math.max(0, (curIdx >= 0 ? curIdx : 1) - 1))];
+          REVIEW_CONTENT_SCALES[Math.min(REVIEW_CONTENT_SCALES.length - 1, Math.max(0, (curIdx >= 0 ? curIdx : defaultIdx) - 1))];
         if (nextScale !== reviewContentScale) {
           appActions.updatePreferences({ reviewContentScale: nextScale });
         }
@@ -1934,8 +1980,20 @@ export const ReviewerView: React.FC = () => {
         (e.key === '0' || e.key === ')' || e.code === 'Digit0')
       ) {
         e.preventDefault();
-        if (reviewContentScale !== 100 || reviewStageWidth !== 'auto') {
-          appActions.updatePreferences({ reviewContentScale: 100, reviewStageWidth: 'auto' });
+        if (
+          reviewContentScale !== 100 ||
+          reviewStageWidth !== 'auto' ||
+          reviewFontFamily !== 'default' ||
+          reviewLineHeight !== 'normal' ||
+          reviewTextAlign !== 'auto'
+        ) {
+          appActions.updatePreferences({
+            reviewContentScale: 100,
+            reviewStageWidth: 'auto',
+            reviewFontFamily: 'default',
+            reviewLineHeight: 'normal',
+            reviewTextAlign: 'auto',
+          });
         }
         return;
       }
@@ -2194,6 +2252,9 @@ export const ReviewerView: React.FC = () => {
     manualAudioFiles,
     reviewContentScale,
     reviewStageWidth,
+    reviewFontFamily,
+    reviewLineHeight,
+    reviewTextAlign,
     triggerRateWithSwipe,
     zenMode,
     scratchpadOpen,
@@ -2223,7 +2284,125 @@ export const ReviewerView: React.FC = () => {
       ? Math.max(1, sessionStudiedCount + sessionNativeRemainingCount)
       : Math.max(1, batchStartStudied + reviewQueue.length);
   const currentNumber = Math.min(totalSessionCards, sessionStudiedCount + 1);
-  const progressPct = isSessionComplete ? 100 : Math.round((currentNumber / totalSessionCards) * 100);
+  const completedBarValue = isSessionComplete
+    ? totalSessionCards
+    : Math.min(totalSessionCards, sessionStudiedCount);
+  const progressPct = isSessionComplete
+    ? 100
+    : Math.round((completedBarValue / totalSessionCards) * 100);
+
+  // 复习进度条微里程碑：严格基于真实完成数、单调会话去重，且禅模式/预览/关闭开关时静默
+  const celebratedMilestonesRef = useRef<Set<ReviewMilestonePercent>>(new Set());
+  const milestoneSessionEpochRef = useRef<number>(reviewSessionEpoch);
+  const milestoneWhisperTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const milestonePopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const milestoneSoundTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cocoMilestoneSeqRef = useRef<number>(0);
+
+  const [justReachedMilestone, setJustReachedMilestone] = useState<ReviewMilestonePercent | null>(null);
+  const [whisperMilestone, setWhisperMilestone] = useState<ReviewMilestonePercent | null>(null);
+  const [cocoMilestoneSignal, setCocoMilestoneSignal] = useState<{
+    seq: number;
+    percent: ReviewMilestonePercent;
+  } | null>(null);
+
+  const clearMilestoneTimers = useCallback(() => {
+    if (milestoneWhisperTimerRef.current) {
+      clearTimeout(milestoneWhisperTimerRef.current);
+      milestoneWhisperTimerRef.current = null;
+    }
+    if (milestonePopTimerRef.current) {
+      clearTimeout(milestonePopTimerRef.current);
+      milestonePopTimerRef.current = null;
+    }
+    if (milestoneSoundTimerRef.current) {
+      clearTimeout(milestoneSoundTimerRef.current);
+      milestoneSoundTimerRef.current = null;
+    }
+  }, []);
+
+  if (milestoneSessionEpochRef.current !== reviewSessionEpoch) {
+    milestoneSessionEpochRef.current = reviewSessionEpoch;
+    celebratedMilestonesRef.current = new Set();
+  }
+
+  useEffect(() => {
+    clearMilestoneTimers();
+    celebratedMilestonesRef.current = new Set();
+    setJustReachedMilestone(null);
+    setWhisperMilestone(null);
+    setCocoMilestoneSignal(null);
+  }, [reviewSessionEpoch, clearMilestoneTimers]);
+
+  useEffect(() => clearMilestoneTimers, [clearMilestoneTimers]);
+
+  const milestonesEnabled = Boolean(
+    showReviewMilestones && !zenMode && !isPreviewSession && !inlineEditing
+  );
+
+  const milestoneSnapshot = useMemo(
+    () =>
+      evaluateReviewMilestoneProgress({
+        completedCount: sessionStudiedCount,
+        totalSessionCards,
+        isSessionComplete,
+        celebrated: celebratedMilestonesRef.current,
+      }),
+    [sessionStudiedCount, totalSessionCards, isSessionComplete, reviewSessionEpoch]
+  );
+
+  useEffect(() => {
+    if (!milestonesEnabled || isSessionComplete || scratchpadOpen) {
+      if (whisperMilestone !== null) {
+        setWhisperMilestone(null);
+      }
+      if (justReachedMilestone !== null) {
+        setJustReachedMilestone(null);
+      }
+      return;
+    }
+
+    const newly = milestoneSnapshot.newlyTriggered;
+    if (newly === null) return;
+
+    celebratedMilestonesRef.current.add(newly);
+    clearMilestoneTimers();
+    setJustReachedMilestone(newly);
+    setWhisperMilestone(newly);
+
+    cocoMilestoneSeqRef.current += 1;
+    setCocoMilestoneSignal({
+      seq: cocoMilestoneSeqRef.current,
+      percent: newly,
+    });
+
+    milestonePopTimerRef.current = setTimeout(() => {
+      milestonePopTimerRef.current = null;
+      setJustReachedMilestone(null);
+    }, 750);
+
+    milestoneWhisperTimerRef.current = setTimeout(() => {
+      milestoneWhisperTimerRef.current = null;
+      setWhisperMilestone(null);
+    }, REVIEW_MILESTONE_WHISPER_MS);
+
+    if (reviewFeedbackSound && !zenMode) {
+      milestoneSoundTimerRef.current = setTimeout(() => {
+        milestoneSoundTimerRef.current = null;
+        if (mountedRef.current && getAppState().reviewFeedbackSound && !getAppState().zenMode) {
+          playReviewMilestoneChime(newly);
+        }
+      }, REVIEW_MILESTONE_SOUND_DELAY_MS);
+    }
+  }, [
+    milestonesEnabled,
+    isSessionComplete,
+    scratchpadOpen,
+    milestoneSnapshot.newlyTriggered,
+    reviewFeedbackSound,
+    zenMode,
+    clearMilestoneTimers,
+  ]);
 
   const uniqueStudiedCardsCount =
     sessionUniqueCardIds.length > 0 ? sessionUniqueCardIds.length : sessionStudiedCount;
@@ -2417,7 +2596,7 @@ export const ReviewerView: React.FC = () => {
         <header
           onMouseDown={startWindowDrag}
           onDoubleClick={handleWindowDoubleClick}
-          className={`reviewer-header relative ${
+          className={`reviewer-header relative z-20 ${
             isMac ? 'ps-[82px] pe-7' : 'px-7'
           } flex items-center justify-between gap-4 border-b select-none cursor-default ${
             isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
@@ -2470,7 +2649,7 @@ export const ReviewerView: React.FC = () => {
         <header
           onMouseDown={startWindowDrag}
           onDoubleClick={handleWindowDoubleClick}
-          className={`reviewer-header relative ${
+          className={`reviewer-header relative z-20 ${
             isMac ? 'ps-[82px] pe-7' : 'px-7'
           } flex items-center justify-between gap-4 border-b select-none cursor-default ${
             isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
@@ -2569,7 +2748,7 @@ export const ReviewerView: React.FC = () => {
         <header
           onMouseDown={startWindowDrag}
           onDoubleClick={handleWindowDoubleClick}
-          className={`reviewer-header relative ${
+          className={`reviewer-header relative z-20 ${
             isMac ? 'ps-[82px] pe-7' : 'px-7'
           } flex items-center justify-between gap-4 border-b select-none cursor-default ${
             isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
@@ -2604,16 +2783,17 @@ export const ReviewerView: React.FC = () => {
             {t('undoLastBtn', { key: formatShortcut('Cmd Z', platform) })}
           </button>
 
-          <progress
-            className="reviewer-progress"
+          <ReviewerProgressBar
             value={totalSessionCards}
             max={totalSessionCards}
-            aria-label={t('todayProgressTitle')}
-            style={{
-              ['--reviewer-progress-color' as string]: isNewDayReady
-                ? brandHex
-                : 'var(--status-success)',
-            }}
+            progressPct={100}
+            completedCount={totalSessionCards}
+            totalSessionCards={totalSessionCards}
+            color={isNewDayReady ? brandHex : 'var(--status-success)'}
+            milestones={milestoneSnapshot.milestones}
+            showMilestones={Boolean(showReviewMilestones && !zenMode && !isPreviewSession)}
+            isCompleteBar
+            t={t}
           />
         </header>
 
@@ -2861,8 +3041,31 @@ export const ReviewerView: React.FC = () => {
       : 'max-w-[580px]';
 
   const scaleFactor = reviewContentScale / 100;
+  const resolvedCardFontFamily = resolveReviewFontFamilyCss(reviewFontFamily);
+  const resolvedCardLineHeight =
+    reviewLineHeight !== 'normal' ? resolveReviewLineHeightValue(reviewLineHeight) : undefined;
+  const trackATypographyCss = buildReviewTypographyOverrideCss({
+    scopeSelector: '.reviewer-typography-scope',
+    fontFamily: resolvedCardFontFamily,
+    lineHeight: resolvedCardLineHeight,
+    textAlign: reviewTextAlign,
+  });
+  const sandboxTypographyCss = buildReviewTypographyOverrideCss({
+    scopeSelector: '#qa',
+    fontFamily: resolvedCardFontFamily,
+    lineHeight: resolvedCardLineHeight,
+    textAlign: reviewTextAlign,
+  });
+  const mcqTypographyStyle: React.CSSProperties | undefined =
+    !resolvedCardFontFamily && !resolvedCardLineHeight && reviewTextAlign === 'auto'
+      ? undefined
+      : {
+          ...(resolvedCardFontFamily ? { fontFamily: resolvedCardFontFamily } : {}),
+          ...(resolvedCardLineHeight ? { lineHeight: resolvedCardLineHeight } : {}),
+          ...(reviewTextAlign !== 'auto' ? { textAlign: reviewTextAlign } : {}),
+        };
   const scaleIdx = REVIEW_CONTENT_SCALES.indexOf(reviewContentScale);
-  const resolvedScaleIdx = scaleIdx >= 0 ? scaleIdx : 1;
+  const resolvedScaleIdx = scaleIdx >= 0 ? scaleIdx : REVIEW_CONTENT_SCALES.indexOf(100);
   const stepReviewScale = (delta: 1 | -1) => {
     const nextIdx = Math.min(REVIEW_CONTENT_SCALES.length - 1, Math.max(0, resolvedScaleIdx + delta));
     const nextScale = REVIEW_CONTENT_SCALES[nextIdx];
@@ -2876,6 +3079,27 @@ export const ReviewerView: React.FC = () => {
 
   const handleCardMediaClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (inlineEditing) return;
+    const anchorEl = getClosestFromTarget(e.target, 'a[href]') as HTMLAnchorElement | null;
+    if (anchorEl) {
+      const rawHref = (anchorEl.getAttribute('href') || '').trim();
+      if (rawHref && !rawHref.startsWith('#')) {
+        if (/^(?:javascript|vbscript|data|file|anki|about|blob|chrome|edge|ms-msdt|shell|cmd|powershell|search-ms):/i.test(rawHref)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        if (/^[a-z][a-z0-9+.-]{1,31}:/i.test(rawHref)) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (isAnkiNativeEnv()) {
+            void callAnki('open_external_url', { url: rawHref }).catch(() => {});
+          } else if (/^https?:/i.test(rawHref) && typeof window !== 'undefined') {
+            window.open(rawHref, '_blank', 'noopener,noreferrer');
+          }
+          return;
+        }
+      }
+    }
     const ioWrap = getClosestFromTarget(e.target, '.anki-io-wrap') as HTMLElement | null;
     if (ioWrap && !getClosestFromTarget(e.target, 'a, button')) {
       e.preventDefault();
@@ -3607,8 +3831,37 @@ export const ReviewerView: React.FC = () => {
                 <div className="flex flex-col gap-3">
                 {(() => {
                   const isCustomDisplay =
-                    reviewContentScale !== 100 || reviewStageWidth !== 'auto';
+                    reviewContentScale !== 100 ||
+                    reviewStageWidth !== 'auto' ||
+                    reviewFontFamily !== 'default' ||
+                    reviewLineHeight !== 'normal' ||
+                    reviewTextAlign !== 'auto';
                   const isCompatEnabled = compatMode;
+                  const fontFamilyOptions: Array<{
+                    value: ReviewFontFamily;
+                    labelKey: any;
+                  }> = [
+                    { value: 'default', labelKey: 'reviewFontDefault' },
+                    { value: 'sans', labelKey: 'reviewFontSans' },
+                    { value: 'serif', labelKey: 'reviewFontSerif' },
+                    { value: 'mono', labelKey: 'reviewFontMono' },
+                  ];
+                  const lineHeightOptions: Array<{
+                    value: ReviewLineHeight;
+                    labelKey: any;
+                  }> = [
+                    { value: 'compact', labelKey: 'reviewLineHeightCompact' },
+                    { value: 'normal', labelKey: 'reviewLineHeightNormal' },
+                    { value: 'relaxed', labelKey: 'reviewLineHeightRelaxed' },
+                  ];
+                  const textAlignOptions: Array<{
+                    value: ReviewTextAlign;
+                    labelKey: any;
+                  }> = [
+                    { value: 'auto', labelKey: 'reviewTextAlignAuto' },
+                    { value: 'left', labelKey: 'reviewTextAlignLeft' },
+                    { value: 'center', labelKey: 'reviewTextAlignCenter' },
+                  ];
                   const stageWidthOptions: Array<{
                     value: ReviewStageWidth;
                     labelKey: any;
@@ -3649,6 +3902,9 @@ export const ReviewerView: React.FC = () => {
                                 appActions.updatePreferences({
                                   reviewContentScale: 100,
                                   reviewStageWidth: 'auto',
+                                  reviewFontFamily: 'default',
+                                  reviewLineHeight: 'normal',
+                                  reviewTextAlign: 'auto',
                                 })
                               }
                               aria-label={t('reviewResetDefaultBtn')}
@@ -3744,6 +4000,95 @@ export const ReviewerView: React.FC = () => {
                         </div>
                       </div>
 
+                      {/* Card Font Family */}
+                      <fieldset className="reviewer-width-fieldset">
+                        <legend className="text-[11px] font-medium text-[var(--text-secondary)] p-0 mb-1.5">
+                          {t('reviewFontFamilyTitle')}
+                        </legend>
+                        <div className="grid grid-cols-4 gap-1 rounded-xl p-0.5 bg-[var(--bg-subtle)]">
+                          {fontFamilyOptions.map((opt) => {
+                            const active = reviewFontFamily === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() =>
+                                  appActions.updatePreferences({ reviewFontFamily: opt.value })
+                                }
+                                style={{ fontFamily: resolveReviewFontFamilyCss(opt.value) }}
+                                className={`reviewer-popover-item rounded-lg py-1.5 px-1 text-[11px] font-medium truncate cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-[var(--bg-card)] text-[var(--brand-text)] shadow-xs'
+                                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                {t(opt.labelKey)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </fieldset>
+
+                      {/* Line Height & Text Alignment Side-by-Side */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <fieldset className="reviewer-width-fieldset min-w-0">
+                          <legend className="text-[11px] font-medium text-[var(--text-secondary)] p-0 mb-1.5">
+                            {t('reviewLineHeightTitle')}
+                          </legend>
+                          <div className="grid grid-cols-3 gap-0.5 rounded-xl p-0.5 bg-[var(--bg-subtle)]">
+                            {lineHeightOptions.map((opt) => {
+                              const active = reviewLineHeight === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={() =>
+                                    appActions.updatePreferences({ reviewLineHeight: opt.value })
+                                  }
+                                  className={`reviewer-popover-item rounded-lg py-1.5 px-0.5 text-[10.5px] font-medium truncate cursor-pointer transition-colors ${
+                                    active
+                                      ? 'bg-[var(--bg-card)] text-[var(--brand-text)] shadow-xs'
+                                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                  }`}
+                                >
+                                  {t(opt.labelKey)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </fieldset>
+
+                        <fieldset className="reviewer-width-fieldset min-w-0">
+                          <legend className="text-[11px] font-medium text-[var(--text-secondary)] p-0 mb-1.5">
+                            {t('reviewTextAlignTitle')}
+                          </legend>
+                          <div className="grid grid-cols-3 gap-0.5 rounded-xl p-0.5 bg-[var(--bg-subtle)]">
+                            {textAlignOptions.map((opt) => {
+                              const active = reviewTextAlign === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={() =>
+                                    appActions.updatePreferences({ reviewTextAlign: opt.value })
+                                  }
+                                  className={`reviewer-popover-item rounded-lg py-1.5 px-0.5 text-[10.5px] font-medium truncate cursor-pointer transition-colors ${
+                                    active
+                                      ? 'bg-[var(--bg-card)] text-[var(--brand-text)] shadow-xs'
+                                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                  }`}
+                                >
+                                  {t(opt.labelKey)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </fieldset>
+                      </div>
+
                       {/* Card Stage Width Semantic Radio Tiles */}
                       <fieldset className="reviewer-width-fieldset">
                         <legend className="text-[11px] font-medium text-[var(--text-secondary)] p-0 mb-1.5">
@@ -3825,10 +4170,13 @@ export const ReviewerView: React.FC = () => {
                         >
                           <label
                             htmlFor={compatSwitchId}
-                            className="min-w-0 flex-1 cursor-pointer select-none"
+                            className="min-w-0 flex-1 cursor-pointer select-none space-y-0.5"
                           >
                             <span className="block text-[12px] font-medium text-[var(--text-primary)] leading-snug truncate">
                               {t('compatMode')}
+                            </span>
+                            <span className="block text-[10.5px] text-[var(--text-muted)] leading-snug">
+                              {t('compatModeSub')}
                             </span>
                           </label>
                           <input
@@ -3853,14 +4201,23 @@ export const ReviewerView: React.FC = () => {
     </>
   );
 
-  const renderProgressBar = () => (
-    <progress
-      className="reviewer-progress"
-      value={currentNumber}
+  const renderProgressBar = (compact = false) => (
+    <ReviewerProgressBar
+      value={completedBarValue}
       max={totalSessionCards}
-      aria-label={t('todayProgressTitle')}
-      aria-valuetext={`${currentNumber} / ${totalSessionCards} (${progressPct}%)`}
-      style={{ ['--reviewer-progress-color' as string]: brandHex }}
+      progressPct={progressPct}
+      completedCount={sessionStudiedCount}
+      totalSessionCards={totalSessionCards}
+      color={brandHex}
+      milestones={milestoneSnapshot.milestones}
+      showMilestones={milestonesEnabled}
+      showCocoRunner={hasIllustrationPack(accentColor, showIllustrations)}
+      compact={compact}
+      justReachedPercent={justReachedMilestone}
+      whisperPercent={
+        sessionCrossedDay || scratchpadOpen || isSessionComplete ? null : whisperMilestone
+      }
+      t={t}
     />
   );
 
@@ -3868,7 +4225,7 @@ export const ReviewerView: React.FC = () => {
       <header
         onMouseDown={startWindowDrag}
         onDoubleClick={handleWindowDoubleClick}
-        className={`reviewer-header relative ${
+        className={`reviewer-header relative z-20 ${
           isMac ? 'ps-[82px] pe-7' : 'px-7'
         } flex items-center justify-between gap-4 border-b select-none cursor-default ${
           isDark ? 'border-white/[0.05]' : 'border-[var(--border-subtle)]'
@@ -4195,6 +4552,9 @@ export const ReviewerView: React.FC = () => {
                         displayPopoverOpen ||
                         reviewContentScale !== 100 ||
                         reviewStageWidth !== 'auto' ||
+                        reviewFontFamily !== 'default' ||
+                        reviewLineHeight !== 'normal' ||
+                        reviewTextAlign !== 'auto' ||
                         compatMode
                           ? 'bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--brand-text)]'
                           : headerBtnSurface
@@ -4211,6 +4571,7 @@ export const ReviewerView: React.FC = () => {
                     <button
                       type="button"
                       data-toolbar-item="true"
+                      data-guide-anchor="reviewer.scratchpadBtn"
                       onMouseDown={(e) => e.stopPropagation()}
                       onClick={toggleScratchpad}
                       aria-label={t('scratchpadTitle')}
@@ -4231,6 +4592,7 @@ export const ReviewerView: React.FC = () => {
                     <button
                       type="button"
                       data-toolbar-item="true"
+                      data-guide-anchor="reviewer.editBtn"
                       onMouseDown={(e) => e.stopPropagation()}
                       onClick={() => {
                         if (currentCard) appActions.openCardEditor(currentCard);
@@ -4249,6 +4611,7 @@ export const ReviewerView: React.FC = () => {
                     <button
                       type="button"
                       data-toolbar-item="true"
+                      data-guide-anchor="reviewer.moreMenuBtn"
                       onMouseDown={(e) => e.stopPropagation()}
                       onClick={() => setAppState((prev) => ({ inspectorOpen: !prev.inspectorOpen }))}
                       aria-label={t('cardInfoTitle')}
@@ -4274,7 +4637,7 @@ export const ReviewerView: React.FC = () => {
           )}
         </div>
 
-        {renderProgressBar()}
+        {renderProgressBar(false)}
       </header>
   );
 
@@ -4329,6 +4692,8 @@ export const ReviewerView: React.FC = () => {
             isDark={isDark}
             inspectorOpen={inspectorOpen}
             scratchpadOpen={scratchpadOpen}
+            milestoneSignal={milestonesEnabled ? cocoMilestoneSignal : null}
+            activityKey={`${cardInstanceKey}:${isCardFlipped ? 1 : 0}`}
           />
           <div
             ref={pullPillRef}
@@ -4673,19 +5038,14 @@ export const ReviewerView: React.FC = () => {
                       ))}
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[11px] text-[var(--text-secondary)]">
-                      {t('fsrsPredictHeader', {
-                        ivl: (currentCard.predictions?.good || '').replace(/[后後]$/, ''),
-                      })}
-                    </span>
-                    {currentCard.cardType === 'new' && (
+                  {currentCard.cardType === 'new' && (
+                    <div className="flex items-center gap-2 shrink-0">
                       <span className="reviewer-badge-trim px-2 py-0.5 rounded-md bg-[var(--status-warning-soft)] text-[var(--status-warning-text)] text-[11px] font-medium shrink-0 inline-flex items-center gap-1">
                         <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[var(--status-warning)]" />
                         <span>{t('statusNew')}</span>
                       </span>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {isMcqCard && currentCard.mcq ? (
@@ -4701,6 +5061,7 @@ export const ReviewerView: React.FC = () => {
                       onSelectOption={handleMcqSelectOption}
                       onConfirmMultiple={handleMcqConfirmMultiple}
                       scaleFactor={scaleFactor}
+                      typographyStyle={mcqTypographyStyle}
                       onImageZoom={(target) =>
                         setLightboxTarget({ mode: 'img', src: target.src, alt: target.alt || undefined })
                       }
@@ -4727,11 +5088,13 @@ export const ReviewerView: React.FC = () => {
                       sandboxQuestionAudioFiles={currentCard.sandboxQuestionAudioFiles}
                       sandboxAnswerAudioFiles={currentCard.sandboxAnswerAudioFiles}
                       contentScale={scaleFactor}
+                      typographyCss={sandboxTypographyCss}
                       onImageZoom={(target) => setLightboxTarget({ mode: 'img', src: target.src, alt: target.alt })}
                     />
                   </div>
                 ) : (
-                  <>
+                  <div className="reviewer-typography-scope">
+                    {trackATypographyCss ? <style>{trackATypographyCss}</style> : null}
                     {/* Headword & Reading (hidden on flip when replaceFrontOnFlip is true so afmt replaces the whole card cleanly) */}
                     {!(isCardFlipped && currentCard.replaceFrontOnFlip) && (() => {
                       const frontHtmlContent = isCardFlipped
@@ -4904,7 +5267,7 @@ export const ReviewerView: React.FC = () => {
                         <p className="text-[12.5px] text-[var(--text-secondary)]">{t('recallPrompt')}</p>
                       </div>
                     )}
-                  </>
+                  </div>
                 )}
 
                 {/* Bottom Card Tags & Review Count — Smart Collapsed */}
@@ -5038,7 +5401,7 @@ export const ReviewerView: React.FC = () => {
       <div
         onMouseDown={startWindowDrag}
         onDoubleClick={handleWindowDoubleClick}
-        className={`relative px-3.5 pt-3.5 pb-3.5 flex flex-col gap-2.5 border-b select-none cursor-default ${
+        className={`relative z-[15] px-3.5 pt-3.5 pb-3.5 flex flex-col gap-2.5 border-b select-none cursor-default ${
           isDark ? 'border-white/[0.06]' : 'border-[var(--border-subtle)]'
         }`}
       >
@@ -5213,6 +5576,7 @@ export const ReviewerView: React.FC = () => {
                 <button
                   type="button"
                   data-toolbar-item="true"
+                  data-guide-anchor="reviewer.scratchpadBtn"
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={toggleScratchpad}
                   aria-label={t('scratchpadTitle')}
@@ -5237,6 +5601,7 @@ export const ReviewerView: React.FC = () => {
                 <button
                   type="button"
                   data-toolbar-item="true"
+                  data-guide-anchor="reviewer.editBtn"
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={() => {
                     if (currentCard) appActions.openCardEditor(currentCard);
@@ -5255,6 +5620,7 @@ export const ReviewerView: React.FC = () => {
                 <button
                   type="button"
                   data-toolbar-item="true"
+                  data-guide-anchor="reviewer.moreMenuBtn"
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={() => setAppState((prev) => ({ inspectorOpen: !prev.inspectorOpen }))}
                   aria-label={t('cardInfoTitle')}
@@ -5278,7 +5644,7 @@ export const ReviewerView: React.FC = () => {
           </>
         )}
 
-        {renderProgressBar()}
+        {renderProgressBar(true)}
       </div>
 
       {/* Middle Action Zone: Two-Line Spacious Rating Buttons or Inline Edit Save/Cancel */}

@@ -24,6 +24,7 @@ export const POST_COMMIT_INERTIA_GUARD_MS = 260;
 export const CARD_MOUNT_GESTURE_GUARD_MS = 160;
 export const SPRING_BACK_DURATION_MS = 280;
 export const HORIZONTAL_LOCK_MIN_PX = 9;
+export const UNFLIPPED_HORIZONTAL_LOCK_MIN_PX = 18;
 export const HORIZONTAL_LOCK_SLOPE_RATIO = 1.5;
 export const VERTICAL_LOCK_MIN_PX = 10;
 export const TOP_ARRIVAL_SETTLE_MS = 220;
@@ -286,7 +287,7 @@ export function stepSwipeWheel(
   const gapMs =
     state.lastWheelSeenTs > 0 ? input.timestampMs - state.lastWheelSeenTs : Number.POSITIVE_INFINITY;
   const scrollLockRecoveryMs = state.nativePhaseInFlight ? 500 : 120;
-  const momentumRecoveryMs = state.nativeWheelActive ? 500 : 120;
+  const momentumRecoveryMs = state.nativeWheelActive ? 500 : 180;
   if (gapMs >= scrollLockRecoveryMs) {
     state.verticalScrollLocked = false;
     if (state.axis === 'idle') {
@@ -333,6 +334,11 @@ export function stepSwipeWheel(
       state.lastScrolledDownTs <= 0 ||
       input.timestampMs - state.lastScrolledDownTs >= TOP_ARRIVAL_SETTLE_MS;
 
+    const horizontalLockMinPx = input.isCardFlipped
+      ? HORIZONTAL_LOCK_MIN_PX
+      : UNFLIPPED_HORIZONTAL_LOCK_MIN_PX;
+    const horizontalRejectHypot = input.isCardFlipped ? 14 : UNFLIPPED_HORIZONTAL_LOCK_MIN_PX + 6;
+
     if (!input.isCardFlipped && input.atScrollTop && topSettled) {
       // On unflipped front side after settling at top: prioritize downward pull-to-flip.
       if (candY >= 6 && candY > Math.abs(candX) * 1.15) {
@@ -340,13 +346,16 @@ export function stepSwipeWheel(
         state.rawX = 0;
         state.rawY = candY;
       } else if (
-        Math.abs(candX) >= HORIZONTAL_LOCK_MIN_PX &&
+        Math.abs(candX) >= horizontalLockMinPx &&
         Math.abs(candX) > Math.abs(candY) * HORIZONTAL_LOCK_SLOPE_RATIO
       ) {
         state.axis = 'horizontal';
         state.rawX = candX;
         state.rawY = 0;
-      } else if (Math.abs(candY) >= VERTICAL_LOCK_MIN_PX || Math.hypot(candX, candY) >= 14) {
+      } else if (
+        Math.abs(candY) >= VERTICAL_LOCK_MIN_PX ||
+        (Math.abs(candY) > 0 && Math.hypot(candX, candY) >= horizontalRejectHypot)
+      ) {
         state.verticalScrollLocked = true;
         state.rawX = 0;
         state.rawY = 0;
@@ -362,7 +371,7 @@ export function stepSwipeWheel(
       }
     } else if (
       Math.abs(candX) > Math.abs(candY) * HORIZONTAL_LOCK_SLOPE_RATIO &&
-      Math.abs(candX) >= HORIZONTAL_LOCK_MIN_PX
+      Math.abs(candX) >= horizontalLockMinPx
     ) {
       state.axis = 'horizontal';
       state.rawX = candX;
@@ -638,6 +647,15 @@ export function stepNativeWheelPhase(
   }
 
   return { kind: 'none', pose: computeDragVisuals(state, isCardFlipped) };
+}
+
+export function noteBlockedWheelInertia(
+  state: SwipeGestureState,
+  timestampMs: number
+): void {
+  if (state.nativeDeviceIsMouse) return;
+  state.lastWheelSeenTs = Math.max(state.lastWheelSeenTs, timestampMs);
+  state.momentumLocked = true;
 }
 
 export function resetSwipeForCardChange(

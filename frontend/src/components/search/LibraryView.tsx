@@ -7,7 +7,7 @@ import {
   LibrarySortOption,
 } from '../../bridge/pycmd';
 import { translate } from '../../i18n/translations';
-import { CheckIcon, ChevronDownIcon, CloseIcon, SpinnerIcon } from '../common/Icons';
+import { CheckIcon, ChevronDownIcon, CloseIcon, CustomStudyIcon, SpinnerIcon } from '../common/Icons';
 import {
   appActions,
   AppState,
@@ -1104,6 +1104,7 @@ export const LibraryView: React.FC = () => {
               type="button"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => appActions.setLibrarySelectionMode(!librarySelectionMode)}
+              data-guide-anchor="library.multiSelectBtn"
               aria-pressed={librarySelectionMode}
               className={`min-h-9 py-1.5 px-3.5 rounded-xl border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
                 librarySelectionMode
@@ -1839,19 +1840,7 @@ export const LibraryView: React.FC = () => {
                 onClick={handleOpenCustomStudyFromLibrary}
                 className="h-7 px-2.5 rounded-full border border-[var(--brand-border)] bg-[var(--brand-soft)]/65 text-[var(--brand-text)] hover:bg-[var(--brand-soft)] text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
               >
-                <svg
-                  className="w-3 h-3 shrink-0"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <circle cx="12" cy="12" r="10" />
-                  <circle cx="12" cy="12" r="4" />
-                </svg>
+                <CustomStudyIcon className="w-3.5 h-3.5" strokeWidth={2.1} />
                 <span>{t('customStudyEntryBtn')}</span>
               </button>
             )}

@@ -155,6 +155,31 @@ class ReviewService:
 
         return self.get_review_queue(data)
 
+    FIRST_PAINT_PAYLOAD_BUDGET_BYTES = 1_000_000
+
+    @staticmethod
+    def _estimate_card_payload_bytes(card_payload: Dict[str, Any]) -> int:
+        """Fast byte estimate for serialized review card to enforce first-paint IPC budget."""
+        total = 512
+        for k in (
+            "frontHtml",
+            "frontAnswerHtml",
+            "backHtml",
+            "sandboxFrontHtml",
+            "sandboxBackHtml",
+            "sandboxCss",
+            "sandboxHeadHtml",
+        ):
+            v = card_payload.get(k)
+            if isinstance(v, str):
+                total += len(v.encode("utf-8", errors="ignore"))
+        fields = card_payload.get("fields")
+        if isinstance(fields, dict):
+            for fv in fields.values():
+                if isinstance(fv, str):
+                    total += len(fv.encode("utf-8", errors="ignore"))
+        return total
+
     def _serialize_cids_batch(
         self,
         col,
@@ -164,11 +189,11 @@ class ReviewService:
         initial_batch_size: Optional[int] = None,
     ) -> Tuple[List[Dict[str, Any]], List[str]]:
         """Serializes either the full queue or an initial first-paint slice + remaining IDs."""
-        if (
+        use_budget = bool(
             initial_batch_size is not None
             and initial_batch_size > 0
-            and initial_batch_size < len(selected_cids)
-        ):
+        )
+        if use_budget and initial_batch_size < len(selected_cids):
             first_cids = selected_cids[:initial_batch_size]
             remaining_cids = [str(int(c)) for c in selected_cids[initial_batch_size:]]
         else:
@@ -177,17 +202,28 @@ class ReviewService:
 
         prev_cache = getattr(self, "_active_batch_cache", None)
         self._active_batch_cache = {}
+        cards_out: List[Dict[str, Any]] = []
+        deferred_cids: List[str] = []
+        cum_bytes = 0
         try:
-            cards_out = [
-                c
-                for c in (
-                    self._serialize_review_card(col, cid, lang, is_preview_only)
-                    for cid in first_cids
-                )
-                if c is not None
-            ]
+            for idx, cid in enumerate(first_cids):
+                c = self._serialize_review_card(col, cid, lang, is_preview_only)
+                if c is None:
+                    continue
+                card_bytes = self._estimate_card_payload_bytes(c) if use_budget else 0
+                if (
+                    use_budget
+                    and len(cards_out) >= 1
+                    and (cum_bytes + card_bytes) > self.FIRST_PAINT_PAYLOAD_BUDGET_BYTES
+                ):
+                    deferred_cids = [str(int(rem)) for rem in first_cids[idx:]]
+                    break
+                cards_out.append(c)
+                cum_bytes += card_bytes
         finally:
             self._active_batch_cache = prev_cache
+        if deferred_cids:
+            remaining_cids = deferred_cids + remaining_cids
         return cards_out, remaining_cids
 
     def get_review_queue(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
@@ -2196,12 +2232,19 @@ class ReviewService:
                 else None
             )
 
+            raw_a_text = str(getattr(raw_output, "answer_text", "") or "") if raw_output is not None else ""
+            has_type_answer = bool(
+                "[[type:" in (raw_q_text or "").lower()
+                or "[[type:" in raw_a_text.lower()
+            )
+
             needs_sandbox = (
                 False
                 if mcq_payload is not None
                 else bool(
                     (
                         needs_script_shim
+                        or has_type_answer
                         or self._question_hides_body_without_script(raw_q_text)
                         or script_renders_empty_front
                         or bool(sandbox_render.head_html)
@@ -2220,6 +2263,15 @@ class ReviewService:
             front_html_out = parsed["frontHtml"]
             front_answer_html_out = parsed["frontAnswerHtml"]
             back_html_out = parsed["backHtml"]
+            # Avoid duplicating large identical front HTML across both frontHtml & frontAnswerHtml
+            # (ReviewerView falls back to frontHtml whenever frontAnswerHtml is empty).
+            if (
+                front_answer_html_out
+                and front_answer_html_out == front_html_out
+                and len(front_answer_html_out) > 2048
+                and "anki-io-wrap" not in front_html_out
+            ):
+                front_answer_html_out = ""
             if has_model_script:
                 placeholder = encrypted_card_placeholder(lang)
                 placeholder_html = (

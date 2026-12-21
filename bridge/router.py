@@ -15,6 +15,7 @@ from pathlib import Path
 import sys
 import time
 import traceback
+import re
 import urllib.parse
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
@@ -365,6 +366,38 @@ class BridgeRouter:
         )
         self.day_tracker = DayRolloverTracker()
 
+    _RECONCILE_SKIP_ACTIONS = frozenset({
+        "sync",
+        "sync_collection",
+        "get_startup_sync_state",
+        "check_day_rollover",
+        "get_preferences",
+        "save_preferences",
+        "track_analytics",
+        "get_patch_health",
+        "copy_to_clipboard",
+    })
+
+    def _is_collection_busy_in_background(self) -> bool:
+        """True while Anki's background thread holds the Rust collection mutex (sync or auto-backup)."""
+        if callable(self._get_sync_state):
+            try:
+                st = self._get_sync_state()
+                if isinstance(st, dict) and st.get("inProgress"):
+                    return True
+            except Exception:
+                pass
+        mw = self._get_mw()
+        progress = getattr(mw, "progress", None) if mw is not None else None
+        busy_fn = getattr(progress, "busy", None) if progress is not None else None
+        if callable(busy_fn):
+            try:
+                if busy_fn() is True:
+                    return True
+            except Exception:
+                pass
+        return False
+
     def handle_pycmd(self, command: str) -> Optional[str]:
         """
         Entry point invoked by Anki's webview_did_receive_js_message hook.
@@ -376,18 +409,24 @@ class BridgeRouter:
 
         raw_payload = command[len(self.PREFIX):]
         try:
-            # Single point of truth for vacation expiry and crash recovery: the
-            # frontend never calls get_vacation_status, so reconcile before
-            # dispatching any action.
-            try:
-                self.vacation_service.reconcile_expired_vacation()
-                self.vacation_service.reconcile_safety_ticket()
-            except Exception:
-                pass
-
             req = json.loads(raw_payload) if raw_payload else {}
             action = req.get("action", "")
             data = req.get("data") or {}
+
+            # Single point of truth for vacation expiry and crash recovery: the
+            # frontend never calls get_vacation_status, so reconcile before
+            # dispatching collection-mutating/reading actions — but NEVER touch
+            # `col` during an active background sync/backup (would deadlock the Qt
+            # main thread on Rust's exclusive Collection mutex).
+            if (
+                action not in self._RECONCILE_SKIP_ACTIONS
+                and not self._is_collection_busy_in_background()
+            ):
+                try:
+                    self.vacation_service.reconcile_expired_vacation()
+                    self.vacation_service.reconcile_safety_ticket()
+                except Exception:
+                    pass
 
             handler = getattr(self, f"action_{action}", None)
             if handler is None:
@@ -464,6 +503,16 @@ class BridgeRouter:
 
     def action_check_day_rollover(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Checks scheduler day boundary (`today`/`day_cutoff`) and reports rollover transitions."""
+        if self._is_collection_busy_in_background():
+            # Never call `col.sched.today` / `day_cutoff` while Anki's background
+            # sync or auto-backup holds the Rust Collection mutex; doing so freezes
+            # the Qt main thread for the entire duration of the network/backup op.
+            return {
+                "changed": False,
+                "skippedDuringSync": True,
+                "source": str(data.get("source") or "frontend"),
+                "dayBoundary": {"available": False},
+            }
         col = self._get_col()
         if col is not None:
             refresh_scheduler_if_needed(col)
@@ -514,19 +563,26 @@ class BridgeRouter:
 
     # ---- External Links ----
 
-    def action_open_external_url(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Opens an external http(s) link or allowlisted dictionary app URI outside the SPA.
-
-        The SPA is loaded from ``file://`` and sandboxed cards live in an opaque iframe;
-        only safe web/dictionary/mail schemes are permitted, blocking ``javascript:``,
-        ``data:``, ``file:``, ``vbscript:``, ``anki:``, ``about:``, and ``blob:``.
-        """
-        url = str((data or {}).get("url", "") or "").strip()
-        if not url or len(url) > 2048:
-            return {"opened": False, "error": "invalid url"}
-        parsed = urllib.parse.urlparse(url)
-        scheme = parsed.scheme.lower()
-        allowed_dict_schemes = (
+    _BLOCKED_EXTERNAL_SCHEMES = frozenset(
+        {
+            "javascript",
+            "vbscript",
+            "data",
+            "file",
+            "anki",
+            "about",
+            "blob",
+            "chrome",
+            "edge",
+            "ms-msdt",
+            "shell",
+            "cmd",
+            "powershell",
+            "search-ms",
+        }
+    )
+    _DEFAULT_ALLOWED_APP_SCHEMES = frozenset(
+        {
             "eudic",
             "plecoapi",
             "goldendict",
@@ -534,7 +590,63 @@ class BridgeRouter:
             "monokakido",
             "yomichan",
             "mailto",
-        )
+            "obsidian",
+            "zotero",
+            "notion",
+            "logseq",
+            "remnote",
+            "bear",
+            "craftdocs",
+            "craft",
+            "heynote",
+            "marginnote3app",
+            "marginnote4app",
+            "onenote",
+            "evernote",
+            "devonthink",
+            "hook",
+            "things",
+            "ulysses",
+            "roam",
+            "siyuan",
+            "flomo",
+            "wolai",
+            "yuque",
+            "goodnotes",
+            "notability",
+        }
+    )
+    _VALID_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]{1,31}$")
+
+    def _get_allowed_app_schemes(self) -> set:
+        allowed = set(self._DEFAULT_ALLOWED_APP_SCHEMES)
+        cfg = self._get_config() or {}
+        extra = cfg.get("extra_allowed_url_schemes")
+        if isinstance(extra, list):
+            for raw in extra:
+                if not isinstance(raw, str):
+                    continue
+                norm = raw.strip().rstrip(":").lower()
+                if self._VALID_SCHEME_RE.match(norm) and norm not in self._BLOCKED_EXTERNAL_SCHEMES:
+                    allowed.add(norm)
+        allowed.difference_update(self._BLOCKED_EXTERNAL_SCHEMES)
+        return allowed
+
+    def action_open_external_url(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens an external http(s) link or allowlisted desktop app URI outside the SPA.
+
+        The SPA is loaded from ``file://`` and sandboxed cards live in an opaque iframe;
+        only safe web/dictionary/knowledge-base/mail schemes (plus optional user-configured
+        ``extra_allowed_url_schemes``) are permitted, strictly blocking ``javascript:``,
+        ``data:``, ``file:``, ``vbscript:``, ``anki:``, ``about:``, ``blob:``, etc.
+        """
+        url = str((data or {}).get("url", "") or "").strip()
+        if not url or len(url) > 2048:
+            return {"opened": False, "error": "invalid url"}
+        parsed = urllib.parse.urlparse(url)
+        scheme = parsed.scheme.lower()
+        if not scheme or scheme in self._BLOCKED_EXTERNAL_SCHEMES:
+            return {"opened": False, "error": "unsupported scheme"}
         if scheme in ("http", "https"):
             if not parsed.netloc:
                 return {"opened": False, "error": "unsupported scheme"}
@@ -545,7 +657,7 @@ class BridgeRouter:
                 return {"opened": True}
             except Exception:
                 pass
-        elif scheme in allowed_dict_schemes and (parsed.netloc or parsed.path):
+        elif scheme in self._get_allowed_app_schemes() and (parsed.netloc or parsed.path):
             try:
                 from aqt import url_schemes
 
@@ -590,6 +702,10 @@ class BridgeRouter:
         cfg = self._get_config()
         seeded_onboarding = self._ensure_onboarding_seeded(cfg)
         review_stage_width, review_content_scale = self.deck_service._normalize_review_display_prefs(cfg)
+        col = None if self._is_collection_busy_in_background() else self._get_col()
+        review_font_family, review_line_height, review_text_align = (
+            self.deck_service._normalize_review_typography_prefs(cfg, col=col)
+        )
         review_dock_position = self.deck_service._normalize_review_dock_position(cfg)
         auto_play_front_audio, auto_play_back_audio = self.deck_service._normalize_review_audio_prefs(cfg)
         zen_sound_enabled, zen_sfx_volume, zen_ambience_volume, zen_ambience = (
@@ -618,6 +734,9 @@ class BridgeRouter:
             "cardAudioVolume": self.deck_service._normalize_audio_volume_prefs(cfg)[0],
             "reviewStageWidth": review_stage_width,
             "reviewContentScale": review_content_scale,
+            "reviewFontFamily": review_font_family,
+            "reviewLineHeight": review_line_height,
+            "reviewTextAlign": review_text_align,
             "reviewDockPosition": review_dock_position,
             "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(cfg),
             "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(cfg)[0],
@@ -628,6 +747,9 @@ class BridgeRouter:
             "showReviewRatingToast": self.deck_service._coerce_bool(
                 cfg.get("show_review_rating_toast", True), True
             ),
+            "showReviewMilestones": self.deck_service._coerce_bool(
+                cfg.get("show_review_milestones", True), True
+            ),
             "zenSoundEnabled": zen_sound_enabled,
             "zenSfxVolume": zen_sfx_volume,
             "zenAmbienceVolume": zen_ambience_volume,
@@ -635,6 +757,9 @@ class BridgeRouter:
             "supportPrompt": self.deck_service._normalize_support_prompt(cfg),
             "lastSeenWhatsNewId": self.deck_service._normalize_whats_new_id(cfg),
             "onboardingCompletedId": seeded_onboarding,
+            "quickGuideSeen": self.deck_service._coerce_bool(
+                cfg.get("quick_guide_seen", False), False
+            ),
             "studyGoalHintSeen": self.deck_service._resolve_study_goal_hint_seen(cfg),
             "envInfo": self.deck_service._resolve_platform_and_version(),
         }
@@ -666,9 +791,10 @@ class BridgeRouter:
                 data["sidebarCollapsed"], False
             )
         if "compatMode" in data:
-            compat_val = self.deck_service._coerce_bool(data["compatMode"], True)
+            compat_val = self.deck_service._coerce_bool(data["compatMode"], False)
             patch["compat_mode"] = compat_val
             patch["card_render_mode"] = "native" if compat_val else "minimal"
+            patch["render_mode_v2_migrated"] = True
         if "sandboxNoteTypeIds" in data and isinstance(data["sandboxNoteTypeIds"], list):
             patch["sandbox_notetype_ids"] = [str(x) for x in data["sandboxNoteTypeIds"] if str(x).strip()]
         if "showShortcutHints" in data:
@@ -705,8 +831,29 @@ class BridgeRouter:
             except (TypeError, ValueError):
                 scale_val = 100
             patch["review_content_scale"] = (
-                scale_val if scale_val in (90, 100, 115, 130, 150) else 100
+                scale_val if scale_val in (70, 80, 90, 100, 115, 130, 150) else 100
             )
+        has_typography_update = False
+        if "reviewFontFamily" in data:
+            ff_val = str(data["reviewFontFamily"] or "default").strip().lower()
+            patch["review_font_family"] = (
+                ff_val if ff_val in self.deck_service.VALID_FONT_FAMILIES else "default"
+            )
+            has_typography_update = True
+        if "reviewLineHeight" in data:
+            lh_val = str(data["reviewLineHeight"] or "normal").strip().lower()
+            patch["review_line_height"] = (
+                lh_val if lh_val in self.deck_service.VALID_LINE_HEIGHTS else "normal"
+            )
+            has_typography_update = True
+        if "reviewTextAlign" in data:
+            ta_val = str(data["reviewTextAlign"] or "auto").strip().lower()
+            patch["review_text_align"] = (
+                ta_val if ta_val in self.deck_service.VALID_TEXT_ALIGNS else "auto"
+            )
+            has_typography_update = True
+        if has_typography_update:
+            patch["review_typography_updated_at"] = int(time.time() * 1000)
         if "reviewDockPosition" in data:
             dock_pos = str(data["reviewDockPosition"] or "bottom").strip().lower()
             patch["review_dock_position"] = "side" if dock_pos == "side" else "bottom"
@@ -770,6 +917,10 @@ class BridgeRouter:
             patch["show_review_rating_toast"] = self.deck_service._coerce_bool(
                 data["showReviewRatingToast"], True
             )
+        if "showReviewMilestones" in data:
+            patch["show_review_milestones"] = self.deck_service._coerce_bool(
+                data["showReviewMilestones"], True
+            )
         if "zenSfxVolume" in data:
             try:
                 sfx_val = float(data["zenSfxVolume"])
@@ -811,6 +962,10 @@ class BridgeRouter:
             patch["last_seen_whats_new_id"] = str(data["lastSeenWhatsNewId"] or "").strip()[:64]
         if "onboardingCompletedId" in data:
             patch["onboarding_completed_id"] = str(data["onboardingCompletedId"] or "").strip()[:64]
+        if "quickGuideSeen" in data:
+            patch["quick_guide_seen"] = self.deck_service._coerce_bool(
+                data["quickGuideSeen"], False
+            )
         if "studyGoalHintSeen" in data:
             patch["study_goal_hint_seen"] = self.deck_service._coerce_bool(
                 data["studyGoalHintSeen"], False
@@ -851,6 +1006,19 @@ class BridgeRouter:
             )
 
         review_stage_width, review_content_scale = self.deck_service._normalize_review_display_prefs(saved)
+        col = None if self._is_collection_busy_in_background() else self._get_col()
+        if has_typography_update:
+            eff_ff, eff_lh, eff_ta = self.deck_service._normalize_review_typography_prefs(saved, col=None)
+            self.deck_service.write_typography_to_col_config(
+                col,
+                eff_ff,
+                eff_lh,
+                eff_ta,
+                int(saved.get("review_typography_updated_at") or int(time.time() * 1000)),
+            )
+        review_font_family, review_line_height, review_text_align = (
+            self.deck_service._normalize_review_typography_prefs(saved, col=col)
+        )
         auto_play_front_audio, auto_play_back_audio = self.deck_service._normalize_review_audio_prefs(saved)
         zen_sound_enabled, zen_sfx_volume, zen_ambience_volume, zen_ambience = (
             self.deck_service._normalize_zen_audio_prefs(saved)
@@ -881,6 +1049,9 @@ class BridgeRouter:
                 "cardAudioVolume": self.deck_service._normalize_audio_volume_prefs(saved)[0],
                 "reviewStageWidth": review_stage_width,
                 "reviewContentScale": review_content_scale,
+                "reviewFontFamily": review_font_family,
+                "reviewLineHeight": review_line_height,
+                "reviewTextAlign": review_text_align,
                 "reviewDockPosition": self.deck_service._normalize_review_dock_position(saved),
                 "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(saved),
                 "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(saved)[0],
@@ -891,6 +1062,9 @@ class BridgeRouter:
                 "showReviewRatingToast": self.deck_service._coerce_bool(
                     saved.get("show_review_rating_toast", True), True
                 ),
+                "showReviewMilestones": self.deck_service._coerce_bool(
+                    saved.get("show_review_milestones", True), True
+                ),
                 "zenSoundEnabled": zen_sound_enabled,
                 "zenSfxVolume": zen_sfx_volume,
                 "zenAmbienceVolume": zen_ambience_volume,
@@ -898,6 +1072,9 @@ class BridgeRouter:
                 "supportPrompt": self.deck_service._normalize_support_prompt(saved),
                 "lastSeenWhatsNewId": self.deck_service._normalize_whats_new_id(saved),
                 "onboardingCompletedId": self.deck_service._normalize_onboarding_id(saved),
+                "quickGuideSeen": self.deck_service._coerce_bool(
+                    saved.get("quick_guide_seen", False), False
+                ),
                 "studyGoalHintSeen": self.deck_service._resolve_study_goal_hint_seen(saved),
             },
         }
@@ -1299,6 +1476,11 @@ class BridgeRouter:
         cfg = self._get_config() or {}
         sandbox_ids = [str(x) for x in (cfg.get("sandbox_notetype_ids") or []) if str(x).strip()]
         review_stage_width, review_content_scale = self.deck_service._normalize_review_display_prefs(cfg)
+        review_font_family, review_line_height, review_text_align = (
+            self.deck_service._normalize_review_typography_prefs(
+                cfg, col=None if self._is_collection_busy_in_background() else self._get_col()
+            )
+        )
         review_dock_position = self.deck_service._normalize_review_dock_position(cfg)
         auto_play_front_audio, auto_play_back_audio = self.deck_service._normalize_review_audio_prefs(cfg)
 
@@ -1336,12 +1518,18 @@ class BridgeRouter:
                 "showReviewRatingToast": self.deck_service._coerce_bool(
                     cfg.get("show_review_rating_toast", True), True
                 ),
+                "showReviewMilestones": self.deck_service._coerce_bool(
+                    cfg.get("show_review_milestones", True), True
+                ),
                 "autoPlayFrontAudio": auto_play_front_audio,
                 "autoPlayBackAudio": auto_play_back_audio,
                 "cardAudioVolume": self.deck_service._normalize_audio_volume_prefs(cfg)[0],
                 "reviewFeedbackSoundVolume": self.deck_service._normalize_audio_volume_prefs(cfg)[1],
                 "reviewStageWidth": review_stage_width,
                 "reviewContentScale": review_content_scale,
+                "reviewFontFamily": review_font_family,
+                "reviewLineHeight": review_line_height,
+                "reviewTextAlign": review_text_align,
                 "reviewDockPosition": review_dock_position,
                 "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(cfg),
                 "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(cfg)[0],
@@ -1610,15 +1798,31 @@ class BridgeRouter:
                         pass
 
                 if not media_sync_in_progress:
+                    sync_fn = None
                     if hasattr(mw, "on_sync_button_clicked"):
-                        mw.on_sync_button_clicked()
-                        triggered_native = True
+                        sync_fn = mw.on_sync_button_clicked
                     elif hasattr(mw, "onSync"):
-                        mw.onSync()
-                        triggered_native = True
+                        sync_fn = mw.onSync
                     elif hasattr(mw, "on_sync"):
-                        mw.on_sync()
+                        sync_fn = mw.on_sync
+
+                    if callable(sync_fn):
                         triggered_native = True
+                        scheduled_async = False
+                        try:
+                            from aqt.qt import QCoreApplication, QTimer
+                            if QCoreApplication.instance() is not None:
+                                def _run_native_sync(fn=sync_fn) -> None:
+                                    try:
+                                        fn()
+                                    except Exception as exc:
+                                        print(f"[Anki Studio] Error triggering native sync: {exc}")
+                                QTimer.singleShot(0, _run_native_sync)
+                                scheduled_async = True
+                        except Exception:
+                            scheduled_async = False
+                        if not scheduled_async:
+                            sync_fn()
             except Exception as e:
                 print(f"[Anki Studio] Error triggering native sync: {e}")
 

@@ -251,6 +251,7 @@ export const VacationModal: React.FC = () => {
             {/* Accessible 2-Tab Segmented Switcher */}
             <div
               role="tablist"
+              data-guide-anchor="vacation.panel"
               aria-label={t('vacationModalTitle')}
               {...({ focusgroup: 'tablist nomemory' } as any)}
               className="vacation-tablist"

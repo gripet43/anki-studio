@@ -66,7 +66,7 @@ test('shouldAutoOpenWhatsNew enforces hydration, dashboard calm state, and globa
 test('WHATS_NEW_SLIDES defines the 4 pure showcase slides and store open/close marks seen without navigation jumps', () => {
   eq(
     WHATS_NEW_SLIDES.map((s) => s.id),
-    ['stats_upgrade', 'share_card', 'scratchpad', 'native_editor']
+    ['typography_render', 'quiet_milestones', 'quick_guide', 'audio_polish']
   );
   equal(WHATS_NEW_SLIDES[3].chipKeys, undefined);
 
@@ -144,7 +144,7 @@ test('WhatsNewModal renders native <dialog> without in-slide action buttons + Se
     ok(
       openHtml.includes('whats-new-viewport') &&
         openHtml.includes('data-slide-dir="none"') &&
-        openHtml.includes('whats-new-stats-upgrade-glyph') &&
+        openHtml.includes('onboarding-customize-glyph') &&
         openHtml.includes(translate('zh-CN', 'whatsNewBadge', { version: WHATS_NEW_DISPLAY_VERSION })) &&
         openHtml.includes(translate('zh-CN', 'whatsNewSlide1Title')) &&
         openHtml.includes('whats-new-where') &&
