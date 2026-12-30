@@ -56,13 +56,14 @@ curl -s -o /dev/null -w '%{http_code}\n' https://stats.example.com/v1/events \
 本地行为回归（不需要 Cloudflare 凭据，从仓库根目录跑）：
 
 ```bash
-node tests/test_analytics_worker.mjs   # 19 项，含 UA 白名单、/dashboard 与 /v1/stats 鉴权用例
+node tests/test_analytics_worker.mjs   # 含 UA 白名单、/dashboard 安全头、/v1/stats 去重与留存、前后端埋点中文名守卫
 ```
 
 ## 实时可视化看板（`/dashboard`）
 
 Worker 内置了一个无需外部 CDN 的单页实时看板（`GET /dashboard`）和聚合接口（`GET /v1/stats`）：
-* 支持查看 15 分钟 / 1 小时实时活跃、今日/昨日 DAU、7 日/30 日活跃、每日趋势、国家地区、插件版本、系统/语言/时区、功能热度与最近 15 条脱敏上报记录，并支持 30 秒自动刷新。
+* 支持查看 15 分钟 / 1 小时实时活跃、今日/昨日及所选时段活跃与新增、完整队列 D1 / D7 留存、**周 Quick Ratio 增长核算**、**国内 vs 海外留存对照**、新客 14 日激活漏斗、24 小时设备/事件分时段活跃、功能渗透率排行、国家地区、插件版本、系统/语言/时区、外观与按键偏好，以及支持设备追踪与关键词搜索的上报明细（最多 500 条分页）。
+* 配合 `installs` 汇总表与 3 分钟 Worker 内存缓存，查看常用时间范围无需全量扫描 90 天明细；未迁移 `installs` 表的旧库会自动平滑降级回单表模式。
 * **必须先设置访问密钥才会放行数据**：
 
 ```bash

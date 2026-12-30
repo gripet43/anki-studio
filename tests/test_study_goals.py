@@ -491,3 +491,49 @@ class StudyGoalsUnitTests(unittest.TestCase):
         self.assertEqual(p_behind["status"], "behind")
         self.assertEqual(p_behind["suggestedNewPerDayTotal"], 3)
         self.assertEqual(p_behind["currentNewPerDayTotal"], 1)
+
+    def test_dashboard_upcoming_review_peak_detection_and_suppression(self):
+        cutoff_dt = datetime.datetime(2026, 12, 10, 4, 0, 0)
+        col = _FakeCol(cutoff_dt)
+        self.addCleanup(col.close)
+
+        cfg = {}
+        svc = DeckService(lambda: col, config_getter=lambda: cfg)
+
+        # 1. Flat/low upcoming workload -> upcomingPeak is None (Silence = Healthy)
+        for i in range(1, 8):
+            for j in range(5):
+                col.conn.execute(
+                    "INSERT INTO cards (id, did, queue, type, due, ivl) VALUES (?, 10, 2, 2, ?, 30)",
+                    (i * 100 + j, 100 + i),
+                )
+        col.conn.commit()
+        dash_calm = svc.get_dashboard({"language": "zh-CN"})
+        self.assertIsNone(dash_calm.get("upcomingPeak"))
+
+        # 2. Add two tied spike days at +3 and +5 (60 extra cards each -> total 65 on +3 and +5)
+        #    avg7d = (5*5 + 65*2)/7 ≈ 22.1, baseline = max(22.1, dl, 15) ≈ 22.1, 65 >= 22.1 * 1.6 (35.4)
+        for offset, base_id in ((3, 3000), (5, 5000)):
+            for j in range(60):
+                col.conn.execute(
+                    "INSERT INTO cards (id, did, queue, type, due, ivl) VALUES (?, 10, 2, 2, ?, 40)",
+                    (base_id + j, 100 + offset),
+                )
+        col.conn.commit()
+
+        dash_spike = svc.get_dashboard({"language": "zh-CN"})
+        peak = dash_spike.get("upcomingPeak")
+        self.assertIsNotNone(peak)
+        self.assertEqual(peak["dayOffset"], 3)
+        self.assertEqual(peak["count"], 65)
+        self.assertEqual(peak["targetDate"], (datetime.date.fromisoformat(dash_spike["dayBoundary"]["logicalDate"]) + datetime.timedelta(days=3)).isoformat())
+
+        # 3. Active vacation suppresses upcoming peak whisper
+        cfg["vacation_state"] = {
+            "active": True,
+            "start_date": "2026-12-09",
+            "end_date": "2026-12-20",
+            "days": 12,
+        }
+        dash_vac = svc.get_dashboard({"language": "zh-CN"})
+        self.assertIsNone(dash_vac.get("upcomingPeak"))

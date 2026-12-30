@@ -2276,7 +2276,7 @@ const whatsNewCssBlock = indexCssSrc.slice(
   indexCssSrc.indexOf('.reviewer-complete-btn--primary:focus-visible')
 );
 assert(
-  whatsNewUtilSrc.includes("CURRENT_WHATS_NEW_ID = '1.10-highlights'") &&
+  whatsNewUtilSrc.includes("CURRENT_WHATS_NEW_ID = '1.11-highlights'") &&
     whatsNewUtilSrc.includes('shouldAutoOpenWhatsNew') &&
     whatsNewModalSrc.includes('<dialog') &&
     whatsNewModalSrc.includes("closedby: 'none'") &&
@@ -2310,6 +2310,14 @@ assert(
     cssBundle.includes('custom-study-unified-2x.png') &&
     cssBundle.includes('zen-sound-unified-2x.png') &&
     cssBundle.includes('study-flow-unified-2x.png') &&
+    cssBundle.includes('whats-new-paper-style-glyph') &&
+    cssBundle.includes('whats-new-native-dialogs-glyph') &&
+    cssBundle.includes('whats-new-easy-days-glyph') &&
+    cssBundle.includes('whats-new-goals-peak-glyph') &&
+    cssBundle.includes('paper-style-unified-2x.png') &&
+    cssBundle.includes('native-dialogs-unified-2x.png') &&
+    cssBundle.includes('easy-days-unified-2x.png') &&
+    cssBundle.includes('goals-peak-unified-2x.png') &&
     jsBundle.includes('whats-new-dialog') &&
     jsBundle.includes('whatsNewSlide1Title') &&
     jsBundle.includes('whatsNewSlide1Where'),

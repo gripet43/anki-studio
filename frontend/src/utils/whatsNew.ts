@@ -1,11 +1,15 @@
 import type { TranslationKey } from '../i18n/translations';
 import type { WhatsNewIllustrationVariant } from '../components/common/ThemeIllustrations';
 
-export const CURRENT_WHATS_NEW_ID = '1.10-highlights';
-export const WHATS_NEW_DISPLAY_VERSION = '1.10';
+export const CURRENT_WHATS_NEW_ID = '1.11-highlights';
+export const WHATS_NEW_DISPLAY_VERSION = '1.11';
 export const WHATS_NEW_SETTLE_MS = 650;
 
-export type WhatsNewSlideId = 'typography_render' | 'quiet_milestones' | 'quick_guide' | 'audio_polish';
+export type WhatsNewSlideId =
+  | 'card_paper_texture'
+  | 'native_dialogs_compat'
+  | 'easy_days_scheduling'
+  | 'multi_goal_peak';
 
 export interface WhatsNewSlide {
   id: WhatsNewSlideId;
@@ -18,29 +22,29 @@ export interface WhatsNewSlide {
 
 export const WHATS_NEW_SLIDES: readonly WhatsNewSlide[] = [
   {
-    id: 'typography_render',
-    illustration: 'customize',
+    id: 'card_paper_texture',
+    illustration: 'paper_style',
     titleKey: 'whatsNewSlide1Title',
     descKey: 'whatsNewSlide1Desc',
     whereKey: 'whatsNewSlide1Where',
   },
   {
-    id: 'quiet_milestones',
-    illustration: 'celebration',
+    id: 'native_dialogs_compat',
+    illustration: 'native_dialogs',
     titleKey: 'whatsNewSlide2Title',
     descKey: 'whatsNewSlide2Desc',
     whereKey: 'whatsNewSlide2Where',
   },
   {
-    id: 'quick_guide',
-    illustration: 'workspace',
+    id: 'easy_days_scheduling',
+    illustration: 'easy_days',
     titleKey: 'whatsNewSlide3Title',
     descKey: 'whatsNewSlide3Desc',
     whereKey: 'whatsNewSlide3Where',
   },
   {
-    id: 'audio_polish',
-    illustration: 'zen',
+    id: 'multi_goal_peak',
+    illustration: 'goals_peak',
     titleKey: 'whatsNewSlide4Title',
     descKey: 'whatsNewSlide4Desc',
     whereKey: 'whatsNewSlide4Where',

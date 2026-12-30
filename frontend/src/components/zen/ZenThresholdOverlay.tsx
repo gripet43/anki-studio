@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { translate } from '../../i18n/translations';
-import { appActions, useAppStore } from '../../stores/useAppStore';
+import { appActions, setAppState, useAppStore } from '../../stores/useAppStore';
 import { resolveThemeMode } from '../../utils/themeTokens';
 import { playZenEnterBell, playZenIncenseIgnite, prewarmZenAudio } from '../../utils/zenAudio';
 import { resolveZenTimePeriod } from '../../utils/zenMode';
@@ -74,6 +74,7 @@ export const ZenThresholdOverlay: React.FC = () => {
 
     const fadeTimer = window.setTimeout(() => {
       setPhase('exiting');
+      setAppState({ zenThresholdExiting: true });
     }, CEREMONY_HOLD_MS);
 
     const doneTimer = window.setTimeout(() => {
@@ -93,6 +94,7 @@ export const ZenThresholdOverlay: React.FC = () => {
       playZenEnterBell(soundEnabledRef.current);
     }
     setPhase('exiting');
+    setAppState({ zenThresholdExiting: true });
     const doneTimer = window.setTimeout(() => {
       appActions.dismissZenThreshold();
     }, FAST_FORWARD_FADE_MS);
@@ -106,8 +108,6 @@ export const ZenThresholdOverlay: React.FC = () => {
       bellStruckRef.current = false;
       setPhase('awaiting');
       setBellStruck(false);
-    } else {
-      prewarmZenAudio(soundEnabledRef.current);
     }
     return () => {
       clearAllTimers();

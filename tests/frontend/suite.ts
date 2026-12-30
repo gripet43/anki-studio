@@ -61,6 +61,9 @@ import './specs/cocoInteraction.spec';
 import './specs/reviewMilestones.spec';
 import './specs/issue13StatsAndReview.spec';
 import './specs/quickGuide.spec';
+import './specs/easyDaysPreview.spec';
+import './specs/cardPaperStyle.spec';
+import './specs/overseasPolish.spec';
 
 import { report } from './harness';
 

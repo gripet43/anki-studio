@@ -1321,37 +1321,79 @@ class EditService:
             "isCloze": bool((model or {}).get("type") == 1),
         }
 
+    @staticmethod
+    def _resolve_scope_card_ids(col, card_ids: List[int], scope: str) -> List[int]:
+        """Expands card IDs to all sibling cards of their notes when scope == 'note'."""
+        if scope != "note" or col is None or not card_ids:
+            return card_ids
+        expanded: List[int] = []
+        seen = set()
+        for cid in card_ids:
+            sibs = [cid]
+            try:
+                card = col.get_card(int(cid))
+                note = col.get_note(card.nid) if hasattr(col, "get_note") else card.note()
+                if note is not None and hasattr(note, "card_ids"):
+                    raw_sibs = [int(x) for x in note.card_ids()]
+                    if raw_sibs:
+                        sibs = raw_sibs
+            except Exception:
+                pass
+            for scid in sibs:
+                if scid not in seen:
+                    seen.add(scid)
+                    expanded.append(scid)
+        return expanded
+
     def toggle_suspend_card(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Suspends or unsuspends one or more cards."""
+        """Suspends or unsuspends one or more cards (or entire notes when scope == 'note')."""
         col = self.col
         card_ids = [int(cid) for cid in data.get("cardIds", []) if str(cid).isdigit()]
         if "cardId" in data and str(data["cardId"]).isdigit():
-            card_ids.append(int(data["cardId"]))
+            cid_single = int(data["cardId"])
+            if cid_single not in card_ids:
+                card_ids.append(cid_single)
 
+        scope = "note" if str(data.get("scope") or "card").strip().lower() == "note" else "card"
+        target_ids = self._resolve_scope_card_ids(col, card_ids, scope)
         suspend = bool(data.get("suspend", True))
-        if col and card_ids:
+        if col and target_ids:
             if suspend:
-                col.sched.suspend_cards(card_ids)
+                col.sched.suspend_cards(target_ids)
             else:
-                col.sched.unsuspend_cards(card_ids)
+                col.sched.unsuspend_cards(target_ids)
 
-        return {"changed": True, "cardIds": [str(c) for c in card_ids], "suspended": suspend}
+        return {
+            "changed": True,
+            "scope": scope,
+            "cardIds": [str(c) for c in target_ids],
+            "suspended": suspend,
+        }
 
     def toggle_bury_card(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Buries (postpones until tomorrow) or unburies one or more cards."""
+        """Buries (postpones until tomorrow) or unburies one or more cards (or entire notes when scope == 'note')."""
         col = self.col
         card_ids = [int(cid) for cid in data.get("cardIds", []) if str(cid).isdigit()]
         if "cardId" in data and str(data["cardId"]).isdigit():
-            card_ids.append(int(data["cardId"]))
+            cid_single = int(data["cardId"])
+            if cid_single not in card_ids:
+                card_ids.append(cid_single)
 
+        scope = "note" if str(data.get("scope") or "card").strip().lower() == "note" else "card"
+        target_ids = self._resolve_scope_card_ids(col, card_ids, scope)
         bury = bool(data.get("bury", True))
-        if col and card_ids:
+        if col and target_ids:
             if bury:
-                col.sched.bury_cards(card_ids, manual=True)
+                col.sched.bury_cards(target_ids, manual=True)
             else:
-                col.sched.unbury_cards(card_ids)
+                col.sched.unbury_cards(target_ids)
 
-        return {"changed": True, "cardIds": [str(c) for c in card_ids], "buried": bury}
+        return {
+            "changed": True,
+            "scope": scope,
+            "cardIds": [str(c) for c in target_ids],
+            "buried": bury,
+        }
 
     def forget_cards(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Resets one or more cards back to New via Anki's native scheduler API."""

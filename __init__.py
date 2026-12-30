@@ -488,6 +488,7 @@ class AnkiModernHost:
         self._startup_sync_ok: bool = False
         self._startup_sync_finished_at_ms: int = 0
         self._orig_min_size: Optional[Any] = None
+        self._orig_on_prefs: Optional[Any] = None
         self._rollover_shot_timer: Optional[Any] = None
         self._rollover_guard_timer: Optional[Any] = None
         self._app_state_signal_connected: bool = False
@@ -513,6 +514,7 @@ class AnkiModernHost:
             config_writer=self.write_config,
             health_getter=lambda: self.patch_health,
             open_native_editor_callback=self.open_native_note_editor,
+            open_native_dialog_callback=self.open_native_dialog,
             sync_state_getter=self.get_startup_sync_state,
             vacation_progress_callback=self.emit_vacation_progress,
         )
@@ -813,6 +815,7 @@ class AnkiModernHost:
                     pass
             if hasattr(mw, "onPrefs") and not getattr(mw, "_anki_modern_prefs_patched", False):
                 orig_on_prefs = mw.onPrefs
+                self._orig_on_prefs = orig_on_prefs
                 modern_on_prefs = _make_modern_on_prefs(orig_on_prefs, host)
 
                 mw.onPrefs = modern_on_prefs
@@ -1216,6 +1219,20 @@ class AnkiModernHost:
             lang=self._resolve_host_language(),
         )
 
+    def open_native_dialog(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens a single-point native Anki dialog without leaving Anki Studio."""
+        from .bridge.native_dialogs import open_native_dialog as _open_native_dialog
+
+        payload = data if isinstance(data, dict) else {}
+        target = str(payload.get("target") or "").strip().lower()
+        return _open_native_dialog(
+            self._get_active_mw(),
+            target,
+            data=payload,
+            search_service=self.router.search_service,
+            orig_on_prefs=self._orig_on_prefs,
+        )
+
     def _emit_native_editor_refresh(
         self,
         card_id: int,
@@ -1533,7 +1550,13 @@ class AnkiModernHost:
             try:
                 from aqt import mw
                 self._hide_native_webviews(mw)
-                self._sync_webview_geometry_and_focus(grab_focus=True)
+                should_grab = True
+                try:
+                    if hasattr(mw, "isActiveWindow") and callable(mw.isActiveWindow):
+                        should_grab = bool(mw.isActiveWindow())
+                except Exception:
+                    should_grab = True
+                self._sync_webview_geometry_and_focus(grab_focus=should_grab)
             except Exception:
                 pass
             if not self._webview_needs_profile_reset:

@@ -19,6 +19,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from .day_rollover import logical_today, read_day_timing, refresh_scheduler_if_needed
+from .easy_days import summarize_collection_easy_days
 from .media_utils import get_media_base_url, get_media_dir, get_media_http_base_url
 from .profile_config import resolve_custom_avatar, resolve_profile_key
 from .vacation_service import effective_frozen_dates, inspect_pending_limit_restore
@@ -406,6 +407,14 @@ class DeckService:
     VALID_FONT_FAMILIES = ("default", "sans", "serif", "mono")
     VALID_LINE_HEIGHTS = ("compact", "normal", "relaxed")
     VALID_TEXT_ALIGNS = ("auto", "left", "center")
+    VALID_CARD_PAPER_STYLES = ("note", "cotton", "grid", "clean")
+
+    @classmethod
+    def _normalize_card_paper_style(cls, cfg: Any) -> str:
+        """Normalizes review card paper surface style (default 'note')."""
+        cfg_dict = cfg if isinstance(cfg, dict) else {}
+        raw = str(cfg_dict.get("review_card_paper_style") or "note").strip().lower()
+        return raw if raw in cls.VALID_CARD_PAPER_STYLES else "note"
 
     @classmethod
     def _normalize_review_typography_prefs(
@@ -481,17 +490,27 @@ class DeckService:
     def _resolve_review_swipe_gestures(
         cls, cfg: Dict[str, Any], platform: Optional[str] = None
     ) -> bool:
-        """Resolves trackpad swipe toggle: explicit bool wins; 'auto'/missing defaults ON on macOS and OFF on Windows/Linux."""
-        plat = str(platform if platform is not None else sys.platform).strip().lower()
-        platform_default = plat.startswith("darwin")
+        """Resolves trackpad swipe toggle.
+
+        - Missing / empty / explicit bool: defaults OFF across all platforms
+          (fresh installs ship ``"review_swipe_gestures": false`` in ``config.default.json``).
+        - Legacy ``"auto"`` (persisted in ``meta.json`` from pre-1.10 upgrades): preserves
+          historical platform behavior (``True`` on macOS, ``False`` on Windows/Linux)
+          so existing macOS users who rely on swipe gestures are not disrupted on upgrade.
+        """
+        plat = (platform if platform is not None else sys.platform).lower()
         if not isinstance(cfg, dict):
-            return platform_default
+            return False
         raw = cfg.get("review_swipe_gestures")
         if raw is None:
-            return platform_default
-        if isinstance(raw, str) and raw.strip().lower() in ("", "auto"):
-            return platform_default
-        return cls._coerce_bool(raw, platform_default)
+            return False
+        if isinstance(raw, str):
+            cleaned = raw.strip().lower()
+            if cleaned == "":
+                return False
+            if cleaned == "auto":
+                return plat == "darwin"
+        return cls._coerce_bool(raw, False)
 
     @staticmethod
     def _normalize_review_swipe_action(raw: Any, default: str = "again") -> str:
@@ -737,6 +756,72 @@ class DeckService:
         except Exception:
             return 0
 
+    @classmethod
+    def _compute_upcoming_review_peak(
+        cls,
+        col: Any,
+        today_sched: Optional[int],
+        today_start_sec: int,
+        logical_date_iso: str = "",
+        vacation_active: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Lightweight 7-day forward spike detector matching StatsView's detectUpcomingForecastPeak."""
+        if col is None or vacation_active or today_sched is None:
+            return None
+        try:
+            due_rows = col.db.all(
+                "SELECT (due - ?) as day_offset, count(*) "
+                "FROM cards WHERE queue in (2, 3) AND due >= ? AND due < ? "
+                "GROUP BY day_offset ORDER BY day_offset ASC",
+                int(today_sched),
+                int(today_sched) + 1,
+                int(today_sched) + 8,
+            )
+            due_map = {
+                int(r[0]): int(r[1] or 0)
+                for r in due_rows
+                if r and r[0] is not None
+            }
+            counts = [due_map.get(d, 0) for d in range(1, 8)]
+            peak_day_offset = 1
+            peak_count = counts[0]
+            for idx, cnt in enumerate(counts, start=1):
+                if cnt > peak_count:
+                    peak_count = cnt
+                    peak_day_offset = idx
+
+            dl_row = col.db.first(
+                "SELECT coalesce(sum(case when ivl >= 1 then 1.0 / ivl else 1.0 end), 0) "
+                "FROM cards WHERE queue = 2"
+            )
+            daily_load = float(dl_row[0] or 0.0) if dl_row else 0.0
+
+            avg_7d = sum(counts) / 7.0
+            baseline = max(avg_7d, daily_load, 15.0)
+            is_spike = peak_count >= 40 and peak_count >= baseline * 1.6
+            if not is_spike:
+                return None
+
+            base_date: Optional[datetime.date] = None
+            raw_iso = str(logical_date_iso or "").strip()
+            if raw_iso:
+                try:
+                    base_date = datetime.date.fromisoformat(raw_iso)
+                except Exception:
+                    base_date = None
+            if base_date is None:
+                base_date = datetime.date.fromtimestamp(today_start_sec)
+
+            return {
+                "dayOffset": int(peak_day_offset),
+                "targetDate": (base_date + datetime.timedelta(days=peak_day_offset)).isoformat(),
+                "count": int(peak_count),
+                "avg7d": round(avg_7d, 1),
+                "dailyLoad": round(daily_load, 1),
+            }
+        except Exception:
+            return None
+
     def get_dashboard(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
         """Returns comprehensive dashboard state for Page 1 (Dashboard) & Stats."""
         data = data or {}
@@ -854,6 +939,16 @@ class DeckService:
                     cooldown_active = (datetime.datetime.now() - rescued_at).days < 7
             except Exception:
                 cooldown_active = False
+            raw_today_sched = getattr(col.sched, "today", None)
+            today_sched_int = int(raw_today_sched) if raw_today_sched is not None else None
+            upcoming_peak = self._compute_upcoming_review_peak(
+                col=col,
+                today_sched=today_sched_int,
+                today_start_sec=today_start_sec,
+                logical_date_iso=str(day_boundary.get("logicalDate") or ""),
+                vacation_active=is_vacation_active,
+            )
+
             backlog_alert = compute_backlog_alert(
                 recent_daily_counts,
                 overdue_count,
@@ -930,6 +1025,7 @@ class DeckService:
                     "reviewFontFamily": review_font_family,
                     "reviewLineHeight": review_line_height,
                     "reviewTextAlign": review_text_align,
+                    "cardPaperStyle": self._normalize_card_paper_style(cfg),
                     "reviewDockPosition": review_dock_position,
                     "reviewSwipeGestures": self._resolve_review_swipe_gestures(cfg),
                     "reviewSwipeLeftAction": self._normalize_review_swipe_actions(cfg)[0],
@@ -976,6 +1072,8 @@ class DeckService:
                     "loadRatio": float(backlog_alert.get("loadRatio") or 0),
                     "suggestedDays": int(backlog_alert.get("suggestedDays") or 7),
                 },
+                "easyDays": summarize_collection_easy_days(col),
+                "upcomingPeak": upcoming_peak,
                 "todayStats": {
                     "completed": completed_today,
                     "totalTodayWorkload": total_today_workload,
@@ -2911,7 +3009,7 @@ class DeckService:
         }
 
     def _build_weekly_rhythm(
-        self, col, cutoff: int, avg_sec_per_card: float, lang: str = "zh-CN"
+        self, col, cutoff: int, avg_sec_per_card: float = 0.0, lang: str = "zh-CN"
     ) -> Dict[str, Any]:
         """Builds the 7-day bar chart data (Monday..Sunday of current week) in a single SQL query."""
         today_start_sec = cutoff - 86400
@@ -2922,20 +3020,45 @@ class DeckService:
         next_monday_ms = (monday_sec + 7 * 86400) * 1000
 
         week_rows = col.db.all(
-            "SELECT CAST((id - ?) / 86400000 AS INT) as d_idx, count(*), coalesce(sum(time), 0) "
+            "SELECT CAST((id - ?) / 86400000 AS INT) as d_idx, "
+            "count(*), "
+            "coalesce(sum(time), 0), "
+            "coalesce(sum(case when time > 0 and time < 60000 then time else 0 end), 0), "
+            "coalesce(sum(case when time > 0 and time < 60000 then 1 else 0 end), 0) "
             "FROM revlog WHERE id >= ? AND id < ? AND type < 4 AND ease > 0 GROUP BY d_idx",
             monday_ms,
             monday_ms,
             next_monday_ms,
         )
-        w_map = {int(r[0]): (int(r[1] or 0), int(r[2] or 0)) for r in week_rows if r[0] is not None}
+        w_map: Dict[int, Tuple[int, int, int, int]] = {}
+        for r in week_rows:
+            if r[0] is None:
+                continue
+            d_i = int(r[0])
+            cnt_i = int(r[1] or 0)
+            t_ms_i = int(r[2] or 0)
+            if len(r) >= 5:
+                paced_ms_i = int(r[3] or 0)
+                paced_cnt_i = int(r[4] or 0)
+            else:
+                paced_ms_i = t_ms_i if cnt_i > 0 else 0
+                paced_cnt_i = cnt_i if cnt_i > 0 else 0
+            w_map[d_i] = (cnt_i, t_ms_i, paced_ms_i, paced_cnt_i)
 
         labels = self._get_weekday_short_labels(lang)
         days_list = []
         max_session_minutes = 0
+        total_week_cnt = 0
+        total_week_ms = 0
+        paced_ms = 0
+        paced_cnt = 0
 
         for i in range(7):
-            cnt, t_ms = w_map.get(i, (0, 0))
+            cnt, t_ms, p_ms, p_cnt = w_map.get(i, (0, 0, 0, 0))
+            total_week_cnt += cnt
+            total_week_ms += t_ms
+            paced_ms += p_ms
+            paced_cnt += p_cnt
             mins = round(t_ms / 60000.0) if t_ms > 0 else 0
             if cnt > 0 and mins == 0:
                 mins = 1
@@ -2949,9 +3072,16 @@ class DeckService:
                 "date": (today_date - datetime.timedelta(days=(weekday_idx - i))).isoformat(),
             })
 
+        if paced_cnt > 0:
+            week_avg_sec = round((paced_ms / paced_cnt) / 1000.0, 1)
+        elif total_week_cnt > 0 and total_week_ms > 0:
+            week_avg_sec = round((total_week_ms / total_week_cnt) / 1000.0, 1)
+        else:
+            week_avg_sec = 0.0
+
         return {
             "days": days_list,
-            "avgSecondsPerCard": avg_sec_per_card,
+            "avgSecondsPerCard": week_avg_sec,
             "longestSessionMinutes": max_session_minutes,
         }
 
@@ -3786,6 +3916,7 @@ class DeckService:
                 "showReviewMilestones": cls._coerce_bool(
                     cfg.get("show_review_milestones", True), True
                 ),
+                "cardPaperStyle": cls._normalize_card_paper_style(cfg),
                 "zenSoundEnabled": cls._normalize_zen_audio_prefs(cfg)[0],
                 "zenSfxVolume": cls._normalize_zen_audio_prefs(cfg)[1],
                 "zenAmbienceVolume": cls._normalize_zen_audio_prefs(cfg)[2],
@@ -3815,6 +3946,8 @@ class DeckService:
                 "hasAvalanche": False,
                 "suggestedDays": 7,
             },
+            "easyDays": summarize_collection_easy_days(None),
+            "upcomingPeak": None,
             "lastRescueReceipt": cfg.get("last_rescue_receipt"),
             "todayStats": {
                 "completed": 0,

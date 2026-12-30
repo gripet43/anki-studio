@@ -6,6 +6,31 @@
 
 ---
 
+## [v1.11.0] - 2026-12-30
+
+- **[Antigravity] v1.11「新版亮点 (What's New)」开屏引导升级**（改 [`frontend/src/utils/whatsNew.ts`](frontend/src/utils/whatsNew.ts)、全量 16 语种词典、[`tests/frontend/specs/whatsNew.spec.tsx`](tests/frontend/specs/whatsNew.spec.tsx) 与 [`tests/test_frontend_bundle.mjs`](tests/test_frontend_bundle.mjs)）：
+  - 将 `CURRENT_WHATS_NEW_ID` 升级为 `1.11-highlights`（展示版本 `v1.11`），4 页聚焦老用户立即可用的核心更新：卡片纸面风格、直接打开原生窗口、排期遵循原生轻松日、多目标追踪与高峰提醒，并配齐 4 张全新绘制的 Coco 4-bit 索引透明插画（`paper-style` / `native-dialogs` / `easy-days` / `goals-peak`）。
+
+- **[Antigravity] 复习卡片实体纸面质感、三处入口联动与顺序命名优化**（新增 [`frontend/src/utils/cardPaperStyle.ts`](frontend/src/utils/cardPaperStyle.ts) 与纸纹贴图资源；改 [`config.default.json`](config.default.json)、[`ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`SettingsModal.tsx`](frontend/src/components/settings/SettingsModal.tsx)、[`OnboardingModal.tsx`](frontend/src/components/common/OnboardingModal.tsx) 及 16 语种词典）：
+  - 新增 4 套卡片纸面风格：**默认**（排首位，纯净无纹）、**拟真便签**（配彩纸层叠）、**棉绒和纸**与**点阵手账**，深浅色均经低眩光精调，支持在复习顶栏 `Aa` 面板、「设置 → 答题设置」与新手引导第 3 步实时切换预览。
+
+- **[Antigravity] 单点原生 Anki 弹窗直达、原生快捷键补齐、智能兼容提示与默认划卡策略调整**（新增 [`bridge/native_dialogs.py`](bridge/native_dialogs.py)、[`frontend/src/utils/compatHint.ts`](frontend/src/utils/compatHint.ts) 与 [`frontend/src/utils/vacationReason.ts`](frontend/src/utils/vacationReason.ts)；改 [`bridge/router.py`](bridge/router.py)、[`bridge/deck_service.py`](bridge/deck_service.py)、[`config.default.json`](config.default.json) 与各主要视图）：
+  - 支持在卡片库、统计、牌组、编辑器与设置内单点唤起原生窗口（浏览器、牌组选项、统计、添加卡片、偏好、插件、笔记类型），统一收敛为克制的无边框「原生 ↗」链接；补齐 `A/D/T/B/Shift+B/O/-/=/@/!/Y` 等原生快捷键。
+  - Track A 默认模式下检测到脚本/交互/空渲染/损坏媒体等复杂卡问题时轻提示一键切换兼容模式；新装默认关闭触控板划卡防误触（历史 `"auto"` 配置在升级时自动保留 macOS 原有开启状态）；清理多语种界面残留英文与中文泄漏。
+
+- **[Antigravity] Anki 原生轻松日（Easy Days）排期避让、多目标一键调额与 7 天高峰轻提示**（新增 [`bridge/easy_days.py`](bridge/easy_days.py)、[`frontend/src/utils/easyDaysPreview.ts`](frontend/src/utils/easyDaysPreview.ts)；改 [`bridge/vacation_service.py`](bridge/vacation_service.py)、[`DashboardView.tsx`](frontend/src/components/dashboard/DashboardView.tsx)、[`StudyGoalsModal.tsx`](frontend/src/components/dashboard/StudyGoalsModal.tsx)、[`VacationModal.tsx`](frontend/src/components/vacation/VacationModal.tsx) 与 [`IcuRescueModal.tsx`](frontend/src/components/vacation/IcuRescueModal.tsx)）：
+  - 休假顺延与进度减负自动识别 Anki 原生 `easyDaysPercentages` 权重，避开休息日且不将卡片拉入假期；学习目标支持多目标对比与一键应用建议每日新卡；首页新增未来 7 天复习高峰温和预判提示。
+
+- **[Antigravity] 全新 4 步分屏交互式新手引导、卡片库顶栏精简与侧边栏加载骨架屏**（改 [`OnboardingModal.tsx`](frontend/src/components/common/OnboardingModal.tsx)、[`frontend/src/utils/onboarding.ts`](frontend/src/utils/onboarding.ts)、[`LibraryView.tsx`](frontend/src/components/search/LibraryView.tsx)、[`Sidebar.tsx`](frontend/src/components/layout/Sidebar.tsx) 与 [`useAppStore.ts`](frontend/src/stores/useAppStore.ts)）：
+  - 欢迎引导升级为 4 步分屏工作台（1:1 实时首页预览 + 可试刷翻面的纸堆卡片），第 4 步提供「开始今日学习 →」与次要「进入首页」双出口并优化文案；同步精简卡片库工具栏布局，修复启动与切换 Profile 时侧边栏左下角闪现「学习者」的问题（改为零位移骨架屏占位）。
+
+## [v1.10.1] - 2026-12-24
+
+- **[Antigravity] 修复 macOS（Anki 26 / Qt 6.11 / Chromium 140）点击进入禅模式整窗卡死无响应**（改 [`frontend/src/utils/viewTransition.ts`](frontend/src/utils/viewTransition.ts)、[`frontend/src/components/zen/ZenThresholdOverlay.tsx`](frontend/src/components/zen/ZenThresholdOverlay.tsx)、[`frontend/src/components/zen/ZenHomeView.tsx`](frontend/src/components/zen/ZenHomeView.tsx)、[`frontend/src/components/zen/ZenIncenseCanvas.tsx`](frontend/src/components/zen/ZenIncenseCanvas.tsx)、[`frontend/src/components/zen/ZenReviewView.tsx`](frontend/src/components/zen/ZenReviewView.tsx)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/index.css`](frontend/src/index.css)、[`bridge/router.py`](bridge/router.py)、[`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md)、[`tests/frontend/specs/zenMode.spec.tsx`](tests/frontend/specs/zenMode.spec.tsx) 与 [`tests/test_day_rollover.py`](tests/test_day_rollover.py)）：
+  - **绕过嵌入式 QtWebEngine 全屏 `document.startViewTransition()`**：在 `viewTransition.ts` 识别 Anki QtWebEngine 运行时（`window.pycmd` / `QtWebEngine/` UA），禅模式切换与主题切换统一走零截帧纯 CSS 合成层回退（`.zen-vt-fallback` / `.theme-switching`），彻底消除 Qt 6.11 / Chromium 140 下 `GPU state invalid` 与全屏 `startViewTransition` 挂起卡死，并为独立浏览器路径补齐 `applyOnce` 与 1200ms 看门狗兜底。
+  - **解耦入禅首帧 Web Audio 同步阻塞与双 Retina Canvas 并发**：移除 `ZenThresholdOverlay` 挂载期同步 `prewarmZenAudio()`（原会阻塞主线程 300–400ms 并触发 `MojoAudioOutputIPC` 异常），将声景/颂钵/复习页预热延后至首帧绘制后执行；焚香结界遮挡期间挂起底层 `ZenHomeView` 的背景香炉 Canvas（`suspended`），避免入禅瞬间分配双份 `2x` 全屏画布与双路 60fps RAF。
+  - **macOS 交通灯隐藏 IPC 异步化与白名单隔离**：将 `set_zen_window_chrome` 等窗口动作加入 `_RECONCILE_SKIP_ACTIONS` 杜绝触发集合对账锁；缓存 Cocoa `objc` 句柄、跳过 macOS 原生全屏态与状态未变化时的冗余 `setHidden:`，并在 `action_set_zen_window_chrome` 内通过 `QTimer.singleShot(0)` 与代次防串号异步派发，避免在 `webview_did_receive_js_message` 中同步改动 `NSWindow` 标题栏。
+
 ## [v1.10.0] - 2026-12-21
 
 - **[Antigravity] GitHub Issue #18 拼写输入卡自动聚焦、长时间静置同步防卡顿与进度条 Coco 布局精修**（改 [`frontend/src/components/reviewer/SandboxCardFrame.tsx`](frontend/src/components/reviewer/SandboxCardFrame.tsx)、[`frontend/src/components/reviewer/ReviewerProgressBar.tsx`](frontend/src/components/reviewer/ReviewerProgressBar.tsx)、[`frontend/src/index.css`](frontend/src/index.css)、[`frontend/src/App.tsx`](frontend/src/App.tsx)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`__init__.py`](__init__.py)、[`bridge/router.py`](bridge/router.py)、[`config.md`](config.md)、全量 16 语种词典、[`tests/test_day_rollover.py`](tests/test_day_rollover.py) 与 [`tests/frontend/specs/sandboxCardFrame.spec.ts`](tests/frontend/specs/sandboxCardFrame.spec.ts)）：

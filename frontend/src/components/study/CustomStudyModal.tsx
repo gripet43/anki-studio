@@ -30,6 +30,7 @@ const CustomStudyModalContent: React.FC<{
     customStudyModalOpen,
     customStudyInitialPreset,
     customStudyInitialDeckId,
+    customStudyInitialDays,
     customStudyLibraryContext,
     decks,
     libraryAllTags,
@@ -60,7 +61,7 @@ const CustomStudyModalContent: React.FC<{
   const [preset, setPreset] = useState<CustomStudyParams['preset']>(initialPresetValue);
   const [deckId, setDeckId] = useState<string>(customStudyInitialDeckId || 'all');
   const [days, setDays] = useState<number>(
-    initialPresetValue === 'ahead' ? 3 : 7
+    initialPresetValue === 'ahead' ? customStudyInitialDays ?? 3 : 7
   );
   const [flag, setFlag] = useState<string>(
     initialPresetValue === 'flagged' ? 'flagged' : 'all'
@@ -119,7 +120,7 @@ const CustomStudyModalContent: React.FC<{
         setLimit(30);
         setIsPreviewOnly(true);
       } else if (nextPreset === 'ahead') {
-        setDays(3);
+        setDays(customStudyInitialDays ?? 3);
         setSortOrder('due_asc');
         setFlag('all');
         setLimit(30);
@@ -135,6 +136,7 @@ const CustomStudyModalContent: React.FC<{
     customStudyModalOpen,
     customStudyInitialPreset,
     customStudyInitialDeckId,
+    customStudyInitialDays,
     customStudyLibraryContext,
   ]);
 

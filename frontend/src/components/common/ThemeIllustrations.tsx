@@ -1149,7 +1149,11 @@ export type WhatsNewIllustrationVariant =
   | 'countdown'
   | 'custom_study'
   | 'zen'
-  | 'study_flow';
+  | 'study_flow'
+  | 'paper_style'
+  | 'native_dialogs'
+  | 'easy_days'
+  | 'goals_peak';
 
 export interface WhatsNewSlideIllustrationProps extends IllustrationProps {
   variant: WhatsNewIllustrationVariant;
@@ -1187,6 +1191,14 @@ export const WhatsNewSlideIllustration: React.FC<WhatsNewSlideIllustrationProps>
       ? 'whats-new-custom-study-glyph'
       : variant === 'countdown'
       ? 'countdown-illustration-glyph'
+      : variant === 'paper_style'
+      ? 'whats-new-paper-style-glyph'
+      : variant === 'native_dialogs'
+      ? 'whats-new-native-dialogs-glyph'
+      : variant === 'easy_days'
+      ? 'whats-new-easy-days-glyph'
+      : variant === 'goals_peak'
+      ? 'whats-new-goals-peak-glyph'
       : 'whats-new-zen-glyph';
 
   return (

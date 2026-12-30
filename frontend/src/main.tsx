@@ -36,6 +36,9 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
 
   render() {
     if (this.state.hasError) {
+      const isZh =
+        typeof document !== 'undefined' &&
+        /^zh/i.test(document.documentElement.lang || (typeof navigator !== 'undefined' ? navigator.language : '') || '');
       return (
         <div style={{
           padding: '40px 32px',
@@ -47,10 +50,12 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
           boxSizing: 'border-box'
         }}>
           <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 8, color: '#FF453A' }}>
-            ⚠️ 渲染异常 (Render Error)
+            {isZh ? '⚠️ 渲染异常 (Render Error)' : '⚠️ Render Error'}
           </h2>
           <p style={{ fontSize: 13, color: '#A1A1A6', marginBottom: 20 }}>
-            Anki Studio 捕捉到了一个未处理的运行时错误：
+            {isZh
+              ? 'Anki Studio 捕捉到了一个未处理的运行时错误：'
+              : 'Anki Studio caught an unhandled runtime error:'}
           </p>
           <div style={{
             padding: 16,

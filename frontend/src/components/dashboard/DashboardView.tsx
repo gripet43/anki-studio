@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { DashboardTipLine } from './DashboardTipLine';
 import { HoverCard } from '../common/HoverCard';
-import { CustomStudyIcon, ZenModeIcon } from '../common/Icons';
+import { CloseIcon, CustomStudyIcon, ZenModeIcon } from '../common/Icons';
 import {
   ChartTooltipContent,
   ChartTooltipPortal,
@@ -21,9 +21,16 @@ import {
   getGoalCapsuleTone,
   hasGoalPacingWarning,
   resolveLocalLogicalDate,
-  selectPrimaryStudyGoal,
+  summarizeActiveStudyGoals,
 } from '../../utils/studyGoals';
+import {
+  readDismissedDashboardPeakDate,
+  shouldShowDashboardUpcomingPeak,
+  snapAheadPresetDays,
+  writeDismissedDashboardPeakDate,
+} from '../../utils/statsInsights';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
+import { localizeVacationReason } from '../../utils/vacationReason';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import {
   EmptyStateIllustration,
@@ -280,10 +287,18 @@ export const DashboardView: React.FC = () => {
   const studyGoalsList = dashboard.studyGoals?.goals || [];
   const studyGoalLogicalDate =
     dashboard.studyGoals?.logicalDate || resolveLocalLogicalDate(null);
-  const primaryStudyGoal = useMemo(
-    () => selectPrimaryStudyGoal(studyGoalsList),
+  const goalSummary = useMemo(
+    () => summarizeActiveStudyGoals(studyGoalsList),
     [studyGoalsList]
   );
+  const primaryStudyGoal = goalSummary.primary;
+  const profileKey = dashboard.profileName || dashboard.userName || 'default';
+  const [dismissedPeakDate, setDismissedPeakDate] = useState<string | null>(() =>
+    readDismissedDashboardPeakDate(profileKey)
+  );
+  useEffect(() => {
+    setDismissedPeakDate(readDismissedDashboardPeakDate(profileKey));
+  }, [profileKey]);
   const dueReviewParts = useMemo(
     () => t('dueReviewPill', { n: '__N__' }).split('__N__'),
     [resolvedLang]
@@ -294,6 +309,13 @@ export const DashboardView: React.FC = () => {
   );
 
   const isVacationActive = Boolean(dashboard.vacation?.isActive);
+  const showUpcomingPeakWhisper = shouldShowDashboardUpcomingPeak({
+    peak: dashboard.upcomingPeak,
+    isSyncPending,
+    isVacationActive,
+    hasAvalanche: Boolean(dashboard.backlog?.hasAvalanche),
+    dismissedTargetDate: dismissedPeakDate,
+  });
   const rawVacDays = Number(dashboard.vacation?.days);
   const rawVacRemaining = Number(dashboard.vacation?.remainingDays);
   const vacDays = Math.max(1, Number.isFinite(rawVacDays) ? rawVacDays : 1);
@@ -501,6 +523,58 @@ export const DashboardView: React.FC = () => {
                               >
                                 {verdictText}
                               </div>
+
+                              {goalSummary.secondaryGoals.length > 0 && (
+                                <div className="space-y-1.5 pt-2 border-t border-[var(--border-subtle)]">
+                                  {goalSummary.secondaryGoals.slice(0, 3).map((sg) => {
+                                    const sgWarn = hasGoalPacingWarning(sg);
+                                    const sgCountdown =
+                                      sg.isToday || sg.daysLeft === 0
+                                        ? t('studyGoalTodayShort')
+                                        : sg.isPassed || sg.daysLeft < 0
+                                        ? t('studyGoalPassedShort')
+                                        : t('studyGoalDaysLeftShort', { n: sg.daysLeft });
+                                    return (
+                                      <div
+                                        key={sg.id}
+                                        className="flex items-center justify-between gap-2 text-[11px]"
+                                      >
+                                        <span className="min-w-0 truncate text-[var(--text-primary)] font-medium">
+                                          {sg.title}
+                                        </span>
+                                        <span className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                                          <span className="text-[var(--text-muted)]">
+                                            {sgCountdown}
+                                          </span>
+                                          {sg.pacing.hasBoundDecks && (
+                                            <span
+                                              className={
+                                                sgWarn
+                                                  ? 'text-[var(--status-warning-text)] font-semibold'
+                                                  : 'text-[var(--text-secondary)]'
+                                              }
+                                            >
+                                              {sgWarn
+                                                ? t('studyGoalDeckSuggestedRate', {
+                                                    n: sg.pacing.suggestedNewPerDayTotal,
+                                                  })
+                                                : `${sg.pacing.studiedPct}%`}
+                                            </span>
+                                          )}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                  {goalSummary.secondaryGoals.length > 3 && (
+                                    <div className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
+                                      +{goalSummary.secondaryGoals.length - 3}
+                                    </div>
+                                  )}
+                                  <div className="text-[10.5px] text-[var(--text-muted)] pt-0.5">
+                                    {t('studyGoalHoverClickManageMulti')}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           }
                         >
@@ -547,14 +621,32 @@ export const DashboardView: React.FC = () => {
                                 </span>
                               </>
                             )}
-                            {goalWarn && (
+                            {goalSummary.totalActiveCount >= 2 && (
+                              <>
+                                <span aria-hidden="true" className="dashboard-goal-pill-sep">
+                                  ·
+                                </span>
+                                <span className="dashboard-goal-pill-count tabular-nums shrink-0">
+                                  {t('studyGoalHeaderMultiCount', {
+                                    n: goalSummary.totalActiveCount,
+                                  })}
+                                </span>
+                              </>
+                            )}
+                            {goalSummary.hasAnyWarning && (
                               <>
                                 {' '}
                                 <span
                                   aria-hidden="true"
                                   className="ms-1.5 w-1.5 h-1.5 rounded-full bg-[var(--status-warning)] shrink-0"
                                 />
-                                <span className="sr-only">{verdictText}</span>
+                                <span className="sr-only">
+                                  {goalWarn
+                                    ? verdictText
+                                    : t('studyGoalMultiWarningCount', {
+                                        n: goalSummary.warningGoals.length,
+                                      })}
+                                </span>
                               </>
                             )}
                           </button>
@@ -645,7 +737,7 @@ export const DashboardView: React.FC = () => {
                 <circle cx="11" cy="11" r="8" />
                 <line x1="21" y1="21" x2="16.65" y2="16.65" />
               </svg>
-              <span className="truncate">{t('cmdPaletteAriaLabel').replace(/^全局/, '')}</span>
+              <span className="truncate">{t('dashboardSearchTriggerLabel')}</span>
             </span>
           </button>
         </div>
@@ -1085,7 +1177,7 @@ export const DashboardView: React.FC = () => {
                       </span>
                       {dashboard.vacation?.reason && (
                         <span className={`text-[12px] font-medium ${subText}`}>
-                          · {dashboard.vacation.reason}
+                          · {localizeVacationReason(dashboard.vacation.reason, t)}
                         </span>
                       )}
                     </div>
@@ -1364,6 +1456,81 @@ export const DashboardView: React.FC = () => {
               </HoverCard>
             </div>
           </section>
+
+          {/* Quiet Upcoming Review Peak Whisper — Silence = Healthy (renders only on real future spikes) */}
+          {showUpcomingPeakWhisper && dashboard.upcomingPeak && (() => {
+            const peak = dashboard.upcomingPeak;
+            return (
+              <aside
+                aria-label={t('dashboardPeakWhisperAria')}
+                className="dashboard-peak-whisper -mt-3 rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
+              >
+                <div className="flex items-center gap-2 min-w-0 text-[12.5px] leading-snug">
+                  <svg
+                    className="w-3.5 h-3.5 text-[var(--status-warning-text)] shrink-0"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.1"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 17l4.5-4.5 4 4L18 9l3 3" />
+                    <path d="M21 12V7h-5" />
+                  </svg>
+                  <span className="text-[var(--text-primary)] tabular-nums">
+                    {t('dashboardPeakWhisperText', {
+                      days: peak.dayOffset,
+                      date: formatGoalDateShort(
+                        peak.targetDate,
+                        resolvedLang,
+                        studyGoalLogicalDate
+                      ),
+                      count: peak.count.toLocaleString(),
+                    })}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0 ms-auto">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      appActions.openCustomStudyModal(
+                        'ahead',
+                        undefined,
+                        undefined,
+                        snapAheadPresetDays(peak.dayOffset)
+                      )
+                    }
+                    className="h-7 px-2.5 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand-text)] hover:bg-[var(--brand-soft-strong)] text-[11.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                  >
+                    {t('statsActionSmoothAhead')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => appActions.openStatsForecast()}
+                    className="h-7 px-2 rounded-lg text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.07] cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                  >
+                    {t('dashboardPeakViewForecastBtn')}
+                  </button>
+                  <Tooltip variant="compact" content={t('dashboardPeakDismissTooltip')}>
+                    <button
+                      type="button"
+                      aria-label={t('dashboardPeakDismissTooltip')}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        writeDismissedDashboardPeakDate(profileKey, peak.targetDate);
+                        setDismissedPeakDate(peak.targetDate);
+                      }}
+                      className="w-6 h-6 rounded-md flex items-center justify-center shrink-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1"
+                    >
+                      <CloseIcon className="w-3 h-3" />
+                    </button>
+                  </Tooltip>
+                </div>
+              </aside>
+            );
+          })()}
 
           {/* Deck Cards Grid */}
           <section className="space-y-4">
@@ -2149,16 +2316,32 @@ export const DashboardView: React.FC = () => {
                   {/* Balanced 2-row metric footer matching Left Heatmap card height */}
                   <div className="dashboard-divider pt-4 border-t flex items-center gap-7 sm:gap-9 flex-wrap">
                     <div>
-                      <div className="text-[15.5px] font-bold tabular-nums whitespace-nowrap">
-                        {formatSecondsUnit(dashboard.weeklyRhythm.avgSecondsPerCard)}
+                      <div
+                        className={`text-[15.5px] font-bold tabular-nums whitespace-nowrap ${
+                          dashboard.weeklyRhythm.avgSecondsPerCard > 0
+                            ? ''
+                            : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {dashboard.weeklyRhythm.avgSecondsPerCard > 0
+                          ? formatSecondsUnit(dashboard.weeklyRhythm.avgSecondsPerCard)
+                          : '—'}
                       </div>
                       <div className={`text-[11px] mt-0.5 whitespace-nowrap ${subText}`}>
                         {t('weeklyRhythmAvgPaceLabel')}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[15.5px] font-bold tabular-nums whitespace-nowrap">
-                        {formatStudyMinutes(dashboard.weeklyRhythm.longestSessionMinutes, resolvedLang)}
+                      <div
+                        className={`text-[15.5px] font-bold tabular-nums whitespace-nowrap ${
+                          dashboard.weeklyRhythm.longestSessionMinutes > 0
+                            ? ''
+                            : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {dashboard.weeklyRhythm.longestSessionMinutes > 0
+                          ? formatStudyMinutes(dashboard.weeklyRhythm.longestSessionMinutes, resolvedLang)
+                          : '—'}
                       </div>
                       <div className={`text-[11px] mt-0.5 whitespace-nowrap ${subText}`}>
                         {t('weeklyRhythmLongestLabel')}

@@ -1744,8 +1744,61 @@ class ReviewService:
             return False
 
     @staticmethod
+    def _detect_compat_suggestion(
+        *,
+        needs_sandbox: bool,
+        mcq_payload: Any,
+        has_model_script: bool,
+        raw_q_text: str,
+        raw_a_text: str,
+        front_html: str,
+        back_html: str,
+        sandbox_q: str,
+        sandbox_a: str,
+        non_empty_field_count: int,
+    ) -> Tuple[bool, str]:
+        """High-precision detector signaling when a Track A card likely needs Sandbox Compat Mode."""
+        if needs_sandbox or mcq_payload is not None:
+            return False, ""
+        if not (str(sandbox_q or "").strip() or str(sandbox_a or "").strip()):
+            return False, ""
+
+        if has_model_script:
+            return True, "script"
+
+        combined_raw = f"{raw_q_text or ''}\n{raw_a_text or ''}"
+        if re.search(
+            r"\bon(?:click|change|input|mouseover|mouseenter|keydown|keyup|load)\s*=",
+            combined_raw,
+            flags=re.I,
+        ) or re.search(
+            r"<(?:button|input|select|textarea|canvas|iframe)\b",
+            combined_raw,
+            flags=re.I,
+        ):
+            return True, "interactive"
+
+        media_re = re.compile(
+            r"<(?:img|svg|canvas|video|audio|math|iframe|object)\b|anki-io-wrap",
+            flags=re.I,
+        )
+        sbx_q_has_content = bool(plain_text_of(sandbox_q) or media_re.search(sandbox_q or ""))
+        front_has_content = bool(plain_text_of(front_html) or media_re.search(front_html or ""))
+        if not front_has_content and sbx_q_has_content:
+            return True, "empty_render"
+
+        if non_empty_field_count >= 2:
+            sbx_a_text = plain_text_of(sandbox_a)
+            sbx_a_has_substantive = bool(len(sbx_a_text) >= 4 or media_re.search(sandbox_a or ""))
+            back_has_content = bool(plain_text_of(back_html) or media_re.search(back_html or ""))
+            if not back_has_content and sbx_a_has_substantive:
+                return True, "empty_render"
+
+        return False, ""
+
+    @staticmethod
     def _template_needs_script_shim(model) -> bool:
-        """模板正文高度依赖前端脚本生成（gData 选择题、Image Occlusion Enhanced、Enhanced Cloze、Cloze Overlapping、CSS 注入头部脚本、动态脚本加载等）时返回 True。
+        """模板正文高度依赖前端脚本生成（gData 选择题、Image Occlusion Enhanced、Enhanced Cloze、Cloze Overlapping、AnKing/AnkiHub、Migaku/Lapis/JPMN/anki-persistence、CSS 注入头部脚本、动态脚本加载等）时返回 True。
 
         这类模板把正文/选项/遮罩或解密逻辑交由前端脚本执行；默认渲染会剥掉
         ``<script>`` 导致空白、报错或只剩外壳，因此自动路由到安全沙盒执行。
@@ -1785,6 +1838,32 @@ class ReviewService:
             return True
         # 5. 运行时动态挂载外部/本地脚本（如 createElement('script') 拉取解密或渲染脚本）
         if _DYNAMIC_SCRIPT_LOADER_RE.search(blob):
+            return True
+        # 6. AnKing / AnkiHub / One-by-One Cloze 等欧美重度医学/交互挖空模板
+        if any(
+            marker in lowered
+            for marker in (
+                "anking",
+                "ankihub",
+                "onebyone",
+                "one-by-one",
+                "revealnextcloze",
+                "reveal-next-cloze",
+                "specialfields",
+            )
+        ) or any(marker in model_name_lower for marker in ("anking", "ankihub")):
+            return True
+        # 7. Migaku / JPMN / Lapis / anki-persistence 等语言学习交互脚本模板
+        if any(
+            marker in lowered
+            for marker in (
+                "anki-persistence",
+                "persistence.isavailable",
+                "jpmn",
+                "migaku",
+                "lapis",
+            )
+        ) or any(marker in model_name_lower for marker in ("jpmn", "migaku", "lapis")):
             return True
         return False
 
@@ -2303,6 +2382,22 @@ class ReviewService:
                 if looks_like_opaque_ciphertext(extra_hint_out):
                     extra_hint_out = ""
 
+            non_empty_field_count = sum(
+                1 for v in fields_dict.values() if plain_text_of(str(v or "")) or "<img" in str(v or "").lower()
+            )
+            compat_suggested, compat_suggest_reason = self._detect_compat_suggestion(
+                needs_sandbox=needs_sandbox,
+                mcq_payload=mcq_payload,
+                has_model_script=has_model_script,
+                raw_q_text=raw_q_text,
+                raw_a_text=raw_a_text,
+                front_html=front_html_out,
+                back_html=back_html_out,
+                sandbox_q=sandbox_render.question or "",
+                sandbox_a=sandbox_render.answer or "",
+                non_empty_field_count=non_empty_field_count,
+            )
+
             sibling_cids = (
                 [int(x) for x in note.card_ids()]
                 if (is_cloze and not io_front and hasattr(note, "card_ids"))
@@ -2347,6 +2442,8 @@ class ReviewService:
                 "sandboxMediaBaseUrl": http_base_url,
                 "sandboxPreloadScripts": sandbox_preload_scripts,
                 "needsSandbox": needs_sandbox,
+                "compatSuggested": compat_suggested,
+                "compatSuggestReason": compat_suggest_reason,
                 **({"mcq": mcq_payload} if mcq_payload is not None else {}),
                 "audioFiles": all_audio,
                 "frontAudioFiles": front_audio_files,

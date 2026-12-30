@@ -29,17 +29,34 @@ function isWindowsRuntime(): boolean {
 }
 
 /**
+ * Detects embedded Anki Desktop QtWebEngine runtimes (macOS, Windows, and Linux).
+ * Full-viewport `document.startViewTransition()` inside Qt 6.11 / Chromium 140 WebEngine
+ * can stall or trigger `GPU state invalid` during heavy DOM/Canvas/NSWindow transitions;
+ * use safe CSS compositor fallbacks instead.
+ */
+function isEmbeddedQtWebEngineRuntime(): boolean {
+  if (typeof window !== 'undefined' && typeof (window as unknown as { pycmd?: unknown }).pycmd === 'function') {
+    return true;
+  }
+  if (typeof navigator !== 'undefined' && /\bQtWebEngine\//i.test(navigator.userAgent || '')) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Progressive theme / accent cross-fade via `document.startViewTransition`.
  * Safely falls back to a synchronous state update in SSR, reduced-motion,
- * Windows Qt6 WebEngine (ANGLE D3D11 snapshot flash prevention), hidden
- * documents, or runtimes without `startViewTransition`.
+ * Windows/macOS/Linux embedded Qt6 WebEngine, hidden documents, or runtimes
+ * without `startViewTransition`.
  */
 export function runThemeViewTransition(apply: () => void): boolean {
   if (
     typeof document === 'undefined' ||
     typeof window === 'undefined' ||
     document.visibilityState === 'hidden' ||
-    isWindowsRuntime()
+    isWindowsRuntime() ||
+    isEmbeddedQtWebEngineRuntime()
   ) {
     apply();
     return false;
@@ -54,33 +71,49 @@ export function runThemeViewTransition(apply: () => void): boolean {
     return false;
   }
 
+  let applied = false;
+  const applyOnce = () => {
+    if (applied) return;
+    applied = true;
+    apply();
+  };
+  let watchdog: ReturnType<typeof setTimeout> | null = null;
+  const cleanup = () => {
+    if (watchdog !== null) {
+      window.clearTimeout(watchdog);
+      watchdog = null;
+    }
+    activeThemeViewTransition = false;
+    applyOnce();
+  };
+
   try {
     activeThemeViewTransition = true;
+    watchdog = window.setTimeout(cleanup, 1200);
     const transition = docWithVT.startViewTransition(() => {
-      flushSync(apply);
+      try {
+        flushSync(applyOnce);
+      } catch {
+        applyOnce();
+      }
     });
     const finish = transition?.finished;
     if (finish && typeof finish.finally === 'function') {
-      void finish
-        .catch(() => {})
-        .finally(() => {
-          activeThemeViewTransition = false;
-        });
+      void finish.catch(() => {}).finally(cleanup);
     } else {
-      activeThemeViewTransition = false;
+      cleanup();
     }
     return true;
   } catch {
-    activeThemeViewTransition = false;
-    apply();
+    cleanup();
     return false;
   }
 }
 
 /**
- * Serene workspace <-> Zen sanctuary cross-dissolve via `document.startViewTransition`.
- * Safely falls back to a synchronous state update in SSR, reduced-motion,
- * hidden documents, or runtimes without `startViewTransition`.
+ * Serene workspace <-> Zen sanctuary cross-dissolve.
+ * Uses a zero-snapshot CSS compositor fade on embedded QtWebEngine (macOS/Win/Linux)
+ * and Windows runtimes so full-screen ViewTransition GPU snapshots can never hang Anki.
  */
 export function runZenViewTransition(
   direction: 'enter' | 'exit',
@@ -100,7 +133,12 @@ export function runZenViewTransition(
     startViewTransition?: (cb: () => void) => ViewTransitionLike;
   };
   const root = document.documentElement;
-  if (reduced || isWindowsRuntime() || typeof docWithVT.startViewTransition !== 'function') {
+  if (
+    reduced ||
+    isWindowsRuntime() ||
+    isEmbeddedQtWebEngineRuntime() ||
+    typeof docWithVT.startViewTransition !== 'function'
+  ) {
     if (!reduced && direction === 'enter') {
       root.classList.add('zen-vt-fallback');
       window.setTimeout(() => {
@@ -115,13 +153,30 @@ export function runZenViewTransition(
   root.classList.remove('zen-vt-entering', 'zen-vt-exiting', 'zen-vt-fallback');
   root.classList.add(cls);
 
+  let applied = false;
+  const applyOnce = () => {
+    if (applied) return;
+    applied = true;
+    apply();
+  };
+  let watchdog: ReturnType<typeof setTimeout> | null = null;
   const cleanup = () => {
+    if (watchdog !== null) {
+      window.clearTimeout(watchdog);
+      watchdog = null;
+    }
     root.classList.remove(cls);
+    applyOnce();
   };
 
   try {
+    watchdog = window.setTimeout(cleanup, 1200);
     const transition = docWithVT.startViewTransition(() => {
-      flushSync(apply);
+      try {
+        flushSync(applyOnce);
+      } catch {
+        applyOnce();
+      }
     });
     const finish = transition?.finished;
     if (finish && typeof finish.finally === 'function') {
@@ -132,7 +187,6 @@ export function runZenViewTransition(
     return true;
   } catch {
     cleanup();
-    apply();
     return false;
   }
 }
@@ -152,7 +206,7 @@ function runTypedViewTransition(
   }
 
   const reduced = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-  if (reduced || isWindowsRuntime()) {
+  if (reduced || isWindowsRuntime() || isEmbeddedQtWebEngineRuntime()) {
     apply(false);
     return false;
   }

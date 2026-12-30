@@ -16,8 +16,9 @@ import {
   BacklogReliefIllustration,
   hasIllustrationPack,
 } from '../common/ThemeIllustrations';
-import { translate } from '../../i18n/translations';
+import { formatWeekdayShort, translate } from '../../i18n/translations';
 import { appActions, RescueReceipt, useAppStore } from '../../stores/useAppStore';
+import { estimateRescuePreview } from '../../utils/easyDaysPreview';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
 import { CheckGlyph, StudioDurationControl } from './StudioDurationControl';
 import { VacationProgressBanner } from './VacationProgressBanner';
@@ -29,6 +30,9 @@ export const IcuRescueModal: React.FC = () => {
   const brandHex = getAccentScale(store.accentColor, resolvedTheme).brand;
 
   const backlog = store.dashboard.backlog;
+  const easyDays = store.dashboard.easyDays;
+  const hasEasyDays = Boolean(easyDays?.enabled);
+  const logicalDateIso = store.dayBoundary?.available ? store.dayBoundary.logicalDate : '';
   const overdueCount = backlog?.overdueCount ?? 0;
   const todayDueReviewCount = backlog?.todayDueReviewCount ?? 0;
   const rescueHistory: RescueReceipt[] = store.dashboard.rescueHistory || [];
@@ -40,6 +44,7 @@ export const IcuRescueModal: React.FC = () => {
   const [mode, setMode] = useState<'amortize' | 'shift'>('amortize');
   const [days, setDays] = useState<number>(backlog?.suggestedDays || 7);
   const [includeTodayDue, setIncludeTodayDue] = useState<boolean>(false);
+  const [respectEasyDays, setRespectEasyDays] = useState<boolean>(true);
   const totalDue = includeTodayDue ? overdueCount + todayDueReviewCount : overdueCount;
   const [sampleSearch, setSampleSearch] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -64,6 +69,7 @@ export const IcuRescueModal: React.FC = () => {
     }
     if (store.icuModalOpen) {
       setIncludeTodayDue(false);
+      setRespectEasyDays(true);
     }
     setConfirmUndoId(null);
   }, [store.icuModalTab, store.icuModalOpen, backlog?.suggestedDays]);
@@ -86,7 +92,33 @@ export const IcuRescueModal: React.FC = () => {
     return null;
   }
 
-  const perDayEstimate = Math.ceil(totalDue / Math.max(1, days));
+  const preview = estimateRescuePreview({
+    totalDue,
+    mode,
+    days,
+    logicalDateIso,
+    easyDays,
+    respectEasyDays,
+  });
+  const perDayEstimate = preview.perDayEstimate;
+
+  const formatEasyDaysSummary = (): string => {
+    if (!easyDays?.enabled) return '';
+    const parts: string[] = [];
+    if (easyDays.minimumWeekdays?.length) {
+      const names = easyDays.minimumWeekdays
+        .map((wd) => formatWeekdayShort(wd, store.resolvedLang))
+        .join(' / ');
+      parts.push(`${names} ${t('easyDaysMinimumShort')}`);
+    }
+    if (easyDays.reducedWeekdays?.length) {
+      const names = easyDays.reducedWeekdays
+        .map((wd) => formatWeekdayShort(wd, store.resolvedLang))
+        .join(' / ');
+      parts.push(`${names} ${t('easyDaysReducedShort')}`);
+    }
+    return parts.join(' · ');
+  };
 
   const selectTab = (tab: 'rescue' | 'history') => {
     setActiveTab(tab);
@@ -117,6 +149,7 @@ export const IcuRescueModal: React.FC = () => {
         mode,
         days,
         includeTodayDue,
+        respectEasyDays: hasEasyDays ? respectEasyDays : false,
       });
       setActiveTab('history');
       setExpandedId(null);
@@ -309,8 +342,15 @@ export const IcuRescueModal: React.FC = () => {
                 <div className="text-end ms-auto">
                   <div className="text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
                     {mode === 'amortize'
-                      ? t('icuSpreadOverDaysSub', { n: days })
-                      : t('icuPostponedByDaysSub', { n: days })}
+                      ? hasEasyDays && respectEasyDays && preview.skippedMinDays > 0
+                        ? t('easyDaysAmortizeSkippedSub', {
+                            days,
+                            skipped: preview.skippedMinDays,
+                          })
+                        : t('icuSpreadOverDaysSub', { n: days })
+                      : hasEasyDays && respectEasyDays && preview.shiftAdjustedFromRestDay
+                        ? t('easyDaysShiftAdjustedSub', { n: preview.effectiveShiftDays })
+                        : t('icuPostponedByDaysSub', { n: days })}
                   </div>
                   <div className="text-[17px] font-bold text-[var(--brand-text)] tabular-nums mt-0.5">
                     {mode === 'amortize'
@@ -326,9 +366,26 @@ export const IcuRescueModal: React.FC = () => {
                       disabled={isBusy}
                       checked={includeTodayDue}
                       onChange={(e) => setIncludeTodayDue(e.target.checked)}
-                      className="rounded border-[var(--border-subtle)] accent-[var(--brand-primary)] cursor-pointer"
+                      className="rounded border-[var(--border-subtle)] accent-[var(--brand)] cursor-pointer"
                     />
                     <span>{t('icuIncludeTodayDueLabel', { n: todayDueReviewCount })}</span>
+                  </label>
+                )}
+
+                {hasEasyDays && (
+                  <label className="w-full pt-2.5 mt-0.5 border-t border-[var(--border-subtle)] flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={isBusy}
+                      checked={respectEasyDays}
+                      onChange={(e) => setRespectEasyDays(e.target.checked)}
+                      className="rounded border-[var(--border-subtle)] accent-[var(--brand)] cursor-pointer"
+                    />
+                    <span className="min-w-0 flex-1 text-pretty">
+                      {easyDays?.mixedPresets
+                        ? t('easyDaysAvoidMixedLabel')
+                        : t('easyDaysAvoidToggleLabel', { days: formatEasyDaysSummary() })}
+                    </span>
                   </label>
                 )}
               </div>
@@ -457,12 +514,20 @@ export const IcuRescueModal: React.FC = () => {
                                 {item.mode === 'amortize'
                                   ? t('icuDistributedSummary', {
                                       count: item.rescheduledCount,
-                                      days: item.days,
+                                      days: item.effectiveDays || item.days,
                                     })
                                   : t('icuShiftedSummary', {
                                       count: item.rescheduledCount,
-                                      days: item.days,
+                                      days: item.effectiveDays || item.days,
                                     })}
+                                {item.easyDaysApplied && (
+                                  <>
+                                    {' · '}
+                                    <span className="text-[var(--brand-text)] font-medium">
+                                      {t('easyDaysAppliedBadge')}
+                                    </span>
+                                  </>
+                                )}
                                 {' · '}
                                 <span className="font-mono">ID: {item.id}</span>
                               </div>
@@ -621,8 +686,18 @@ export const IcuRescueModal: React.FC = () => {
                                       key={day.dayOffset}
                                       className="flex items-center gap-3 text-[11px]"
                                     >
-                                      <span className="w-24 shrink-0 text-[var(--text-secondary)] tabular-nums truncate">
-                                        {day.dateLabel}
+                                      <span className="w-28 shrink-0 text-[var(--text-secondary)] tabular-nums truncate inline-flex items-center gap-1.5">
+                                        <span className="truncate">{day.dateLabel}</span>
+                                        {day.easyDayLevel === 'minimum' && (
+                                          <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-[var(--status-info-soft)] text-[var(--status-info-text)] font-medium shrink-0">
+                                            {t('easyDaysMinimumShort')}
+                                          </span>
+                                        )}
+                                        {day.easyDayLevel === 'reduced' && (
+                                          <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-black/[0.06] dark:bg-white/10 text-[var(--text-secondary)] font-medium shrink-0">
+                                            {t('easyDaysReducedShort')}
+                                          </span>
+                                        )}
                                       </span>
                                       <div className="flex-1 h-2 rounded-full bg-black/[0.06] dark:bg-white/10 overflow-hidden">
                                         <div

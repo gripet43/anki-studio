@@ -29,6 +29,14 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .day_rollover import logical_today
+from .easy_days import (
+    build_deck_easy_days_map,
+    classify_easy_day_weight,
+    plan_amortize_offsets,
+    plan_shift_offset,
+    plan_vacation_due,
+    summarize_collection_easy_days,
+)
 from .safety import (
     begin_ticket,
     begin_undo_group,
@@ -547,6 +555,7 @@ class VacationService:
             },
             "vacationHistory": vacation_history,
             "backlog": backlog_metrics,
+            "easyDays": summarize_collection_easy_days(self.col),
             "lastReceipt": last_receipt,
             "rescueHistory": rescue_history,
         }
@@ -818,6 +827,7 @@ class VacationService:
         freeze_new = bool(data.get("freezeNewCards", True))
         shift_reviews = bool(data.get("shiftReviewCards", True))
         freeze_streak = bool(data.get("freezeStreak", True))
+        respect_easy_days = bool(data.get("respectEasyDays", True))
 
         today = logical_today(self.col)
         start_date = today.isoformat()
@@ -844,6 +854,8 @@ class VacationService:
         shifted_card_count = 0
         shifted_cids: List[int] = []
         shifted_snapshot: Dict[str, Dict[str, int]] = {}
+        easy_days_applied = False
+        easy_days_adjusted_count = 0
         frozen_deck_limits: Dict[str, int] = {}
         frozen_deck_new_overrides: Dict[str, int] = {}
 
@@ -863,7 +875,12 @@ class VacationService:
 
             if shift_reviews:
                 try:
-                    shifted_card_count, shifted_cids, shifted_snapshot = self._shift_due_cards(col, days)
+                    shifted_card_count, shifted_cids, shifted_snapshot = self._shift_due_cards(
+                        col, days, respect_easy_days=respect_easy_days
+                    )
+                    easy_days_applied, easy_days_adjusted_count = getattr(
+                        self, "_last_shift_easy_days_meta", (False, 0)
+                    )
                 except _VacationShiftError as shift_err:
                     restored_rollback = 0
                     failed_rollback_ids: List[str] = []
@@ -999,6 +1016,8 @@ class VacationService:
             "frozen_dates": frozen_dates,
             "shifted_cids": stored_cids,
             "shifted_card_count": shifted_card_count,
+            "easy_days_applied": easy_days_applied,
+            "easy_days_adjusted_count": easy_days_adjusted_count,
             "shifted_card_snapshot": stored_snapshot,
             "shifted_snapshot_file": snapshot_file,
             "created_at": now_str,
@@ -1014,6 +1033,8 @@ class VacationService:
             "reason": reason,
             "status": "active",
             "shiftedCardCount": shifted_card_count,
+            "easyDaysApplied": easy_days_applied,
+            "easyDaysAdjustedCount": easy_days_adjusted_count,
             "createdAt": now_str,
         }
         vacation_history.insert(0, history_item)
@@ -1042,6 +1063,8 @@ class VacationService:
                 "freezeNewCards": freeze_new,
                 "frozenDates": frozen_dates,
                 "shiftedCardCount": shifted_card_count,
+                "easyDaysApplied": easy_days_applied,
+                "easyDaysAdjustedCount": easy_days_adjusted_count,
             },
             "vacationHistory": vacation_history,
         }
@@ -1556,7 +1579,7 @@ class VacationService:
                     _, due_v, ivl_v, q_v, t_v, fac_v, reps_v, lap_v, odue_v, odid_v = row
                     looks_safe = (
                         isinstance(due_v, int) and -_SAFE_MAX <= due_v <= _SAFE_MAX
-                        and isinstance(ivl_v, int) and -_SAFE_MAX <= ivl_v <= _SAFE_MAX
+                        and isinstance(ivl_v, int) and 0 <= ivl_v <= _SAFE_MAX
                         and isinstance(q_v, int) and -3 <= q_v <= 4
                         and isinstance(t_v, int) and 0 <= t_v <= 3
                         and isinstance(fac_v, int) and 0 <= fac_v <= _SAFE_MAX
@@ -1605,6 +1628,7 @@ class VacationService:
         days = self._safe_int(data.get("days"), 7, 1, 30)
         deck_id = data.get("deckId")
         include_today_due = bool(data.get("includeTodayDue", False))
+        respect_easy_days = bool(data.get("respectEasyDays", True))
 
         col = self.col
         if col is None:
@@ -1678,13 +1702,79 @@ class VacationService:
             sched = getattr(col, "sched", None)
             if sched is None or not hasattr(sched, "set_due_date"):
                 raise RuntimeError("当前 Anki 版本缺少 set_due_date 调度接口")
-            if mode == "amortize":
-                range_expr = f"1-{days}" if days > 1 else "1"
-                # 原本此处还有一条裸 SQL 兜底（逐张 UPDATE cards SET due），已删除：
-                # 它不维护 usn/mod，会让改期结果无法同步到其他设备。详见本函数上方说明。
-                sched.set_due_date(list(cids), range_expr)
-            else:
-                sched.set_due_date(list(cids), str(days))
+
+            today_date = logical_today(col)
+            easy_days_summary = summarize_collection_easy_days(col)
+            deck_weights = build_deck_easy_days_map(col) if respect_easy_days else {}
+            easy_days_applied = False
+            easy_days_skipped_min_days = 0
+            max_assigned_offset = days
+
+            # Only branch into Easy-Days-aware bucketed scheduling when at least one
+            # candidate card belongs to a deck whose preset has non-uniform Easy Days.
+            used_easy_days_path = False
+            if respect_easy_days and any(v is not None for v in deck_weights.values()):
+                card_dids: Dict[int, int] = {}
+                if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
+                    try:
+                        for start in range(0, len(cids), 500):
+                            chunk = cids[start : start + 500]
+                            placeholders = ",".join("?" for _ in chunk)
+                            for r in col.db.all(
+                                f"SELECT id, did FROM cards WHERE id IN ({placeholders})",
+                                *chunk,
+                            ):
+                                card_dids[int(r[0])] = int(r[1] or 1)
+                    except Exception:
+                        card_dids = {}
+                if not card_dids and hasattr(col, "get_card"):
+                    for cid in cids:
+                        try:
+                            c_obj = col.get_card(int(cid))
+                            card_dids[int(cid)] = int(getattr(c_obj, "did", 1) or 1)
+                        except Exception:
+                            card_dids[int(cid)] = 1
+
+                grouped_by_weights: Dict[Optional[Tuple[float, ...]], List[int]] = {}
+                for cid in cids:
+                    w_key = deck_weights.get(card_dids.get(int(cid), 1))
+                    grouped_by_weights.setdefault(w_key, []).append(int(cid))
+
+                if any(w_key is not None for w_key in grouped_by_weights.keys()):
+                    merged_buckets: Dict[int, List[int]] = {}
+                    for w_key, grp_cids in grouped_by_weights.items():
+                        if mode == "amortize":
+                            grp_buckets, grp_skipped = plan_amortize_offsets(
+                                grp_cids, today_date, days, w_key
+                            )
+                            easy_days_skipped_min_days = max(easy_days_skipped_min_days, grp_skipped)
+                            for off, b_cids in grp_buckets.items():
+                                merged_buckets.setdefault(off, []).extend(b_cids)
+                        else:
+                            target_off = plan_shift_offset(today_date, days, w_key)
+                            if target_off > days:
+                                easy_days_skipped_min_days = max(
+                                    easy_days_skipped_min_days, target_off - days
+                                )
+                            merged_buckets.setdefault(target_off, []).extend(grp_cids)
+
+                    for off in sorted(merged_buckets.keys()):
+                        bucket = merged_buckets[off]
+                        if bucket:
+                            sched.set_due_date(bucket, str(off))
+                            if off > max_assigned_offset:
+                                max_assigned_offset = off
+                    easy_days_applied = True
+                    used_easy_days_path = True
+
+            if not used_easy_days_path:
+                if mode == "amortize":
+                    range_expr = f"1-{days}" if days > 1 else "1"
+                    # 原本此处还有一条裸 SQL 兜底（逐张 UPDATE cards SET due），已删除：
+                    # 它不维护 usn/mod，会让改期结果无法同步到其他设备。详见本函数上方说明。
+                    sched.set_due_date(list(cids), range_expr)
+                else:
+                    sched.set_due_date(list(cids), str(days))
             rescheduled_cids = list(cids)
             self._emit_progress("rescue_backlog", "build_receipt", len(rescheduled_cids), len(rescheduled_cids))
 
@@ -1707,8 +1797,8 @@ class VacationService:
                 crt = getattr(col, "crt", int(time.time()))
                 sched_today = int((time.time() - crt) // 86400)
 
-            today_date = logical_today(col)
-            day_counts = {d: 0 for d in range(1, days + 1)}
+            display_days = max(days, max_assigned_offset)
+            day_counts = {d: 0 for d in range(1, display_days + 1)}
             card_samples = []
             weekday_names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
@@ -1738,7 +1828,7 @@ class VacationService:
                     for idx, cid in enumerate(rescheduled_cids):
                         row_info = card_rows.get(cid)
                         c_due, c_ivl, c_did, c_nid = row_info if row_info else (sched_today + 1, 0, 1, 0)
-                        d_off = max(1, min(days, c_due - sched_today))
+                        d_off = max(1, min(display_days, c_due - sched_today))
                         day_counts[d_off] = day_counts.get(d_off, 0) + 1
                         if idx < 30:
                             front_text = note_fronts.get(c_nid, "")
@@ -1759,7 +1849,7 @@ class VacationService:
                             })
                     used_sql_receipt = True
                 except Exception:
-                    day_counts = {d: 0 for d in range(1, days + 1)}
+                    day_counts = {d: 0 for d in range(1, display_days + 1)}
                     card_samples = []
                     used_sql_receipt = False
 
@@ -1814,24 +1904,45 @@ class VacationService:
                             "newDueDate": f"{target_date.month}月{target_date.day}日",
                         })
 
+            eff_weights = (
+                easy_days_summary.get("effectiveWeights")
+                if easy_days_summary.get("enabled") and not easy_days_summary.get("mixedPresets")
+                else None
+            )
             day_distribution = []
-            for d in range(1, days + 1):
+            for d in range(1, display_days + 1):
                 target_date = today_date + datetime.timedelta(days=d)
                 w_name = weekday_names[target_date.weekday()]
                 rel_label = "明天" if d == 1 else ("后天" if d == 2 else w_name)
-                day_distribution.append({
+                dist_entry: Dict[str, Any] = {
                     "dayOffset": d,
                     "date": target_date.isoformat(),
                     "dateLabel": f"{target_date.month}月{target_date.day}日 ({rel_label})",
                     "count": day_counts.get(d, 0),
-                })
+                }
+                if isinstance(eff_weights, list) and len(eff_weights) == 7:
+                    dist_entry["easyDayLevel"] = classify_easy_day_weight(
+                        float(eff_weights[target_date.weekday()])
+                    )
+                day_distribution.append(dist_entry)
 
-            per_day = math.ceil(len(rescheduled_cids) / days) if days > 0 else len(rescheduled_cids)
-            msg = (
-                f"已成功将 {len(rescheduled_cids)} 张积压卡片削峰平摊至未来 {days} 天，平均每天仅需复习约 {per_day} 张。"
-                if mode == "amortize"
-                else f"已成功将 {len(rescheduled_cids)} 张卡片整体顺延 {days} 天。"
+            active_dist_days = (
+                sum(1 for d_entry in day_distribution if d_entry.get("count", 0) > 0)
+                if easy_days_applied and mode == "amortize"
+                else display_days
             )
+            per_day = (
+                math.ceil(len(rescheduled_cids) / active_dist_days)
+                if active_dist_days > 0
+                else len(rescheduled_cids)
+            )
+            msg = (
+                f"已成功将 {len(rescheduled_cids)} 张积压卡片削峰平摊至未来 {display_days} 天，平均每天仅需复习约 {per_day} 张。"
+                if mode == "amortize"
+                else f"已成功将 {len(rescheduled_cids)} 张卡片整体顺延 {display_days} 天。"
+            )
+            if easy_days_applied:
+                msg += "（已自动避开原生轻松日。）"
             if skipped_cids:
                 msg += f"（另有 {len(skipped_cids)} 张卡片因极端调度值被跳过。）"
 
@@ -1850,6 +1961,9 @@ class VacationService:
                 "skippedCount": len(skipped_cids),
                 "mode": mode,
                 "days": days,
+                "effectiveDays": display_days,
+                "easyDaysApplied": easy_days_applied,
+                "easyDaysSkippedMinDays": easy_days_skipped_min_days,
                 "dayDistribution": day_distribution,
                 "cardSamples": card_samples,
                 "rescheduledCids": [str(c) for c in rescheduled_cids],
@@ -2141,23 +2255,36 @@ class VacationService:
 
     # ---- Helpers ----
 
-    def _shift_due_cards(self, col, days: int) -> Tuple[int, List[int], Dict[str, Dict[str, int]]]:
+    def _shift_due_cards(
+        self,
+        col,
+        days: int,
+        *,
+        respect_easy_days: bool = True,
+    ) -> Tuple[int, List[int], Dict[str, Dict[str, int]]]:
         """Shifts due and future scheduled review cards forward by `days` (calendar time-pause).
 
-        Uses a single SQL scan (`queue=2 AND type=2 AND odid=0`) plus Anki's native batch
-        `col.update_cards(batch)` when available so tens of thousands of cards commit in a
-        handful of atomic transactions without per-day `set_due_date` thrashing or UI freezes.
+        When `respect_easy_days` is True and a card's deck preset defines native Anki Easy Days
+        with Minimum (<= 0.01) rest days, cards that would collide with a rest day are nudged to
+        the nearest non-minimum day while strictly staying `>= sched_today + days`.
         """
+        self._last_shift_easy_days_meta = (False, 0)
         try:
             sched_today = getattr(col.sched, "today", None) if hasattr(col, "sched") else None
             if sched_today is None:
                 crt = getattr(col, "crt", None)
                 sched_today = int((time.time() - crt) // 86400) if crt is not None else 0
             sched_today_int = int(sched_today)
+            today_date = logical_today(col)
+            deck_weights = build_deck_easy_days_map(col) if respect_easy_days else {}
+            has_active_easy_days = respect_easy_days and any(
+                v is not None for v in deck_weights.values()
+            )
 
             cids_list: List[int] = []
             snapshot: Dict[str, Dict[str, int]] = {}
             due_set: set = set()
+            did_map: Dict[int, int] = {}
 
             # Fast path on real Anki / SQLite collections: single SQL scan avoids double
             # `find_cards`, skips filtered-deck cards (`odid != 0`), filters out-of-range
@@ -2166,16 +2293,16 @@ class VacationService:
             if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
                 try:
                     rows = col.db.all(
-                        "SELECT id, due, ivl, queue, type, factor, reps, lapses, odue, odid "
+                        "SELECT id, did, due, ivl, queue, type, factor, reps, lapses, odue, odid "
                         "FROM cards WHERE queue = 2 AND type = 2 AND odid = 0 ORDER BY id"
                     )
                     _SAFE_MAX = 2_000_000_000
                     for row in rows:
-                        cid_v, due_v, ivl_v, q_v, t_v, fac_v, reps_v, lap_v, odue_v, odid_v = row
+                        cid_v, did_v, due_v, ivl_v, q_v, t_v, fac_v, reps_v, lap_v, odue_v, odid_v = row
                         cid_int = int(cid_v)
                         looks_safe = (
                             isinstance(due_v, int) and -_SAFE_MAX <= due_v <= _SAFE_MAX
-                            and isinstance(ivl_v, int) and -_SAFE_MAX <= ivl_v <= _SAFE_MAX
+                            and isinstance(ivl_v, int) and 0 <= ivl_v <= _SAFE_MAX
                             and isinstance(q_v, int) and -3 <= q_v <= 4
                             and isinstance(t_v, int) and 0 <= t_v <= 3
                             and isinstance(fac_v, int) and 0 <= fac_v <= _SAFE_MAX
@@ -2195,6 +2322,7 @@ class VacationService:
                                 continue
                         due_int = int(due_v or 0)
                         cids_list.append(cid_int)
+                        did_map[cid_int] = int(did_v or 1)
                         if due_int <= sched_today_int:
                             due_set.add(cid_int)
                         snapshot[str(cid_int)] = {
@@ -2207,6 +2335,7 @@ class VacationService:
                     cids_list = []
                     snapshot = {}
                     due_set = set()
+                    did_map = {}
                     used_sql_fast_path = False
 
             if not used_sql_fast_path:
@@ -2229,6 +2358,28 @@ class VacationService:
 
             total_cards = len(cids_list)
             self._emit_progress("set_vacation", "shift_cards", 0, total_cards)
+
+            easy_days_applied = False
+            easy_days_adjusted = 0
+
+            def _resolve_target_due(cid_int: int, orig_due: int, card_did: int) -> int:
+                nonlocal easy_days_applied, easy_days_adjusted
+                is_due_or_overdue = cid_int in due_set or orig_due <= sched_today_int
+                weights = deck_weights.get(card_did) if has_active_easy_days else None
+                if weights is not None:
+                    easy_days_applied = True
+                target_due, adjusted = plan_vacation_due(
+                    orig_due,
+                    sched_today_int,
+                    today_date,
+                    days,
+                    weights,
+                    is_due_or_overdue=is_due_or_overdue,
+                    balance_index=easy_days_adjusted,
+                )
+                if adjusted:
+                    easy_days_adjusted += 1
+                return target_due
 
             # Preferred write path: Anki 2.1.50+ / 26 native batch `col.update_cards(cards)`.
             # Commits up to BATCH_UPDATE_CHUNK cards per single Rust SQLite transaction with
@@ -2262,12 +2413,8 @@ class VacationService:
                             continue
                         entry = snapshot.get(str(cid))
                         orig_due = int(entry["due"]) if entry is not None else int(getattr(card, "due", sched_today_int))
-                        new_due = (
-                            sched_today_int + days
-                            if (cid in due_set or orig_due <= sched_today_int)
-                            else orig_due + days
-                        )
-                        card.due = new_due
+                        card_did = did_map.get(int(cid), int(getattr(card, "did", 1) or 1))
+                        card.due = _resolve_target_due(int(cid), orig_due, card_did)
                         batch.append(card)
                         batch_ids.append(int(cid))
                         if len(batch) >= BATCH_UPDATE_CHUNK:
@@ -2276,37 +2423,36 @@ class VacationService:
                 except Exception as exc:
                     raise _VacationShiftError(exc, updated_cids, updated_snapshot) from exc
 
+                self._last_shift_easy_days_meta = (easy_days_applied, easy_days_adjusted)
                 self._reset_native_mw_if_needed()
                 return len(updated_cids), updated_cids, updated_snapshot
 
             # Fallback for older Anki / unit-test mocks without `col.update_cards`:
             # bucket by target due offset and invoke official `col.sched.set_due_date`.
-            due_group: List[int] = []
-            future_buckets: Dict[int, List[int]] = {}
+            target_buckets: Dict[int, List[int]] = {}
             for cid in cids_list:
-                entry = snapshot.get(str(cid))
-                if entry is None or cid in due_set or int(entry["due"]) <= sched_today_int:
-                    due_group.append(cid)
-                else:
-                    offset = int(entry["due"]) - sched_today_int
-                    target_days = offset + days
-                    future_buckets.setdefault(target_days, []).append(cid)
+                cid_int = int(cid)
+                entry = snapshot.get(str(cid_int))
+                orig_due = int(entry["due"]) if entry is not None else sched_today_int
+                card_did = did_map.get(cid_int, 1)
+                if card_did == 1 and has_active_easy_days and hasattr(col, "get_card"):
+                    try:
+                        c_obj = col.get_card(cid_int)
+                        if c_obj is not None:
+                            card_did = int(getattr(c_obj, "did", 1) or 1)
+                    except Exception:
+                        pass
+                target_due = _resolve_target_due(cid_int, orig_due, card_did)
+                target_days = max(1, target_due - sched_today_int)
+                target_buckets.setdefault(target_days, []).append(cid_int)
 
             committed_cids: List[int] = []
             committed_snapshot: Dict[str, Dict[str, int]] = {}
             if hasattr(col, "sched") and hasattr(col.sched, "set_due_date"):
                 try:
-                    if due_group:
-                        col.sched.set_due_date(due_group, str(days))
-                        committed_cids.extend(due_group)
-                        for c_ok in due_group:
-                            e_ok = snapshot.get(str(c_ok))
-                            if e_ok is not None:
-                                committed_snapshot[str(c_ok)] = e_ok
-                        self._emit_progress("set_vacation", "shift_cards", len(committed_cids), total_cards)
                     since_emit = 0
-                    for target_days in sorted(future_buckets.keys()):
-                        grp = future_buckets[target_days]
+                    for target_days in sorted(target_buckets.keys()):
+                        grp = target_buckets[target_days]
                         col.sched.set_due_date(grp, str(target_days))
                         committed_cids.extend(grp)
                         for c_ok in grp:
@@ -2320,6 +2466,7 @@ class VacationService:
                 except Exception as exc:
                     raise _VacationShiftError(exc, committed_cids, committed_snapshot) from exc
 
+                self._last_shift_easy_days_meta = (easy_days_applied, easy_days_adjusted)
                 self._reset_native_mw_if_needed()
                 return len(committed_cids), committed_cids, committed_snapshot
 

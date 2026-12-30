@@ -10,9 +10,14 @@ import { usePresence } from '../../hooks/usePresence';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { SpinnerIcon } from '../common/Icons';
 import { Tooltip } from '../common/Tooltip';
-import { translate } from '../../i18n/translations';
+import { formatWeekdayShort, translate } from '../../i18n/translations';
 import { appActions, useAppStore } from '../../stores/useAppStore';
+import { summarizeVacationEasyDaysPreview } from '../../utils/easyDaysPreview';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
+import {
+  localizeVacationReason,
+  VACATION_REASON_PRESETS,
+} from '../../utils/vacationReason';
 import { CheckGlyph, StudioDurationControl } from './StudioDurationControl';
 import { VacationProgressBanner } from './VacationProgressBanner';
 
@@ -25,6 +30,7 @@ export const VacationModal: React.FC = () => {
     typeof HTMLInputElement !== 'undefined' && 'switch' in HTMLInputElement.prototype;
 
   const vacation = store.dashboard.vacation;
+  const easyDays = store.dashboard.easyDays;
   const isAlreadyActive = Boolean(vacation?.isActive);
   const pendingLimitRestore = !isAlreadyActive ? vacation?.pendingLimitRestore ?? null : null;
   const vacationHistory = store.dashboard.vacationHistory || [];
@@ -39,18 +45,23 @@ export const VacationModal: React.FC = () => {
   const freezeNewSwitchId = useId();
   const shiftReviewSwitchId = useId();
   const freezeStreakSwitchId = useId();
+  const respectEasyDaysSwitchId = useId();
   const statusTabRef = useRef<HTMLButtonElement>(null);
   const historyTabRef = useRef<HTMLButtonElement>(null);
   const [reason, setReason] = useState<string>('身心休整');
   const [freezeNewCards, setFreezeNewCards] = useState<boolean>(true);
   const [shiftReviewCards, setShiftReviewCards] = useState<boolean>(true);
   const [freezeStreak, setFreezeStreak] = useState<boolean>(true);
+  const [respectEasyDays, setRespectEasyDays] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [confirmAction, setConfirmAction] = useState<'end' | 'cancel' | null>(null);
 
   useEffect(() => {
     if (store.vacationModalTab) {
       setActiveTab(store.vacationModalTab);
+    }
+    if (store.vacationModalOpen) {
+      setRespectEasyDays(true);
     }
     setConfirmAction(null);
   }, [store.vacationModalTab, store.vacationModalOpen]);
@@ -101,6 +112,18 @@ export const VacationModal: React.FC = () => {
     }
   };
 
+  const easyDaysPreview = summarizeVacationEasyDaysPreview({
+    days,
+    logicalDateIso,
+    easyDays,
+    shiftReviewCards,
+    respectEasyDays,
+  });
+
+  const minDaysLabel = (easyDays?.minimumWeekdays || [])
+    .map((wd) => formatWeekdayShort(wd, store.resolvedLang))
+    .join(' / ');
+
   const safeguardItems = [
     {
       id: freezeNewSwitchId,
@@ -120,24 +143,30 @@ export const VacationModal: React.FC = () => {
       label: t('freezeStreakLabel'),
       onToggle: () => setFreezeStreak((v) => !v),
     },
+    ...(easyDaysPreview.showToggle
+      ? [
+          {
+            id: respectEasyDaysSwitchId,
+            checked: respectEasyDays,
+            label: easyDays?.mixedPresets
+              ? t('easyDaysAvoidMixedLabel')
+              : t('vacationRespectEasyDaysLabel', { days: minDaysLabel }),
+            onToggle: () => setRespectEasyDays((v) => !v),
+          },
+        ]
+      : []),
   ];
 
   const durationPresets = [1, 3, 7, 14];
-  const reasonPresets: Array<{ raw: string; labelKey: string }> = [
-    { raw: '身心休整', labelKey: 'vacationReasonRest' },
-    { raw: '临时值班', labelKey: 'vacationReasonShift' },
-    { raw: '差旅出行', labelKey: 'vacationReasonTrip' },
-    { raw: '备考冲刺', labelKey: 'vacationReasonExam' },
-  ];
+  const reasonPresets = VACATION_REASON_PRESETS;
 
-  const localizeReason = (rawReason?: string) => {
-    const matched = reasonPresets.find((r) => r.raw === rawReason);
-    if (matched) return t(matched.labelKey);
-    return rawReason || t('vacationReasonRest');
-  };
+  const localizeReason = (rawReason?: string) => localizeVacationReason(rawReason, t);
 
   const enabledRulesCount =
-    (freezeNewCards ? 1 : 0) + (shiftReviewCards ? 1 : 0) + (freezeStreak ? 1 : 0);
+    (freezeNewCards ? 1 : 0) +
+    (shiftReviewCards ? 1 : 0) +
+    (freezeStreak ? 1 : 0) +
+    (easyDaysPreview.showToggle && respectEasyDays ? 1 : 0);
 
   const handleStartVacation = async () => {
     setIsSubmitting(true);
@@ -148,6 +177,7 @@ export const VacationModal: React.FC = () => {
         freezeNewCards,
         shiftReviewCards,
         freezeStreak,
+        respectEasyDays: easyDaysPreview.showToggle ? respectEasyDays : false,
       });
     } finally {
       setIsSubmitting(false);
@@ -645,6 +675,13 @@ export const VacationModal: React.FC = () => {
                         />
                       </div>
                     ))}
+                    {easyDaysPreview.showToggle &&
+                      !respectEasyDays &&
+                      easyDaysPreview.isNonMultipleOfSeven && (
+                        <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed pt-1 text-pretty">
+                          {t('vacationEasyDaysPhaseWarn')}
+                        </p>
+                      )}
                   </div>
                 </details>
               </div>
@@ -737,6 +774,11 @@ export const VacationModal: React.FC = () => {
                           {item.shiftedCardCount !== undefined && item.shiftedCardCount > 0 && (
                             <div className="text-[11px] font-semibold text-[var(--brand-text)] tabular-nums">
                               {t('vacationShiftedCountBadge', { n: item.shiftedCardCount })}
+                            </div>
+                          )}
+                          {(item.easyDaysAdjustedCount ?? 0) > 0 && (
+                            <div className="text-[10.5px] text-[var(--text-secondary)] tabular-nums mt-0.5">
+                              {t('vacationEasyDaysAdjustedBadge', { n: item.easyDaysAdjustedCount })}
                             </div>
                           )}
                           <div className="text-[10.5px] text-[var(--text-secondary)] font-mono tabular-nums mt-0.5">

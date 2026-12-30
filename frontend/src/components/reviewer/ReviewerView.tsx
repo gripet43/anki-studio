@@ -26,6 +26,16 @@ import {
   resolveReviewFontFamilyCss,
   resolveReviewLineHeightValue,
 } from '../../utils/cardTypography';
+import { detectTrackACardIssue } from '../../utils/compatHint';
+import {
+  CARD_PAPER_STYLES,
+  formatStackTransform,
+  getCardPaperPalette,
+  getCardPaperStackSlots,
+  getExpandedStackPoses,
+  isNoteStockPaper,
+  type CardPaperStyle,
+} from '../../utils/cardPaperStyle';
 import { formatShortcut, translate } from '../../i18n/translations';
 import { usePresence } from '../../hooks/usePresence';
 import {
@@ -309,6 +319,8 @@ export const ReviewerView: React.FC = () => {
     reviewFontFamily,
     reviewLineHeight,
     reviewTextAlign,
+    cardPaperStyle,
+    deckCardIndex,
     reviewDockPosition,
     reviewSwipeGestures,
     reviewSwipeLeftAction,
@@ -457,9 +469,20 @@ export const ReviewerView: React.FC = () => {
     finalizeMcqSubmission(mcqSelectedIndices);
   }, [isMcqCard, currentCard, mcqSubmitted, mcqSelectedIndices, finalizeMcqSubmission]);
 
+  const isNoteTypeSandboxed = Boolean(
+    currentCard?.notetypeId && sandboxNoteTypeIds.includes(String(currentCard.notetypeId))
+  );
+
+  const [runtimeBrokenMediaCardId, setRuntimeBrokenMediaCardId] = useState<string | null>(null);
+  const [dismissedCompatKeys, setDismissedCompatKeys] = useState<string[]>([]);
+
+  useEffect(() => {
+    setRuntimeBrokenMediaCardId(null);
+  }, [currentCard?.id]);
+
   useEffect(() => {
     if (isMcqCard) return;
-    if (!currentCard || (!compatMode && !currentCard.needsSandbox)) return;
+    if (!currentCard || (!compatMode && !currentCard.needsSandbox && !isNoteTypeSandboxed)) return;
     if (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml) {
       prefetchSandboxKatexFontCss();
     }
@@ -467,7 +490,7 @@ export const ReviewerView: React.FC = () => {
     if (nextCard?.sandboxFonts?.length) {
       prefetchSandboxFonts(nextCard.sandboxFonts);
     }
-  }, [currentCard, currentCardIndex, reviewQueue, compatMode]);
+  }, [currentCard, currentCardIndex, reviewQueue, compatMode, isNoteTypeSandboxed]);
 
   const canUndo = undoStack.length > 0;
 
@@ -475,7 +498,9 @@ export const ReviewerView: React.FC = () => {
   const [originalFieldsDraft, setOriginalFieldsDraft] = useState<Record<string, string>>(
     currentCard?.fields || {}
   );
-  const [activeFieldKey, setActiveFieldKey] = useState<string>(editingField || '释义');
+  const [activeFieldKey, setActiveFieldKey] = useState<string>(
+    () => editingField || t('cardBackLabel')
+  );
   const [newTagInput, setNewTagInput] = useState('');
   const [addingTag, setAddingTag] = useState(false);
   const [selectedSlashIdx, setSelectedSlashIdx] = useState(0);
@@ -822,9 +847,9 @@ export const ReviewerView: React.FC = () => {
         currentCard.fields && Object.keys(currentCard.fields).length > 0
           ? { ...currentCard.fields }
           : {
-              正面: currentCard.front,
-              释义: currentCard.meaning,
-              ...(currentCard.example ? { 例句: currentCard.example } : {}),
+              [t('cardFrontLabel')]: currentCard.front,
+              [t('cardBackLabel')]: currentCard.meaning,
+              ...(currentCard.example ? { [t('exampleLabel')]: currentCard.example } : {}),
             };
       setFieldsDraft(fMap);
       setOriginalFieldsDraft(fMap);
@@ -1747,7 +1772,7 @@ export const ReviewerView: React.FC = () => {
       keys.find((k) => frontAliases.includes(k) && (finalFields[k] || '').trim()) ||
       keys.find((k) => frontAliases.includes(k)) ||
       keys[0] ||
-      '正面';
+      t('cardFrontLabel');
     const meaningKey =
       keys.find(
         (k) => k !== frontKey && meaningAliases.includes(k) && (finalFields[k] || '').trim()
@@ -2124,11 +2149,67 @@ export const ReviewerView: React.FC = () => {
         return;
       }
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === 'i' &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
         e.preventDefault();
         setScratchpadOpen(false);
         setAppState((prev) => ({ inspectorOpen: !prev.inspectorOpen }));
         return;
+      }
+
+      if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !scratchpadOpen &&
+        !lightboxTarget
+      ) {
+        const lower = e.key.toLowerCase();
+        if (!e.shiftKey && lower === 'i') {
+          e.preventDefault();
+          setScratchpadOpen(false);
+          setAppState((prev) => ({ inspectorOpen: !prev.inspectorOpen }));
+          return;
+        }
+        if (!e.shiftKey && lower === 'o') {
+          e.preventDefault();
+          if (currentCard) {
+            void appActions.openNativeDialog('deck_options', { deckId: currentCard.deckId });
+          }
+          return;
+        }
+        if (!e.shiftKey && e.key === '-') {
+          e.preventDefault();
+          if (currentCard) {
+            void appActions.buryCurrentReviewCard('card');
+          }
+          return;
+        }
+        if (!e.shiftKey && e.key === '=') {
+          e.preventDefault();
+          if (currentCard) {
+            void appActions.buryCurrentReviewCard('note');
+          }
+          return;
+        }
+        if (e.key === '@') {
+          e.preventDefault();
+          if (currentCard) {
+            void appActions.toggleSuspendCurrentReviewCard('card');
+          }
+          return;
+        }
+        if (e.key === '!') {
+          e.preventDefault();
+          if (currentCard) {
+            void appActions.toggleSuspendCurrentReviewCard('note');
+          }
+          return;
+        }
       }
 
       if (e.key.toLowerCase() === 'e' && !e.metaKey && !e.ctrlKey) {
@@ -2450,6 +2531,11 @@ export const ReviewerView: React.FC = () => {
   const cardContainerSurface = isDark
     ? 'bg-[#16171D] border-white/[0.08] shadow-[0_24px_60px_rgba(0,0,0,0.65)] text-white'
     : 'bg-[var(--bg-card)] border-[var(--border-subtle)] shadow-[0_20px_50px_rgba(0,0,0,0.07)] text-[#1D1D1F]';
+
+  const stackSlots = useMemo(
+    () => getCardPaperStackSlots(accentColor, isDark, cardPaperStyle, deckCardIndex),
+    [accentColor, isDark, cardPaperStyle, deckCardIndex]
+  );
 
   const inspectorSurface = isDark
     ? 'bg-[#121318] border-white/[0.07] text-[var(--text-primary)]'
@@ -3010,9 +3096,27 @@ export const ReviewerView: React.FC = () => {
   const isSandboxCard =
     !isMcqCard &&
     Boolean(
-      (compatMode || currentCard.needsSandbox) &&
+      (compatMode || currentCard.needsSandbox || isNoteTypeSandboxed) &&
         (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml)
     );
+  const compatDismissKey = currentCard.notetypeId
+    ? `nt:${currentCard.notetypeId}`
+    : `c:${currentCard.id}`;
+  const detectedCompatIssue =
+    !isSandboxCard && !isMcqCard && !inlineEditing
+      ? detectTrackACardIssue(currentCard, {
+          isFlipped: isCardFlipped,
+          runtimeBrokenMedia: runtimeBrokenMediaCardId === currentCard.id,
+        })
+      : null;
+  const showCompatAutoPrompt = Boolean(
+    detectedCompatIssue && !dismissedCompatKeys.includes(compatDismissKey)
+  );
+  const usePaperSurface = !isSandboxCard && !inlineEditing;
+  const showPaperStack = usePaperSurface && cardPaperStyle !== 'clean';
+  const stackParity: 1 | -1 = deckCardIndex % 2 === 0 ? 1 : -1;
+  const stackPoses = getExpandedStackPoses(stackParity);
+  const remainingStackCount = Math.max(1, totalSessionCards - currentNumber + 1);
   const combinedCardMarkup = [
     currentCard.frontHtml,
     currentCard.frontAnswerHtml,
@@ -3277,11 +3381,21 @@ export const ReviewerView: React.FC = () => {
         );
       }
       /* Unflipped: Full width so clicking lands cleanly in the primary action zone */
+      const useLightNoteCta = showPaperStack && !isDark && isNoteStockPaper(cardPaperStyle);
       return (
         <button
           type="button"
           onClick={() => appActions.flipCard()}
-          style={{ backgroundColor: brandHex }}
+          style={
+            useLightNoteCta
+              ? {
+                  backgroundColor: 'color-mix(in srgb, var(--brand) 76%, #1E1915)',
+                  color: '#FAF6F0',
+                  boxShadow:
+                    '0 6px 18px rgba(36, 28, 22, 0.22), inset 0 1px 0 rgba(255, 250, 240, 0.16)',
+                }
+              : { backgroundColor: brandHex }
+          }
           className={`reviewer-cta-btn reviewer-cta-btn--solid ${
             vertical ? 'reviewer-side-cta-flip px-4' : 'h-[48px] px-5'
           } w-full rounded-xl text-white font-semibold text-[14px] shadow-md flex items-center ${
@@ -4089,6 +4203,68 @@ export const ReviewerView: React.FC = () => {
                         </fieldset>
                       </div>
 
+                      {/* Card Paper Surface Swatch Bar */}
+                      <fieldset className="reviewer-width-fieldset">
+                        <legend className="text-[11px] font-medium text-[var(--text-secondary)] p-0 mb-1.5">
+                          {t('reviewCardPaperTitle')}
+                        </legend>
+                        <div className="grid grid-cols-4 gap-1 rounded-xl p-0.5 bg-[var(--bg-subtle)]">
+                          {CARD_PAPER_STYLES.map((styleId: CardPaperStyle) => {
+                            const active = cardPaperStyle === styleId;
+                            const pal = getCardPaperPalette(accentColor, isDark, styleId);
+                            const isTextured = styleId === 'note' || styleId === 'cotton';
+                            const labelKey =
+                              styleId === 'note'
+                                ? 'cardPaperNoteShort'
+                                : styleId === 'cotton'
+                                ? 'cardPaperCottonShort'
+                                : styleId === 'grid'
+                                ? 'cardPaperGridShort'
+                                : 'cardPaperCleanShort';
+                            return (
+                              <button
+                                key={styleId}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() =>
+                                  appActions.updatePreferences({ cardPaperStyle: styleId })
+                                }
+                                className={`reviewer-popover-item flex items-center justify-center gap-1 rounded-lg py-1.5 px-1 text-[10.5px] font-medium truncate cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-[var(--bg-card)] text-[var(--brand-text)] shadow-xs'
+                                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={`h-3.5 w-3.5 shrink-0 rounded-[4px] border ${
+                                    isTextured ? pal.surfaceClass : ''
+                                  }`}
+                                  style={
+                                    styleId === 'grid'
+                                      ? {
+                                          backgroundColor: pal.topBg,
+                                          borderColor: pal.topBorder,
+                                          backgroundImage: isDark
+                                            ? 'radial-gradient(circle at 1px 1px, rgba(255,255,255,0.34) 0.7px, transparent 0)'
+                                            : 'radial-gradient(circle at 1px 1px, rgba(124,110,90,0.40) 0.7px, transparent 0)',
+                                          backgroundSize: '5px 5px',
+                                          backgroundPosition: '2px 2px',
+                                        }
+                                      : {
+                                          backgroundColor: pal.topBg,
+                                          borderColor: pal.topBorder,
+                                          ...(isTextured ? { backgroundSize: '84px 84px' } : {}),
+                                        }
+                                  }
+                                />
+                                <span className="truncate">{t(labelKey)}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </fieldset>
+
                       {/* Card Stage Width Semantic Radio Tiles */}
                       <fieldset className="reviewer-width-fieldset">
                         <legend className="text-[11px] font-medium text-[var(--text-secondary)] p-0 mb-1.5">
@@ -4191,6 +4367,29 @@ export const ReviewerView: React.FC = () => {
                             data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
                             className="anki-switch anki-switch-sm shrink-0"
                           />
+                        </div>
+                      )}
+                      {!isCompatEnabled && isNoteTypeSandboxed && currentCard.notetypeId && (
+                        <div
+                          className={`pt-2.5 border-t flex items-center justify-between gap-3 ${
+                            isDark ? 'border-white/[0.06]' : 'border-[var(--border-subtle)]/70'
+                          }`}
+                        >
+                          <span className="min-w-0 flex-1 text-[11.5px] font-medium text-[var(--text-secondary)] truncate">
+                            {t('compatModeThisTemplate')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void appActions.toggleNoteTypeSandbox(
+                                String(currentCard.notetypeId),
+                                false
+                              )
+                            }
+                            className="btn-ghost !h-7 !px-2.5 !text-[11px] text-[var(--brand-text)] shrink-0"
+                          >
+                            {t('cancel')}
+                          </button>
                         </div>
                       )}
                     </>
@@ -4706,7 +4905,18 @@ export const ReviewerView: React.FC = () => {
             <ChevronDownIcon className="w-3.5 h-3.5 reviewer-pull-flip-icon" />
             <span>{t('showAnswerBtn')}</span>
           </div>
-          {/* Scrollable Center Pane for Flashcard */}
+      {/* Scrollable Center Pane for Flashcard */}
+          {showPaperStack && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-0"
+              style={{
+                color: stackSlots.current.ambientGlow,
+                background:
+                  'radial-gradient(ellipse 72% 58% at 50% 48%, currentColor 0%, transparent 72%)',
+              }}
+            />
+          )}
           <div
             ref={stageScrollRef}
             data-shifted={isSideDock ? 'false' : inspectorOpen ? 'true' : 'false'}
@@ -4745,7 +4955,35 @@ export const ReviewerView: React.FC = () => {
               }
               className={`my-auto flex flex-col items-center w-full relative transition-[max-width] duration-200 ${stageMaxWidthClass}`}
             >
-              {/* Floating Flashcard — Strict Light/Dark Adaptation + Trackpad Drag & Directional Swipe-Out */}
+              {/* Floating Flashcard — Strict Light/Dark Adaptation + Stationery Paper Stack + Trackpad Swipe */}
+              {showPaperStack && remainingStackCount > 2 && (
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-0 rounded-[22px] border ${stackSlots.surfaceClass}`}
+                  style={{
+                    backgroundColor: stackSlots.afterNext.bg,
+                    borderColor: stackSlots.afterNext.border,
+                    boxShadow: stackSlots.underShadow,
+                    transform: formatStackTransform(stackPoses.layer2),
+                    transformOrigin: '50% 50%',
+                    zIndex: 1,
+                  }}
+                />
+              )}
+              {showPaperStack && remainingStackCount > 1 && (
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-0 rounded-[22px] border ${stackSlots.surfaceClass}`}
+                  style={{
+                    backgroundColor: stackSlots.next.bg,
+                    borderColor: stackSlots.next.border,
+                    boxShadow: stackSlots.underShadow,
+                    transform: formatStackTransform(stackPoses.layer1),
+                    transformOrigin: '50% 50%',
+                    zIndex: 2,
+                  }}
+                />
+              )}
               <div
                 ref={cardShellRef}
                 data-reviewer-swipe={swipingDir || 'none'}
@@ -4777,16 +5015,26 @@ export const ReviewerView: React.FC = () => {
                   if (currentCard) appActions.openCardEditor(currentCard);
                 }}
                 style={
-                  swipingDir && swipeFromGesture && gestureFlyPose
-                    ? ({
-                        ['--swipe-from-x' as string]: `${gestureFlyPose.visualX.toFixed(1)}px`,
-                        ['--swipe-from-y' as string]: `${gestureFlyPose.visualY.toFixed(1)}px`,
-                        ['--swipe-from-rot' as string]: `${gestureFlyPose.rotationDeg.toFixed(2)}deg`,
-                        ['--swipe-fly-dur' as string]: `${gestureFlyDurMs}ms`,
-                      } as React.CSSProperties)
-                    : undefined
+                  {
+                    ...(showPaperStack ? stackSlots.current.cssVars : undefined),
+                    ...(showPaperStack
+                      ? {
+                          backgroundColor: stackSlots.current.bg,
+                          borderColor: stackSlots.current.border,
+                          boxShadow: stackSlots.topShadow,
+                        }
+                      : undefined),
+                    ...(swipingDir && swipeFromGesture && gestureFlyPose
+                      ? {
+                          ['--swipe-from-x' as string]: `${gestureFlyPose.visualX.toFixed(1)}px`,
+                          ['--swipe-from-y' as string]: `${gestureFlyPose.visualY.toFixed(1)}px`,
+                          ['--swipe-from-rot' as string]: `${gestureFlyPose.rotationDeg.toFixed(2)}deg`,
+                          ['--swipe-fly-dur' as string]: `${gestureFlyDurMs}ms`,
+                        }
+                      : undefined),
+                  } as React.CSSProperties
                 }
-                className={`reviewer-card-shell w-full rounded-[22px] border ${
+                className={`reviewer-card-shell w-full rounded-[22px] border z-10 ${
                   isSandboxCard
                     ? 'px-5 py-4 sm:px-6 sm:py-4'
                     : isStageWidened
@@ -4798,7 +5046,11 @@ export const ReviewerView: React.FC = () => {
                     : swipingDir === 'right'
                     ? 'reviewer-card-swipe-right'
                     : cardEnterClass
-                } ${cardContainerSurface}`}
+                } ${
+                  showPaperStack
+                    ? `${stackSlots.surfaceClass} text-[var(--text-primary)]`
+                    : cardContainerSurface
+                }`}
               >
                 <div
                   ref={cardGlowGoodRef}
@@ -5024,9 +5276,7 @@ export const ReviewerView: React.FC = () => {
                           className={`reviewer-badge-trim px-2.5 py-0.5 rounded-md text-[11px] flex items-center gap-1.5 cursor-pointer transition-colors ${
                             playingAudioFile === audioFile
                               ? 'bg-[var(--brand)] text-white'
-                              : isDark
-                              ? 'bg-white/[0.06] text-[#C8C8D2] hover:bg-white/[0.12]'
-                              : 'bg-[#F2F2F7] text-[#3A3A3C] hover:bg-[#E5E5EA]'
+                              : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                           }`}
                         >
                           <svg className="w-3 h-3 opacity-80 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -5047,6 +5297,80 @@ export const ReviewerView: React.FC = () => {
                     </div>
                   )}
                 </div>
+
+                {showCompatAutoPrompt && detectedCompatIssue && (
+                  <div
+                    role="status"
+                    className="mb-4 rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px] bg-[var(--status-warning-soft)] border-[var(--status-warning)]/30 text-[var(--text-primary)]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <svg
+                        className="w-3.5 h-3.5 text-[var(--status-warning-text)] shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+                        <path d="M12 9v4" />
+                        <path d="M12 17h.01" />
+                      </svg>
+                      <span className="truncate">
+                        {t(
+                          detectedCompatIssue === 'interactive'
+                            ? 'compatPromptReasonInteractive'
+                            : detectedCompatIssue === 'broken_media' ||
+                              detectedCompatIssue === 'empty_render' ||
+                              detectedCompatIssue === 'raw_template'
+                            ? 'compatPromptReasonBroken'
+                            : 'compatPromptReasonScript'
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (currentCard.notetypeId) {
+                            void appActions.toggleNoteTypeSandbox(
+                              String(currentCard.notetypeId),
+                              true
+                            );
+                          } else {
+                            appActions.toggleCompatMode(true);
+                          }
+                        }}
+                        className="h-7 px-2.5 rounded-lg bg-[var(--brand)] text-white text-[11px] font-semibold cursor-pointer hover:opacity-95 transition-opacity whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
+                      >
+                        {t('compatPromptEnableTemplateBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => appActions.toggleCompatMode(true)}
+                        className="h-7 px-2 rounded-lg text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
+                      >
+                        {t('compatPromptEnableGlobalBtn')}
+                      </button>
+                      <Tooltip variant="compact" content={t('close')}>
+                        <button
+                          type="button"
+                          aria-label={t('close')}
+                          onClick={() =>
+                            setDismissedCompatKeys((prev) =>
+                              prev.includes(compatDismissKey) ? prev : [...prev, compatDismissKey]
+                            )
+                          }
+                          className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-1"
+                        >
+                          <CloseIcon className="w-3 h-3" />
+                        </button>
+                      </Tooltip>
+                    </div>
+                  </div>
+                )}
 
                 {isMcqCard && currentCard.mcq ? (
                   <div className="my-1">
@@ -5093,7 +5417,15 @@ export const ReviewerView: React.FC = () => {
                     />
                   </div>
                 ) : (
-                  <div className="reviewer-typography-scope">
+                  <div
+                    className="reviewer-typography-scope"
+                    onErrorCapture={(e) => {
+                      const target = e.target as HTMLElement | null;
+                      if (target && target.tagName === 'IMG') {
+                        setRuntimeBrokenMediaCardId(currentCard.id);
+                      }
+                    }}
+                  >
                     {trackATypographyCss ? <style>{trackATypographyCss}</style> : null}
                     {/* Headword & Reading (hidden on flip when replaceFrontOnFlip is true so afmt replaces the whole card cleanly) */}
                     {!(isCardFlipped && currentCard.replaceFrontOnFlip) && (() => {
@@ -5161,11 +5493,7 @@ export const ReviewerView: React.FC = () => {
                       return (
                       <div className="ui-answer-reveal">
                         {!currentCard.replaceFrontOnFlip && (
-                          <div
-                            className={`h-[1px] my-5 ui-divider-reveal ${
-                              isDark ? 'bg-white/[0.07]' : 'bg-[#ECECF2]'
-                            }`}
-                          />
+                          <div className="h-[1px] my-5 ui-divider-reveal bg-[var(--border-subtle)]" />
                         )}
 
                         {/* Meaning */}
@@ -5182,11 +5510,7 @@ export const ReviewerView: React.FC = () => {
                                 isNativeStyledBack
                                   ? 'w-full text-[16px] leading-relaxed [&_img]:max-h-[var(--reviewer-img-max-h)] [&_img:not([width])]:w-auto [&_img]:max-w-full [&_img]:cursor-zoom-in [&_a_img]:cursor-pointer [&_button_img]:cursor-pointer'
                                   : 'font-medium leading-relaxed whitespace-pre-wrap [&_img]:max-h-[var(--reviewer-img-max-h)] [&_img:not([width])]:w-auto [&_img]:max-w-full [&_img:not([width]):not([height])]:rounded-xl [&_img:not([width]):not([height])]:my-3 [&_img]:cursor-zoom-in [&_a_img]:cursor-pointer [&_button_img]:cursor-pointer [&_.anki-io-wrap]:cursor-zoom-in [&_.anki-io-wrap_img]:!my-0 [&_.anki-io-wrap_img]:!max-h-[var(--reviewer-io-max-h)]'
-                              } [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_code]:font-mono [&_code]:text-[0.85em] ${
-                                isDark
-                                  ? 'text-[#EFEFF5] [&_code]:bg-white/10'
-                                  : 'text-[#1D1D1F] [&_code]:bg-[#F2F2F7]'
-                              }`}
+                              } text-[var(--text-primary)] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_code]:font-mono [&_code]:text-[0.85em] [&_code]:bg-[var(--bg-subtle)]`}
                               dangerouslySetInnerHTML={{
                                 __html: renderMathAndRichHtml(backHtmlContent),
                               }}

@@ -19,6 +19,7 @@ import { dict as jaDict } from '../../../frontend/src/i18n/locales/ja';
 import { dict as koDict } from '../../../frontend/src/i18n/locales/ko';
 import { translate } from '../../../frontend/src/i18n/translations';
 import { appActions, getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
+import { runZenViewTransition } from '../../../frontend/src/utils/viewTransition';
 import {
   getZenAmbienceVolume,
   getZenSfxVolume,
@@ -245,6 +246,19 @@ section('zenMode pure logic', () => {
       }),
       null,
       'suspends RAF completely when document is hidden'
+    );
+    equal(
+      resolveIncenseFrameIntervalMs({
+        mode: 'ambient',
+        hidden: false,
+        suspended: true,
+        windowFocused: true,
+        isIdle: false,
+        isGliding: false,
+        isFullyExtinguished: false,
+      }),
+      null,
+      'suspends RAF completely while occluded behind ritual threshold'
     );
     equal(
       resolveIncenseFrameIntervalMs({
@@ -726,6 +740,55 @@ section('zenMode SSR rendering invariants', () => {
       ok(!completeHtml.includes('<progress'), 'Zen complete must omit progress bar');
     } finally {
       setAppState(snapshot);
+    }
+  });
+
+  test('runZenViewTransition bypasses document.startViewTransition inside embedded QtWebEngine', () => {
+    const origWindow = (globalThis as any).window;
+    const origDocument = (globalThis as any).document;
+    const origNavigator = (globalThis as any).navigator;
+    let vtCalls = 0;
+    let applied = 0;
+    const addedClasses: string[] = [];
+    const removedClasses: string[] = [];
+    try {
+      (globalThis as any).window = {
+        pycmd: () => {},
+        matchMedia: () => ({ matches: false }),
+        setTimeout: () => 0,
+        clearTimeout: () => {},
+      };
+      (globalThis as any).document = {
+        visibilityState: 'visible',
+        documentElement: {
+          dataset: { platform: 'mac' },
+          classList: {
+            add: (c: string) => addedClasses.push(c),
+            remove: (c: string) => removedClasses.push(c),
+          },
+        },
+        startViewTransition: () => {
+          vtCalls += 1;
+          return { finished: new Promise(() => {}) };
+        },
+      };
+      (globalThis as any).navigator = {
+        userAgent: 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 QtWebEngine/6.11.2',
+      };
+      const usedVt = runZenViewTransition('enter', () => {
+        applied += 1;
+      });
+      equal(usedVt, false, 'QtWebEngine on macOS must bypass document.startViewTransition');
+      equal(vtCalls, 0, 'document.startViewTransition must never be invoked inside Anki QtWebEngine');
+      equal(applied, 1, 'Zen state update must still apply immediately');
+      ok(addedClasses.includes('zen-vt-fallback'), 'Enter fallback must apply CSS veil fade class');
+    } finally {
+      if (origWindow === undefined) delete (globalThis as any).window;
+      else (globalThis as any).window = origWindow;
+      if (origDocument === undefined) delete (globalThis as any).document;
+      else (globalThis as any).document = origDocument;
+      if (origNavigator === undefined) delete (globalThis as any).navigator;
+      else (globalThis as any).navigator = origNavigator;
     }
   });
 

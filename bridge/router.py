@@ -25,42 +25,72 @@ MAX_SHARE_CARD_PNG_BYTES = 16 * 1024 * 1024
 MAX_SHARE_CARD_B64_CHARS = 24 * 1024 * 1024
 
 
+_COCOA_CHROME_CACHE: Optional[Any] = None
+
+
 def set_cocoa_traffic_lights_hidden(win_id: int, hidden: bool) -> bool:
     """
     Cross-platform safe macOS helper: hides or restores the native NSWindow traffic-light
     buttons (Close=0, Miniaturize=1, Zoom=2) so Zen Mode renders without top-left chrome.
-    Always returns False safely on non-macOS platforms or mock windows.
+    Always returns False safely on non-macOS platforms, fullscreen windows, or mock windows.
     """
+    global _COCOA_CHROME_CACHE
     if not sys.platform.startswith("darwin") or not win_id:
         return False
     try:
-        import ctypes
-        import ctypes.util
-
-        lib_path = ctypes.util.find_library("objc")
-        if not lib_path:
+        if _COCOA_CHROME_CACHE is False:
             return False
-        objc = ctypes.cdll.LoadLibrary(lib_path)
-        sel = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_char_p)(("sel_registerName", objc))
-        msg_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
-        msg_btn = ctypes.CFUNCTYPE(
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong
-        )(("objc_msgSend", objc))
-        msg_set_bool = ctypes.CFUNCTYPE(
-            None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool
-        )(("objc_msgSend", objc))
+        if _COCOA_CHROME_CACHE is None:
+            import ctypes
+            import ctypes.util
 
-        ns_window = msg_id(int(win_id), sel(b"window"))
+            lib_path = ctypes.util.find_library("objc")
+            if not lib_path:
+                _COCOA_CHROME_CACHE = False
+                return False
+            objc = ctypes.cdll.LoadLibrary(lib_path)
+            sel = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_char_p)(("sel_registerName", objc))
+            _COCOA_CHROME_CACHE = {
+                "msg_id": ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
+                    ("objc_msgSend", objc)
+                ),
+                "msg_ulong": ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(
+                    ("objc_msgSend", objc)
+                ),
+                "msg_btn": ctypes.CFUNCTYPE(
+                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong
+                )(("objc_msgSend", objc)),
+                "msg_get_bool": ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(
+                    ("objc_msgSend", objc)
+                ),
+                "msg_set_bool": ctypes.CFUNCTYPE(
+                    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool
+                )(("objc_msgSend", objc)),
+                "sel_window": sel(b"window"),
+                "sel_style_mask": sel(b"styleMask"),
+                "sel_std_btn": sel(b"standardWindowButton:"),
+                "sel_is_hidden": sel(b"isHidden"),
+                "sel_set_hidden": sel(b"setHidden:"),
+            }
+
+        cache = _COCOA_CHROME_CACHE
+        ns_window = cache["msg_id"](int(win_id), cache["sel_window"])
         if not ns_window:
             return False
 
-        sel_std_btn = sel(b"standardWindowButton:")
-        sel_set_hidden = sel(b"setHidden:")
+        # Never mutate traffic-light subviews while macOS owns the fullscreen titlebar chrome.
+        style_mask = int(cache["msg_ulong"](ns_window, cache["sel_style_mask"]) or 0)
+        if style_mask & (1 << 14):  # NSWindowStyleMaskFullScreen
+            return False
+
+        target_hidden = bool(hidden)
         touched = False
         for button_type in (0, 1, 2):  # NSWindowCloseButton, Miniaturize, Zoom
-            btn = msg_btn(ns_window, sel_std_btn, button_type)
+            btn = cache["msg_btn"](ns_window, cache["sel_std_btn"], button_type)
             if btn:
-                msg_set_bool(btn, sel_set_hidden, bool(hidden))
+                curr_hidden = bool(cache["msg_get_bool"](btn, cache["sel_is_hidden"]))
+                if curr_hidden != target_hidden:
+                    cache["msg_set_bool"](btn, cache["sel_set_hidden"], target_hidden)
                 touched = True
         return touched
     except Exception:
@@ -306,6 +336,7 @@ class BridgeRouter:
         health_getter: Optional[Callable[[], Dict[str, Any]]] = None,
         avatars_dir: Optional[Union[str, Path]] = None,
         open_native_editor_callback: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        open_native_dialog_callback: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         sync_state_getter: Optional[Callable[[], Dict[str, Any]]] = None,
         vacation_progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
@@ -331,6 +362,7 @@ class BridgeRouter:
         self._get_mw = mw_getter
         self._toggle_native = toggle_native_callback
         self._open_native_editor = open_native_editor_callback
+        self._open_native_dialog = open_native_dialog_callback
         self._get_config = config_getter or (lambda: {})
         self._write_config = config_writer or (lambda cfg: cfg)
         # Runtime compatibility report (Anki version + monkey-patch/hook status),
@@ -365,6 +397,7 @@ class BridgeRouter:
             self._get_config, self._write_config, self._get_mw
         )
         self.day_tracker = DayRolloverTracker()
+        self._zen_chrome_gen = 0
 
     _RECONCILE_SKIP_ACTIONS = frozenset({
         "sync",
@@ -376,6 +409,11 @@ class BridgeRouter:
         "track_analytics",
         "get_patch_health",
         "copy_to_clipboard",
+        "set_zen_window_chrome",
+        "trigger_haptic",
+        "start_system_move",
+        "move_window",
+        "toggle_maximize",
     })
 
     def _is_collection_busy_in_background(self) -> bool:
@@ -737,6 +775,7 @@ class BridgeRouter:
             "reviewFontFamily": review_font_family,
             "reviewLineHeight": review_line_height,
             "reviewTextAlign": review_text_align,
+            "cardPaperStyle": self.deck_service._normalize_card_paper_style(cfg),
             "reviewDockPosition": review_dock_position,
             "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(cfg),
             "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(cfg)[0],
@@ -852,6 +891,11 @@ class BridgeRouter:
                 ta_val if ta_val in self.deck_service.VALID_TEXT_ALIGNS else "auto"
             )
             has_typography_update = True
+        if "cardPaperStyle" in data:
+            ps_val = str(data["cardPaperStyle"] or "note").strip().lower()
+            patch["review_card_paper_style"] = (
+                ps_val if ps_val in self.deck_service.VALID_CARD_PAPER_STYLES else "note"
+            )
         if has_typography_update:
             patch["review_typography_updated_at"] = int(time.time() * 1000)
         if "reviewDockPosition" in data:
@@ -859,11 +903,13 @@ class BridgeRouter:
             patch["review_dock_position"] = "side" if dock_pos == "side" else "bottom"
         if "reviewSwipeGestures" in data:
             raw_swipe = data["reviewSwipeGestures"]
-            if raw_swipe is None or (isinstance(raw_swipe, str) and raw_swipe.strip().lower() == "auto"):
+            if raw_swipe is None:
+                patch["review_swipe_gestures"] = False
+            elif isinstance(raw_swipe, str) and raw_swipe.strip().lower() == "auto":
                 patch["review_swipe_gestures"] = "auto"
             else:
                 patch["review_swipe_gestures"] = self.deck_service._coerce_bool(
-                    raw_swipe, self.deck_service._resolve_review_swipe_gestures({})
+                    raw_swipe, False
                 )
         if "reviewSwipeLeftAction" in data:
             patch["review_swipe_left_action"] = self.deck_service._normalize_review_swipe_action(
@@ -1052,6 +1098,7 @@ class BridgeRouter:
                 "reviewFontFamily": review_font_family,
                 "reviewLineHeight": review_line_height,
                 "reviewTextAlign": review_text_align,
+                "cardPaperStyle": self.deck_service._normalize_card_paper_style(saved),
                 "reviewDockPosition": self.deck_service._normalize_review_dock_position(saved),
                 "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(saved),
                 "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(saved)[0],
@@ -1771,6 +1818,20 @@ class BridgeRouter:
             return {"opened": False, "error": "Native editor unavailable"}
         return self._open_native_editor(data or {})
 
+    def action_open_native_dialog(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens a single-point native Anki dialog (browser / deck_options / stats / add / preferences / addons / notetypes)."""
+        payload = data if isinstance(data, dict) else {}
+        if callable(self._open_native_dialog):
+            return self._open_native_dialog(payload)
+        from .native_dialogs import open_native_dialog as _open_native_dialog
+
+        return _open_native_dialog(
+            self._get_mw(),
+            str(payload.get("target") or "").strip().lower(),
+            data=payload,
+            search_service=self.search_service,
+        )
+
     def action_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Invokes Anki's native AnkiWeb cloud sync (`mw.on_sync_button_clicked` / `mw.onSync`)."""
         mw = self._get_mw()
@@ -1918,8 +1979,34 @@ class BridgeRouter:
         if mw is None or not hasattr(mw, "winId"):
             return {"hidden": hidden, "applied": False}
         try:
+            if hasattr(mw, "isFullScreen") and mw.isFullScreen():
+                return {"hidden": hidden, "applied": False}
             raw_id = mw.winId()
             win_id = int(raw_id) if raw_id is not None else 0
+            if not win_id:
+                return {"hidden": hidden, "applied": False}
+            self._zen_chrome_gen = getattr(self, "_zen_chrome_gen", 0) + 1
+            gen = self._zen_chrome_gen
+            scheduled = False
+            try:
+                from aqt.qt import QCoreApplication, QTimer
+
+                if QCoreApplication.instance() is not None:
+                    def _apply_chrome(
+                        target_win_id: int = win_id,
+                        target_hidden: bool = hidden,
+                        target_gen: int = gen,
+                    ) -> None:
+                        if getattr(self, "_zen_chrome_gen", 0) != target_gen:
+                            return
+                        set_cocoa_traffic_lights_hidden(target_win_id, target_hidden)
+
+                    QTimer.singleShot(0, _apply_chrome)
+                    scheduled = True
+            except Exception:
+                scheduled = False
+            if scheduled:
+                return {"hidden": hidden, "applied": True, "deferred": True}
             applied = set_cocoa_traffic_lights_hidden(win_id, hidden)
             return {"hidden": hidden, "applied": bool(applied)}
         except Exception:

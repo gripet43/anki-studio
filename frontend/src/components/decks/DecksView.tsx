@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DeckItem, DeckLimitScope, DeckOptionsData } from '../../bridge/pycmd';
+import { DeckItem, DeckLimitScope, DeckOptionsData, isAnkiNativeEnv } from '../../bridge/pycmd';
 import { usePresence } from '../../hooks/usePresence';
 import { translate } from '../../i18n/translations';
 import { appActions, setAppState, useAppStore } from '../../stores/useAppStore';
@@ -1208,24 +1208,56 @@ export const DecksView: React.FC = () => {
             </div>
 
             <footer
-              className={`px-6 py-4 border-t flex items-center justify-end gap-2.5 ${
+              className={`px-6 py-4 border-t flex items-center justify-between gap-2.5 ${
                 isDark ? 'border-[#2A2C36] bg-[#14151C]/60' : 'border-[#EFEFF4] bg-[#FAFAFC]'
               }`}
             >
-              <button
-                type="button"
-                onClick={() => setEditingOptionsDeck(null)}
-                className="btn-secondary !h-9 !px-4 !text-[12px]"
-              >
-                {t('cancel')}
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveDeckOptions}
-                className="btn-primary !h-9 !px-5 !text-[12px]"
-              >
-                {t('saveNickname')}
-              </button>
+              {isAnkiNativeEnv() ? (
+                <Tooltip variant="compact" content={t('openNativeDeckOptionsTip')} side="top">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetDeckId = activeOptionsDeck.id;
+                      setEditingOptionsDeck(null);
+                      void appActions.openNativeDialog('deck_options', { deckId: targetDeckId });
+                    }}
+                    className="group h-8 px-2 -ms-2 rounded-lg text-[12px] font-medium inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--brand-text)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                  >
+                    <span className="whitespace-nowrap">{t('openNativeDeckOptionsBtn')}</span>
+                    <svg
+                      className="w-3 h-3 opacity-60 group-hover:opacity-100 rtl:-scale-x-100 transition-opacity shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M7 17 17 7" />
+                      <path d="M7 7h10v10" />
+                    </svg>
+                  </button>
+                </Tooltip>
+              ) : (
+                <div />
+              )}
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setEditingOptionsDeck(null)}
+                  className="btn-secondary !h-9 !px-4 !text-[12px]"
+                >
+                  {t('cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveDeckOptions}
+                  className="btn-primary !h-9 !px-5 !text-[12px]"
+                >
+                  {t('saveNickname')}
+                </button>
+              </div>
             </footer>
           </div>
         </div>

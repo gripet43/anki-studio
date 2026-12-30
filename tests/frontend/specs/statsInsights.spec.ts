@@ -4,6 +4,8 @@ import {
   buildPrimaryStatsInsight,
   computeWeeklyDeltaPct,
   detectUpcomingForecastPeak,
+  shouldShowDashboardUpcomingPeak,
+  snapAheadPresetDays,
 } from '../../../frontend/src/utils/statsInsights';
 import type { AdvancedStatsData } from '../../../frontend/src/bridge/pycmd';
 
@@ -268,4 +270,104 @@ test('buildPrimaryStatsInsight respects high desiredRetention and suppresses ste
     },
   });
   equal(buildPrimaryStatsInsight(noBestHour, { selectedDeckId: 'all' }), null);
+});
+
+test('snapAheadPresetDays maps offsets to CustomStudyModal ahead chips', () => {
+  equal(snapAheadPresetDays(1), 1);
+  equal(snapAheadPresetDays(2), 3);
+  equal(snapAheadPresetDays(3), 3);
+  equal(snapAheadPresetDays(4), 5);
+  equal(snapAheadPresetDays(5), 5);
+  equal(snapAheadPresetDays(6), 7);
+  equal(snapAheadPresetDays(7), 7);
+});
+
+test('shouldShowDashboardUpcomingPeak enforces all suppression gates', () => {
+  const peak = {
+    dayOffset: 3,
+    targetDate: '2026-11-26',
+    count: 108,
+    avg7d: 25,
+    dailyLoad: 22,
+  };
+  equal(
+    shouldShowDashboardUpcomingPeak({
+      peak,
+      isSyncPending: false,
+      isVacationActive: false,
+      hasAvalanche: false,
+      dismissedTargetDate: null,
+    }),
+    true
+  );
+  equal(
+    shouldShowDashboardUpcomingPeak({
+      peak: null,
+      isSyncPending: false,
+      isVacationActive: false,
+      hasAvalanche: false,
+      dismissedTargetDate: null,
+    }),
+    false
+  );
+  equal(
+    shouldShowDashboardUpcomingPeak({
+      peak: { ...peak, count: 39 },
+      isSyncPending: false,
+      isVacationActive: false,
+      hasAvalanche: false,
+      dismissedTargetDate: null,
+    }),
+    false
+  );
+  equal(
+    shouldShowDashboardUpcomingPeak({
+      peak,
+      isSyncPending: true,
+      isVacationActive: false,
+      hasAvalanche: false,
+      dismissedTargetDate: null,
+    }),
+    false
+  );
+  equal(
+    shouldShowDashboardUpcomingPeak({
+      peak,
+      isSyncPending: false,
+      isVacationActive: true,
+      hasAvalanche: false,
+      dismissedTargetDate: null,
+    }),
+    false
+  );
+  equal(
+    shouldShowDashboardUpcomingPeak({
+      peak,
+      isSyncPending: false,
+      isVacationActive: false,
+      hasAvalanche: true,
+      dismissedTargetDate: null,
+    }),
+    false
+  );
+  equal(
+    shouldShowDashboardUpcomingPeak({
+      peak,
+      isSyncPending: false,
+      isVacationActive: false,
+      hasAvalanche: false,
+      dismissedTargetDate: '2026-11-26',
+    }),
+    false
+  );
+  equal(
+    shouldShowDashboardUpcomingPeak({
+      peak,
+      isSyncPending: false,
+      isVacationActive: false,
+      hasAvalanche: false,
+      dismissedTargetDate: '2026-11-20',
+    }),
+    true
+  );
 });

@@ -25,6 +25,7 @@ anki_modern_os/
 │   ├── review_service.py       # 复习队列、FSRS 间隔、评分、撤销、自定义学习、卡片调试信息
 │   ├── edit_service.py         # 制卡、行内编辑、模板、查重、图片保存、重置进度/挂起/搁置/旗标/删卡
 │   ├── search_service.py       # 卡片库检索、筛选、分页与批量操作
+│   ├── easy_days.py            # Anki 原生轻松日（easyDaysPercentages）纯函数解析与排期避让引擎
 │   ├── vacation_service.py     # 休假守护、雪崩减负、撤销回执、低能量打卡
 │   ├── media_utils.py          # 媒体 URL 映射、音频提取与播放控制
 │   ├── native_editor.py        # 非侵入式单卡原生编辑器窗口控制与关闭同步
@@ -73,9 +74,9 @@ anki_modern_os/
   - 响应格式：`{ status: "success", data: T }` 或 `{ status: "error", message: string }`
 - **超时策略**：
   - 默认超时 **`8000ms`**，超时直接 `reject`（严禁静默返回 `{}`）。
-  - 会打开操作系统原生模态文件框或执行耗时集合扫描的动作，**必须加入 `NO_TIMEOUT_ACTIONS`**（当前包含 `pick_avatar_image`、`trigger_native_import`、`trigger_native_export`、`run_maintenance`、`set_vacation`、`rescue_backlog`、`save_share_card_png`），也可单次传 `{ timeoutMs: null }` 禁用超时。
+  - 会打开操作系统原生模态文件框或执行耗时集合扫描的动作，**必须加入 `NO_TIMEOUT_ACTIONS`**（当前包含 `pick_avatar_image`、`trigger_native_import`、`trigger_native_export`、`run_maintenance`、`set_vacation`、`rescue_backlog`、`save_share_card_png`、`open_native_dialog`），也可单次传 `{ timeoutMs: null }` 禁用超时。
 - **离线开发模式**：非 Anki 宿主（无 `window.pycmd`）时 `callAnki` 返回 `null`，便于 Vite 本地预览与 Node 同步测试。
-- **原生沙盒与桌面扩展动作**：`get_card_preview`（Cmd+K 单卡沙盒载荷）、`render_editor_preview`（基于 `col.new_note` + `ephemeral_card` 零写库编辑器实时预览）、`compare_typed_answer`（`[[type:...]]` 原生比对）、`read_sandbox_media`（受限目录文本媒体读取）、`get_sandbox_font_data`（按需单次加载 `@font-face` 自定义字体并用前端缓存注入 `FontFace`）、`open_external_url`（白名单外部词典与 HTTP 链接）、`open_native_editor`（以独立单卡原生窗口编辑并在关闭时保存写库）、`save_share_card_png` / `copy_image_to_clipboard`（学习统计成就分享图原生另存与剪贴板写入）。`start_review` / `start_custom_study` 支持 `initialBatchSize`（默认首屏 `8` 张 + `remainingCardIds` 后台通过 `get_review_queue` 分块补齐），`update_card_inline` 支持可选 `queuedSiblingCardIds` 并回传 `siblingReviewCards` 同步刷新同笔记队列兄弟卡；[`tests/apkg/run.py`](../tests/apkg/run.py) 强制校验首屏队列 JSON 载荷预算（`<= 1.5 MB` 且单卡均值 `<= 250 KB`）。
+- **原生沙盒与桌面扩展动作**：`get_card_preview`（Cmd+K 单卡沙盒载荷）、`render_editor_preview`（基于 `col.new_note` + `ephemeral_card` 零写库编辑器实时预览）、`compare_typed_answer`（`[[type:...]]` 原生比对）、`read_sandbox_media`（受限目录文本媒体读取）、`get_sandbox_font_data`（按需单次加载 `@font-face` 自定义字体并用前端缓存注入 `FontFace`）、`open_external_url`（白名单外部词典与 HTTP 链接）、`open_native_editor`（以独立单卡原生窗口编辑并在关闭时保存写库）、`open_native_dialog`（单点唤起原生 `browser` / `deck_options` / `stats` / `add` / `preferences` / `addons` / `notetypes` 弹窗，无需全屏切离 Studio）、`save_share_card_png` / `copy_image_to_clipboard`（学习统计成就分享图原生另存与剪贴板写入）。复习卡片序列化同时返回 `compatSuggested` / `compatSuggestReason`（`script` / `interactive` / `empty_render`），供前端在默认 Track A 模式下按模板轻提示切换兼容沙盒。`start_review` / `start_custom_study` 支持 `initialBatchSize`（默认首屏 `8` 张 + `remainingCardIds` 后台通过 `get_review_queue` 分块补齐），`update_card_inline` 支持可选 `queuedSiblingCardIds` 并回传 `siblingReviewCards` 同步刷新同笔记队列兄弟卡；[`tests/apkg/run.py`](../tests/apkg/run.py) 强制校验首屏队列 JSON 载荷预算（`<= 1.5 MB` 且单卡均值 `<= 250 KB`）。
 
 ### 2.3 Python → JS 事件推送协议
 
@@ -101,14 +102,14 @@ anki_modern_os/
 
 - 所有对集合数据（卡片、笔记、牌组、调度、标签）的写入**必须调用 Anki 官方 Python API**（如 `col.update_card`、`col.update_note`、`col.sched.schedule_cards_as_new`、`col.sched.*`），由 Anki 自行维护 `mod` 与 `usn`，确保 AnkiWeb 双向同步绝对安全。
 - **严禁**在 `bridge/` 中通过裸 SQL（`INSERT` / `UPDATE` / `DELETE`）修改合集数据库；该约束由 [`tests/test_release_safety.py`](../tests/test_release_safety.py) 自动扫描强制门禁。
-- **进度减负前置 WAL 与冲突守卫**：[`bridge/vacation_service.py`](../bridge/vacation_service.py) 统一通过 `_query_rescuable_review_cids` 仅筛选普通复习卡（`queue = 2 AND type = 2 AND odid = 0`，默认 `due < sched_today`，可选 `includeTodayDue` 纳入今日到期普通复习卡），绝不触碰重新学习步、新卡与筛选牌组卡；[`bridge/safety.py`](../bridge/safety.py) 在调用 `set_due_date` 之前通过 `begin_ticket` 将完整快照原子落盘（小快照内联、大快照原子写入 sidecar WAL），撤销及崩溃恢复均通过 `partition_snapshot_conflicts` 跳过减负后已有新评分（`reps`/`lapses`/`revlog.id > startedAtMs`）或已移入筛选牌组的卡片。
+- **进度减负前置 WAL 与冲突守卫**：[`bridge/vacation_service.py`](../bridge/vacation_service.py) 统一通过 `_query_rescuable_review_cids` 仅筛选普通复习卡（`queue = 2 AND type = 2 AND odid = 0`，默认 `due < sched_today`，可选 `includeTodayDue` 纳入今日到期普通复习卡），绝不触碰重新学习步、新卡与筛选牌组卡；当牌组预设配置了原生 Anki 轻松日（`easyDaysPercentages`）且 `respectEasyDays=True` 时，经 [`bridge/easy_days.py`](../bridge/easy_days.py) 按每张卡所属预设权重分桶调用官方 `set_due_date` / `col.update_cards`；[`bridge/safety.py`](../bridge/safety.py) 在调用 `set_due_date` 之前通过 `begin_ticket` 将完整快照原子落盘（小快照内联、大快照原子写入 sidecar WAL），撤销及崩溃恢复均通过 `partition_snapshot_conflicts` 跳过减负后已有新评分（`reps`/`lapses`/`revlog.id > startedAtMs`）或已移入筛选牌组的卡片。
 - **原生 v3 调度器直驱与评分幂等防双写**：[`bridge/review_service.py`](../bridge/review_service.py) 在全局（`all`）与普通父牌组复习中自动排除筛选牌组（`dyn == 1` / `odid != 0`），仅当用户显式打开筛选牌组时保留其原生队列；`answer_card` 通过 `answerToken` 幂等缓存、`expectedReps`/`expectedMod` 乐观并发校验及「确认未落库才允许单次重试」守卫杜绝重复写入 `revlog`，并在同一次 IPC 响应中按 `fetchNextNative=True` 直接返回原生 v3 调度器下一顺位卡片。
 
 ### 3.2 全局配置 vs Profile 隔离配置
 
 Anki 的 `mw.addonManager.getConfig / writeConfig` 全局共用同一份 `meta.json`。为防止不同账号的数据互串，[`bridge/profile_config.py`](../bridge/profile_config.py) 将配置严格划分为两层：
 
-- **全局偏好（存顶层）**：`theme`、`accent_color`、`language`、`compat_mode`（默认 `true`，控制全局原生沙盒高保真模式）、`card_render_mode`（`"native"` 默认 / `"minimal"` 极简统一排版）、`show_shortcut_hints`、`show_dashboard_tips`、`continuous_card_creation`、`auto_play_front_audio`、`auto_play_back_audio`、`card_audio_volume`、`review_feedback_sound`、`review_feedback_sound_volume`、`show_review_rating_toast`、`show_review_milestones`、`review_content_scale`、`review_stage_width`、`answer_button_mode`、`review_dock_position`、`review_swipe_gestures`、`review_swipe_left_action`、`review_swipe_right_action`、`support_prompt`、`last_seen_whats_new_id`、`onboarding_completed_id`、`quick_guide_seen` 等跨账号通用的界面习惯。
+- **全局偏好（存顶层）**：`theme`、`accent_color`、`language`、`compat_mode`（默认 `true`，控制全局原生沙盒高保真模式）、`card_render_mode`（`"native"` 默认 / `"minimal"` 极简统一排版）、`show_shortcut_hints`、`show_dashboard_tips`、`continuous_card_creation`、`auto_play_front_audio`、`auto_play_back_audio`、`card_audio_volume`、`review_feedback_sound`、`review_feedback_sound_volume`、`show_review_rating_toast`、`show_review_milestones`、`review_content_scale`、`review_stage_width`、`review_card_paper_style`（`"note"` 默认 / `"cotton"` / `"grid"` / `"clean"`）、`answer_button_mode`、`review_dock_position`、`review_swipe_gestures`、`review_swipe_left_action`、`review_swipe_right_action`、`support_prompt`、`last_seen_whats_new_id`、`onboarding_completed_id`、`quick_guide_seen` 等跨账号通用的界面习惯。
 - **Profile 专属状态（`PROFILE_SCOPED_KEYS`，存 `profile_states[profile_key]`）**：
   - `vacation_state`、`vacation_history`、`vacation_frozen_dates`
   - `last_rescue_receipt`、`rescue_history`、`safety_ticket`

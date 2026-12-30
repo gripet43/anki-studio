@@ -1060,22 +1060,62 @@ export const LibraryView: React.FC = () => {
         <header
           onMouseDown={startWindowDrag}
           onDoubleClick={handleWindowDoubleClick}
-          className="flex items-center justify-between select-none cursor-default"
+          className="flex items-center justify-between gap-4 select-none cursor-default"
         >
-          <div>
+          <div className="min-w-0">
             <h1 className="text-[22px] font-bold tracking-tight">{t('libraryTitle')}</h1>
-            <p className={`text-[12px] ${subText} mt-0.5`}>
-              {t('librarySub', {
-                total: libraryTotalCount.toLocaleString(),
-                decks: decks.length,
-              })}
-              {librarySearching ? t('searchingDb') : ''}
-            </p>
+            <div className={`flex items-center flex-wrap gap-x-2 gap-y-0.5 mt-0.5 text-[12px] ${subText}`}>
+              <p>
+                {t('librarySub', {
+                  total: libraryTotalCount.toLocaleString(),
+                  decks: decks.length,
+                })}
+                {librarySearching ? t('searchingDb') : ''}
+              </p>
+              {isAnkiNativeEnv() && (
+                <>
+                  <span aria-hidden="true" className="opacity-35">·</span>
+                  <Tooltip variant="compact" content={t('openNativeBrowserTip')} shortcut="Shift+B" side="bottom">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={() =>
+                        void appActions.openNativeDialog('browser', {
+                          query: librarySearchQuery,
+                          status: filterStatus,
+                          tag: filterTag,
+                          deckId: filterDeckId,
+                          flag: filterFlag,
+                        })
+                      }
+                      aria-label={t('openNativeBrowserBtn')}
+                      className="group inline-flex items-center gap-1 px-1.5 py-0.5 -mx-1.5 rounded-md text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--brand-text)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                    >
+                      <span className="whitespace-nowrap">{t('openNativeBrowserBtn')}</span>
+                      <svg
+                        className="w-3 h-3 opacity-60 group-hover:opacity-100 rtl:-scale-x-100 transition-opacity shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M7 17 17 7" />
+                        <path d="M7 7h10v10" />
+                      </svg>
+                    </button>
+                  </Tooltip>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="flex items-center flex-wrap gap-2.5">
+          <div className="flex items-center gap-2.5 shrink-0">
             <div
-              className={`min-h-9 w-[240px] px-3.5 rounded-xl border flex items-center gap-2 text-[12px] focus-within:border-[var(--brand)] ${cardSurface}`}
+              onMouseDown={(e) => e.stopPropagation()}
+              className={`min-h-9 w-[260px] px-3.5 rounded-xl border flex items-center gap-2 text-[12px] focus-within:border-[var(--brand)] ${cardSurface}`}
             >
               <svg
                 className="w-3.5 h-3.5 text-[#8E8E93] shrink-0"
@@ -1127,58 +1167,6 @@ export const LibraryView: React.FC = () => {
               </svg>
               <span>{librarySelectionMode ? t('multiSelectDone') : t('multiSelectMode')}</span>
             </button>
-
-            <div
-              role="group"
-              aria-label={t('navLibrary')}
-              className={`h-9 p-1 rounded-xl border flex items-center gap-1 ${
-                isDark ? 'bg-[#15161C] border-[#2A2C36]' : 'bg-[#F4F4F6] border-[#E5E5EA]'
-              }`}
-            >
-              <Tooltip variant="compact" content={t('galleryViewBtn')} side="bottom">
-                <button
-                  type="button"
-                  onClick={() => setAppState({ libraryViewMode: 'gallery' })}
-                  className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1 ${
-                    libraryViewMode === 'gallery'
-                      ? isDark
-                        ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] shadow-xs'
-                        : 'bg-white text-[var(--brand-text)] shadow-xs'
-                      : 'text-[#8E8E93] hover:text-[var(--brand-text)]'
-                  }`}
-                  aria-label={t('galleryViewBtn')}
-                  aria-pressed={libraryViewMode === 'gallery'}
-                >
-                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-                    <rect x="3" y="3" width="7" height="7" rx="1" />
-                    <rect x="14" y="3" width="7" height="7" rx="1" />
-                    <rect x="14" y="14" width="7" height="7" rx="1" />
-                    <rect x="3" y="14" width="7" height="7" rx="1" />
-                  </svg>
-                </button>
-              </Tooltip>
-              <Tooltip variant="compact" content={t('tableViewBtn')} side="bottom">
-                <button
-                  type="button"
-                  onClick={() => setAppState({ libraryViewMode: 'table' })}
-                  className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1 ${
-                    libraryViewMode === 'table'
-                      ? isDark
-                        ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] shadow-xs'
-                        : 'bg-white text-[var(--brand-text)] shadow-xs'
-                      : 'text-[#8E8E93] hover:text-[var(--brand-text)]'
-                  }`}
-                  aria-label={t('tableViewBtn')}
-                  aria-pressed={libraryViewMode === 'table'}
-                >
-                  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <line x1="4" y1="6" x2="20" y2="6" />
-                    <line x1="4" y1="12" x2="20" y2="12" />
-                    <line x1="4" y1="18" x2="20" y2="18" />
-                  </svg>
-                </button>
-              </Tooltip>
-            </div>
           </div>
         </header>
 
@@ -1828,7 +1816,7 @@ export const LibraryView: React.FC = () => {
               排序不参与「缩小结果集」，它是与筛选交叉的另一个维度（不改变"看哪些"，只改变"看什么顺序"），
               所以脱离筛选胶囊组：靠右对齐、以极细竖线与筛选区分隔，并用无边框 Ghost 按钮（筛选是带边框胶囊）
               + 弱化小字标签「排序」/ 强化当前值 的排印差异，让层级关系一眼可读。 */}
-          <div className="flex items-center gap-2.5 ms-auto">
+          <div className="flex items-center gap-2 ms-auto">
             {hasNarrowingFilter && (
               <span className={`text-[12px] tabular-nums ${subText}`}>
                 {t('matchedCountText', { n: totalMatchedCount.toLocaleString() })}
@@ -1850,7 +1838,7 @@ export const LibraryView: React.FC = () => {
             {hasNarrowingFilter && (
               <span
                 aria-hidden="true"
-                className={`hidden sm:block w-px h-4 ${isDark ? 'bg-white/[0.12]' : 'bg-black/[0.08]'}`}
+                className="hidden sm:block w-px h-3.5 bg-[var(--border-subtle)]"
               />
             )}
 
@@ -1865,16 +1853,13 @@ export const LibraryView: React.FC = () => {
                   setTagDropdownOpen(false);
                   setDeckDropdownOpen(false);
                 }}
+                aria-label={`${t('sortFilterLabel')}: ${sortLabels[librarySortBy]}`}
                 aria-haspopup="menu"
                 aria-expanded={sortDropdownOpen}
-                className={`h-8 ps-2 pe-2.5 rounded-lg text-[12px] flex items-center gap-1.5 cursor-pointer transition-colors ${
+                className={`h-8 ps-2 pe-2.5 rounded-lg text-[12px] flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
                   sortDropdownOpen
-                    ? isDark
-                      ? 'bg-white/[0.07]'
-                      : 'bg-black/[0.05]'
-                    : isDark
-                    ? 'hover:bg-white/[0.05]'
-                    : 'hover:bg-black/[0.035]'
+                    ? 'bg-[var(--bg-subtle)]'
+                    : 'hover:bg-[var(--bg-subtle)]'
                 }`}
               >
                 <svg
@@ -1896,14 +1881,8 @@ export const LibraryView: React.FC = () => {
                   <path d="m21 8-4-4-4 4" />
                   <path d="M17 4v16" />
                 </svg>
-                <span className="text-[11.5px] text-[var(--text-muted)] tracking-tight">
-                  {t('sortFilterLabel')}
-                </span>
-                <span aria-hidden="true" className="text-[var(--text-muted)] opacity-40 leading-none">
-                  ·
-                </span>
                 <span
-                  className={`font-medium tracking-tight transition-colors ${
+                  className={`font-medium tracking-tight whitespace-nowrap transition-colors ${
                     librarySortBy !== DEFAULT_LIBRARY_SORT
                       ? 'text-[var(--brand-text)]'
                       : 'text-[var(--text-primary)]'
@@ -1954,6 +1933,54 @@ export const LibraryView: React.FC = () => {
                   })}
                 </div>
               )}
+            </div>
+
+            <span aria-hidden="true" className="w-px h-3.5 bg-[var(--border-subtle)]" />
+
+            <div
+              role="group"
+              aria-label={t('navLibrary')}
+              className="h-8 p-0.5 rounded-lg flex items-center gap-0.5 bg-[var(--bg-subtle)]"
+            >
+              <Tooltip variant="compact" content={t('galleryViewBtn')} side="bottom">
+                <button
+                  type="button"
+                  onClick={() => setAppState({ libraryViewMode: 'gallery' })}
+                  className={`w-7 h-7 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1 ${
+                    libraryViewMode === 'gallery'
+                      ? 'bg-[var(--bg-card)] text-[var(--brand-text)] shadow-2xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                  aria-label={t('galleryViewBtn')}
+                  aria-pressed={libraryViewMode === 'gallery'}
+                >
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="7" rx="1" />
+                    <rect x="14" y="3" width="7" height="7" rx="1" />
+                    <rect x="14" y="14" width="7" height="7" rx="1" />
+                    <rect x="3" y="14" width="7" height="7" rx="1" />
+                  </svg>
+                </button>
+              </Tooltip>
+              <Tooltip variant="compact" content={t('tableViewBtn')} side="bottom">
+                <button
+                  type="button"
+                  onClick={() => setAppState({ libraryViewMode: 'table' })}
+                  className={`w-7 h-7 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1 ${
+                    libraryViewMode === 'table'
+                      ? 'bg-[var(--bg-card)] text-[var(--brand-text)] shadow-2xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                  aria-label={t('tableViewBtn')}
+                  aria-pressed={libraryViewMode === 'table'}
+                >
+                  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="4" y1="6" x2="20" y2="6" />
+                    <line x1="4" y1="12" x2="20" y2="12" />
+                    <line x1="4" y1="18" x2="20" y2="18" />
+                  </svg>
+                </button>
+              </Tooltip>
             </div>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import type { AdvancedStatsData } from '../bridge/pycmd';
+import type { AdvancedStatsData, UpcomingReviewPeak } from '../bridge/pycmd';
 
 export interface StatsPeakInfo {
   dayOffset: number;
@@ -154,4 +154,48 @@ export function computeWeeklyDeltaPct(
 ): number | null {
   if (lastWeek <= 0) return null;
   return Math.round(((thisWeek - lastWeek) / lastWeek) * 100);
+}
+
+/** Snaps a forecast day offset (1..7) to CustomStudyModal's `[1, 3, 5, 7, 14]` ahead-day chips. */
+export function snapAheadPresetDays(dayOffset: number): number {
+  if (dayOffset <= 1) return 1;
+  if (dayOffset <= 3) return 3;
+  if (dayOffset <= 5) return 5;
+  return 7;
+}
+
+export function getDismissedDashboardPeakStorageKey(profileName: string): string {
+  return `anki_studio_dismissed_dashboard_peak:${profileName || 'default'}`;
+}
+
+export function readDismissedDashboardPeakDate(profileName: string): string | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    return window.localStorage.getItem(getDismissedDashboardPeakStorageKey(profileName));
+  } catch {
+    return null;
+  }
+}
+
+export function writeDismissedDashboardPeakDate(profileName: string, targetDate: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(getDismissedDashboardPeakStorageKey(profileName), targetDate);
+  } catch {
+    // Ignore storage quota or sandbox restrictions
+  }
+}
+
+export function shouldShowDashboardUpcomingPeak(input: {
+  peak?: UpcomingReviewPeak | null;
+  isSyncPending: boolean;
+  isVacationActive: boolean;
+  hasAvalanche: boolean;
+  dismissedTargetDate: string | null;
+}): boolean {
+  const { peak, isSyncPending, isVacationActive, hasAvalanche, dismissedTargetDate } = input;
+  if (!peak || peak.count < 40 || peak.dayOffset < 1 || !peak.targetDate) return false;
+  if (isSyncPending || isVacationActive || hasAvalanche) return false;
+  if (dismissedTargetDate === peak.targetDate) return false;
+  return true;
 }

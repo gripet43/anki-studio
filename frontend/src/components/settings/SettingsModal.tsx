@@ -50,8 +50,14 @@ import {
   resolveThemeMode,
 } from '../../utils/themeTokens';
 import {
+  CARD_PAPER_STYLES,
+  getCardPaperPalette,
+  type CardPaperStyle,
+} from '../../utils/cardPaperStyle';
+import {
   ANKIWEB_ADDON_URL,
   applySupportPromptOutcome,
+  GITHUB_ISSUES_URL,
   GITHUB_REPO_URL,
   openExternalUrl,
   XIAOHONGSHU_PROFILE_URL,
@@ -190,6 +196,7 @@ export const SettingsModal: React.FC = () => {
     envInfo,
     showShortcutHints,
     showIllustrations,
+    cardPaperStyle,
     showDashboardTips,
     analyticsEnabled,
     answerButtonMode,
@@ -1159,39 +1166,6 @@ export const SettingsModal: React.FC = () => {
                 />
               </article>
 
-              {/* Study Countdowns & Exam Pacing */}
-              {(() => {
-                const allGoals = dashboard.studyGoals?.goals || [];
-                const activeGoalCount = allGoals.filter((g) => !g.archived).length;
-                const activePrimaryGoal = selectPrimaryStudyGoal(allGoals);
-                return (
-                  <article className={`rounded-xl border p-4 flex items-center justify-between gap-4 ${cardSurface}`}>
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="text-[13px] font-semibold settings-heading">
-                        {t('studyGoalSettingsCardTitle')}
-                      </div>
-                      <p className={`text-[11.5px] ${subText} leading-relaxed settings-helper-copy truncate`}>
-                        {activeGoalCount > 0 && activePrimaryGoal
-                          ? t('studyGoalSettingsCardActiveSub', {
-                              count: activeGoalCount,
-                              title: activePrimaryGoal.title,
-                            })
-                          : t('studyGoalSettingsCardEmptySub')}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAppState({ settingsOpen: false });
-                        appActions.openStudyGoalsModal();
-                      }}
-                      className="btn-secondary !h-8 !px-3 !rounded-lg !text-[12px] shrink-0"
-                    >
-                      {t('studyGoalManageBtn')}
-                    </button>
-                  </article>
-                );
-              })()}
             </div>
           )}
 
@@ -1415,6 +1389,124 @@ export const SettingsModal: React.FC = () => {
                       className="anki-switch shrink-0"
                     />
                   </div>
+                </div>
+              </article>
+
+              {/* Card Paper Surface Style */}
+              <article className={`rounded-xl border px-4 py-3.5 space-y-3 ${cardSurface}`}>
+                <div className="text-[13px] font-semibold settings-heading">
+                  {t('settingsCardPaperTitle')}
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label={t('settingsCardPaperTitle')}
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+                >
+                  {(
+                    [
+                      { id: 'clean', labelKey: 'cardPaperCleanLabel', descKey: 'cardPaperCleanDesc' },
+                      { id: 'note', labelKey: 'cardPaperNoteLabel', descKey: 'cardPaperNoteDesc' },
+                      { id: 'cotton', labelKey: 'cardPaperCottonLabel', descKey: 'cardPaperCottonDesc' },
+                      { id: 'grid', labelKey: 'cardPaperGridLabel', descKey: 'cardPaperGridDesc' },
+                    ] as Array<{ id: CardPaperStyle; labelKey: any; descKey: any }>
+                  ).map((item) => {
+                    if (!CARD_PAPER_STYLES.includes(item.id)) return null;
+                    const selected = cardPaperStyle === item.id;
+                    const pal = getCardPaperPalette(accentColor, isDark, item.id);
+                    const isTexturedPaper = item.id === 'note' || item.id === 'cotton';
+                    const topSurfaceStyle: React.CSSProperties =
+                      item.id === 'note'
+                        ? {
+                            backgroundColor: pal.topBg,
+                            borderColor: pal.topBorder,
+                            backgroundSize: '120px 120px',
+                            boxShadow: '0 2px 6px rgba(0,0,0,0.12)',
+                          }
+                        : item.id === 'cotton'
+                        ? {
+                            backgroundColor: pal.topBg,
+                            borderColor: pal.topBorder,
+                            backgroundSize: '110px 110px',
+                            boxShadow: '0 2px 6px rgba(0,0,0,0.12)',
+                          }
+                        : item.id === 'grid'
+                        ? {
+                            backgroundColor: pal.topBg,
+                            borderColor: pal.topBorder,
+                            backgroundImage: isDark
+                              ? 'radial-gradient(circle at 1px 1px, rgba(255,255,255,0.26) 0.85px, transparent 0)'
+                              : 'radial-gradient(circle at 1px 1px, rgba(124,110,90,0.34) 0.85px, transparent 0)',
+                            backgroundSize: '8px 8px',
+                            backgroundPosition: '4px 4px',
+                            boxShadow: '0 2px 6px rgba(0,0,0,0.12)',
+                          }
+                        : {
+                            backgroundColor: pal.topBg,
+                            borderColor: pal.topBorder,
+                            boxShadow: '0 2px 6px rgba(0,0,0,0.12)',
+                          };
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() =>
+                          appActions.updatePreferences({ cardPaperStyle: item.id })
+                        }
+                        style={
+                          selected
+                            ? {
+                                backgroundColor: currentScale.brandSoft,
+                                borderColor: currentScale.brand,
+                                boxShadow: '0 0 0 1px rgba(var(--brand-rgb), 0.22)',
+                              }
+                            : undefined
+                        }
+                        className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 text-center cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
+                          selected
+                            ? 'text-[var(--brand-text)]'
+                            : isDark
+                            ? 'border-[#303240] hover:border-white/25 bg-black/15 text-[var(--text-secondary)]'
+                            : 'border-[#E6E6EC] hover:border-black/20 bg-white hover:bg-[#FAFBFD] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        <div className="relative h-8 w-12">
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-md border"
+                            style={{
+                              backgroundColor: pal.underWarmBg,
+                              borderColor: pal.underWarmBorder,
+                              transform: 'translate(3px, 2px) rotate(5deg)',
+                            }}
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-md border"
+                            style={{
+                              backgroundColor: pal.underCoolBg,
+                              borderColor: pal.underCoolBorder,
+                              transform: 'translate(-2px, 1px) rotate(-4deg)',
+                            }}
+                          />
+                          <span
+                            aria-hidden="true"
+                            className={`absolute inset-0 rounded-md border ${
+                              isTexturedPaper ? pal.surfaceClass : ''
+                            }`}
+                            style={topSurfaceStyle}
+                          />
+                        </div>
+                        <span className="text-[11.5px] font-semibold leading-tight">
+                          {t(item.labelKey)}
+                        </span>
+                        <span className="text-[10px] leading-tight opacity-75">
+                          {t(item.descKey)}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </article>
 
@@ -1755,6 +1847,40 @@ export const SettingsModal: React.FC = () => {
                   className="anki-switch shrink-0"
                 />
               </article>
+
+              {/* Study Countdowns & Exam Pacing */}
+              {(() => {
+                const allGoals = dashboard.studyGoals?.goals || [];
+                const activeGoalCount = allGoals.filter((g) => !g.archived).length;
+                const activePrimaryGoal = selectPrimaryStudyGoal(allGoals);
+                return (
+                  <article className={`rounded-xl border p-4 flex items-center justify-between gap-4 ${cardSurface}`}>
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-[13px] font-semibold settings-heading">
+                        {t('studyGoalSettingsCardTitle')}
+                      </div>
+                      <p className={`text-[11.5px] ${subText} leading-relaxed settings-helper-copy truncate`}>
+                        {activeGoalCount > 0 && activePrimaryGoal
+                          ? t('studyGoalSettingsCardActiveSub', {
+                              count: activeGoalCount,
+                              title: activePrimaryGoal.title,
+                            })
+                          : t('studyGoalSettingsCardEmptySub')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAppState({ settingsOpen: false });
+                        appActions.openStudyGoalsModal();
+                      }}
+                      className="btn-secondary !h-8 !px-3 !rounded-lg !text-[12px] shrink-0"
+                    >
+                      {t('studyGoalManageBtn')}
+                    </button>
+                  </article>
+                );
+              })()}
             </div>
           )}
 
@@ -1840,7 +1966,21 @@ export const SettingsModal: React.FC = () => {
                       </div>
                       <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
                         <dt className={`${subText} truncate`}>{t('quickAddBtn')}</dt>
-                        <dd className="shrink-0"><Keycap>N</Keycap></dd>
+                        <dd className="shrink-0 flex items-center gap-1">
+                          <Keycap>A</Keycap>
+                          <span className="opacity-50">/</span>
+                          <Keycap>N</Keycap>
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('shortcutNavPagesLabel')}</dt>
+                        <dd className="shrink-0 flex items-center gap-1">
+                          <Keycap>B</Keycap>
+                          <span className="opacity-50">/</span>
+                          <Keycap>D</Keycap>
+                          <span className="opacity-50">/</span>
+                          <Keycap>T</Keycap>
+                        </dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
                         <dt className={`${subText} truncate`}>{t('syncNowAction')}</dt>
@@ -1955,9 +2095,31 @@ export const SettingsModal: React.FC = () => {
                       </div>
                       <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
                         <dt className={`${subText} truncate`}>{t('cardInfoTitle')}</dt>
-                        <dd className="shrink-0">
+                        <dd className="shrink-0 flex items-center gap-1">
+                          <Keycap>I</Keycap>
+                          <span className="opacity-50">/</span>
                           <Keycap>{formatShortcut('Cmd + I', envInfo.platform)}</Keycap>
                         </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('shortcutBuryCardNoteLabel')}</dt>
+                        <dd className="shrink-0 flex items-center gap-1">
+                          <Keycap>-</Keycap>
+                          <span className="opacity-50">/</span>
+                          <Keycap>=</Keycap>
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('shortcutSuspendCardNoteLabel')}</dt>
+                        <dd className="shrink-0 flex items-center gap-1">
+                          <Keycap>@</Keycap>
+                          <span className="opacity-50">/</span>
+                          <Keycap>!</Keycap>
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('shortcutDeckOptionsLabel')}</dt>
+                        <dd className="shrink-0"><Keycap>O</Keycap></dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
                         <dt className={`${subText} truncate`}>{t('flagFilterLabel')}</dt>
@@ -2354,6 +2516,99 @@ export const SettingsModal: React.FC = () => {
                 </button>
               </article>
 
+              {/* Single-Point Native Dialog Tools */}
+              <article className={`rounded-xl border p-4 space-y-3 ${cardSurface}`}>
+                <div>
+                  <div className="text-[13px] font-semibold">{t('settingsNativeToolsTitle')}</div>
+                  <div className={`text-[11.5px] ${subText} mt-0.5`}>
+                    {t('settingsNativeToolsSub')}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {(
+                    [
+                      { target: 'preferences' as const, labelKey: 'openNativePrefsBtn' as const },
+                      { target: 'addons' as const, labelKey: 'openNativeAddonsBtn' as const },
+                      { target: 'notetypes' as const, labelKey: 'openNativeNotetypesBtn' as const },
+                      { target: 'browser' as const, labelKey: 'openNativeBrowserBtn' as const },
+                    ]
+                  ).map((tool) => (
+                    <button
+                      key={tool.target}
+                      type="button"
+                      onClick={() => {
+                        setAppState({ settingsOpen: false });
+                        void appActions.openNativeDialog(tool.target);
+                      }}
+                      className="group h-10 px-3 rounded-xl border border-[var(--border-subtle)] bg-transparent hover:bg-[var(--bg-subtle)] hover:border-[var(--brand-border)] text-[12px] font-medium text-[var(--text-primary)] flex items-center justify-between gap-2 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <svg
+                          className="w-3.5 h-3.5 text-[var(--text-secondary)] group-hover:text-[var(--brand-text)] transition-colors shrink-0"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          {tool.target === 'preferences' && (
+                            <>
+                              <path d="M4 21v-7" />
+                              <path d="M4 10V3" />
+                              <path d="M12 21v-9" />
+                              <path d="M12 8V3" />
+                              <path d="M20 21v-5" />
+                              <path d="M20 12V3" />
+                              <path d="M1 14h6" />
+                              <path d="M9 8h6" />
+                              <path d="M17 16h6" />
+                            </>
+                          )}
+                          {tool.target === 'addons' && (
+                            <>
+                              <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                              <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                              <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                              <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                            </>
+                          )}
+                          {tool.target === 'notetypes' && (
+                            <>
+                              <path d="m12 2 9 5-9 5-9-5 9-5Z" />
+                              <path d="m3 12 9 5 9-5" />
+                              <path d="m3 17 9 5 9-5" />
+                            </>
+                          )}
+                          {tool.target === 'browser' && (
+                            <>
+                              <rect x="3" y="4" width="18" height="16" rx="2" />
+                              <path d="M3 10h18" />
+                              <path d="M9 10v10" />
+                            </>
+                          )}
+                        </svg>
+                        <span className="truncate">{t(tool.labelKey)}</span>
+                      </span>
+                      <svg
+                        className="w-3 h-3 opacity-35 group-hover:opacity-100 group-hover:text-[var(--brand-text)] rtl:-scale-x-100 transition-[opacity,color] shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M7 17 17 7" />
+                        <path d="M7 7h10v10" />
+                      </svg>
+                    </button>
+                  ))}
+                </div>
+              </article>
+
               {/* Concise Return Tip */}
               <article className={`rounded-xl border p-4 space-y-1.5 text-[12px] ${cardSurface}`}>
                 <div className="text-[13px] font-semibold text-[var(--brand-text)] flex items-center gap-1.5">
@@ -2535,26 +2790,46 @@ export const SettingsModal: React.FC = () => {
                         </svg>
                       ),
                     },
-                    {
-                      key: 'aboutXiaohongshu' as const,
-                      url: XIAOHONGSHU_PROFILE_URL,
-                      variant: 'neutral' as const,
-                      icon: (
-                        <svg
-                          className="w-3.5 h-3.5 shrink-0 opacity-85"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
-                          <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
-                        </svg>
-                      ),
-                    },
+                    resolvedLang === 'zh-CN' || resolvedLang === 'zh-TW'
+                      ? {
+                          key: 'aboutXiaohongshu' as const,
+                          url: XIAOHONGSHU_PROFILE_URL,
+                          variant: 'neutral' as const,
+                          icon: (
+                            <svg
+                              className="w-3.5 h-3.5 shrink-0 opacity-85"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+                              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+                            </svg>
+                          ),
+                        }
+                      : {
+                          key: 'aboutFeedbackIssues' as const,
+                          url: GITHUB_ISSUES_URL,
+                          variant: 'neutral' as const,
+                          icon: (
+                            <svg
+                              className="w-3.5 h-3.5 shrink-0 opacity-85"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                            </svg>
+                          ),
+                        },
                     {
                       key: 'aboutGithub' as const,
                       url: GITHUB_REPO_URL,

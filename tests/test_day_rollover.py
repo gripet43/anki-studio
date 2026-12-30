@@ -315,7 +315,7 @@ class TestDayRolloverUnit(unittest.TestCase):
         self.assertFalse(res_busy["changed"])
         self.assertTrue(res_busy["skippedDuringSync"])
 
-        # 5. handle_pycmd('sync') skips pre-action vacation/safety reconciliation
+        # 5. handle_pycmd('sync') and window chrome actions skip pre-action vacation/safety reconciliation
         reconcile_calls = {"vacation": 0, "safety": 0}
         router.vacation_service.reconcile_expired_vacation = lambda: reconcile_calls.__setitem__(
             "vacation", reconcile_calls["vacation"] + 1
@@ -327,6 +327,14 @@ class TestDayRolloverUnit(unittest.TestCase):
         reply_raw = router.handle_pycmd('modern_anki:{"action":"sync","data":{}}')
         reply = json.loads(reply_raw or "{}")
         self.assertEqual(reply.get("status"), "success")
+        self.assertEqual(reconcile_calls["vacation"], 0)
+        self.assertEqual(reconcile_calls["safety"], 0)
+
+        chrome_raw = router.handle_pycmd(
+            'modern_anki:{"action":"set_zen_window_chrome","data":{"hidden":true}}'
+        )
+        chrome_reply = json.loads(chrome_raw or "{}")
+        self.assertEqual(chrome_reply.get("status"), "success")
         self.assertEqual(reconcile_calls["vacation"], 0)
         self.assertEqual(reconcile_calls["safety"], 0)
 

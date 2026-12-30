@@ -112,6 +112,7 @@ export const EMPTY_DASHBOARD: DashboardData = {
     hasAvalanche: false,
     suggestedDays: 7,
   },
+  upcomingPeak: null,
   todayStats: {
     completed: 0,
     totalTodayWorkload: 0,

@@ -2597,6 +2597,75 @@ class BridgeRouterAuditTest(unittest.TestCase):
             self.assertEqual(dash["weeklyRhythm"]["days"][0]["label"], expected_mon)
             self.assertTrue(len(DeckService._get_greeting(9, lang_code)) > 0)
 
+    def test_26b_weekly_rhythm_avg_pace_scoped_to_current_week(self):
+        """Weekly rhythm avgSecondsPerCard must strictly reflect this calendar week,
+        never leaking last week's historical 200-card average on Monday morning."""
+        import sqlite3
+        from anki_modern_os.bridge.deck_service import DeckService
+
+        class _SqliteDb:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def all(self, sql, *args):
+                return self._conn.execute(sql, args).fetchall()
+
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute(
+            "CREATE TABLE revlog (id INTEGER, cid INTEGER, usn INTEGER, ease INTEGER, "
+            "ivl INTEGER, lastIvl INTEGER, factor INTEGER, time INTEGER, type INTEGER)"
+        )
+        # Pick a fixed Monday (2026-12-28 04:00 local -> cutoff = 2026-12-29 04:00 local)
+        monday_start = datetime.datetime(2026, 12, 28, 4, 0, 0)
+        monday_ms = int(monday_start.timestamp()) * 1000
+        cutoff_sec = int((monday_start + datetime.timedelta(days=1)).timestamp())
+
+        # Insert last-week reviews (Sunday 2026-12-27): 9.7s each
+        conn.executemany(
+            "INSERT INTO revlog VALUES (?, 1, 0, 3, 1, 0, 2500, ?, 1)",
+            [(monday_ms - 3600_000 + i, 9700) for i in range(5)],
+        )
+        conn.commit()
+
+        fake_col = type("_Col", (), {"db": _SqliteDb(conn)})()
+        svc = DeckService(lambda: fake_col)
+
+        # Case 1: 0 reviews this week -> must be 0.0 (NOT historical 9.7s)
+        empty_week = svc._build_weekly_rhythm(fake_col, cutoff_sec, 9.7, "zh-CN")
+        self.assertEqual(empty_week["avgSecondsPerCard"], 0.0)
+        self.assertEqual(empty_week["longestSessionMinutes"], 0)
+        self.assertTrue(all(d["count"] == 0 for d in empty_week["days"]))
+
+        # Case 2: Add this-week reviews (4000ms, 6000ms, and one 90000ms outlier)
+        conn.executemany(
+            "INSERT INTO revlog VALUES (?, 1, 0, 3, 1, 0, 2500, ?, 1)",
+            [
+                (monday_ms + 1000, 4000),
+                (monday_ms + 2000, 6000),
+                (monday_ms + 3000, 90000),  # >= 60s outlier excluded from avg pace
+            ],
+        )
+        conn.commit()
+        active_week = svc._build_weekly_rhythm(fake_col, cutoff_sec, 9.7, "zh-CN")
+        self.assertEqual(active_week["avgSecondsPerCard"], 5.0)
+        self.assertEqual(active_week["days"][0]["count"], 3)
+        self.assertEqual(active_week["longestSessionMinutes"], 2)  # 100_000ms -> round(1.67) = 2m
+
+    def test_26c_card_paper_style_preference_roundtrip(self):
+        """cardPaperStyle must default to 'note', persist valid values, and sanitize invalid ones."""
+        prefs_default = self._call("get_preferences", {})["data"]
+        self.assertEqual(prefs_default["cardPaperStyle"], "note")
+
+        for valid in ("cotton", "grid", "clean", "note"):
+            save_res = self._call("save_preferences", {"cardPaperStyle": valid})["data"]
+            self.assertEqual(save_res["preferences"]["cardPaperStyle"], valid)
+            dash = self._call("get_dashboard", {})["data"]
+            self.assertEqual(dash["preferences"]["cardPaperStyle"], valid)
+
+        bad_res = self._call("save_preferences", {"cardPaperStyle": "marble"})["data"]
+        self.assertEqual(bad_res["preferences"]["cardPaperStyle"], "note")
+
     def test_27_windows_qa_fixes_no_deprecated_save_and_prefs21_schema(self):
         """Verify Windows QA fixes: no deprecated col.save/reset calls when _backend exists, and valid prefs21.db _global schema."""
         # 1. When col._backend is present (Anki 26 Rust backend), deprecated col.save() and col.sched.reset() must NEVER be called
@@ -5565,41 +5634,58 @@ class BridgeRouterAuditTest(unittest.TestCase):
         )
 
     def test_58_windows_swipe_defaults_and_qt_wheel_phase(self):
-        """Platform-aware default ('auto': macOS ON, Windows/Linux OFF) & explicit user overrides."""
+        """Fresh installs default OFF everywhere; legacy 'auto' preserves macOS ON / Win+Linux OFF."""
         from anki_modern_os.bridge.deck_service import DeckService
 
-        # Direct helper behavior across platforms
-        self.assertTrue(DeckService._resolve_review_swipe_gestures({}, platform="darwin"))
+        default_cfg_path = Path(__file__).resolve().parent.parent / "config.default.json"
+        default_cfg = json.loads(default_cfg_path.read_text(encoding="utf-8"))
+        self.assertIs(default_cfg.get("review_swipe_gestures"), False)
+
+        # Missing / None / empty / False default OFF across all platforms
+        for plat in ("darwin", "win32", "linux"):
+            self.assertFalse(DeckService._resolve_review_swipe_gestures({}, platform=plat))
+            self.assertFalse(
+                DeckService._resolve_review_swipe_gestures(
+                    {"review_swipe_gestures": None}, platform=plat
+                )
+            )
+            self.assertFalse(
+                DeckService._resolve_review_swipe_gestures(
+                    {"review_swipe_gestures": ""}, platform=plat
+                )
+            )
+            self.assertFalse(
+                DeckService._resolve_review_swipe_gestures(
+                    {"review_swipe_gestures": False}, platform=plat
+                )
+            )
+
+        # Legacy "auto" preserves historical pre-1.10 behavior so upgraded macOS users stay ON
         self.assertTrue(
             DeckService._resolve_review_swipe_gestures(
                 {"review_swipe_gestures": "auto"}, platform="darwin"
             )
         )
-        self.assertFalse(DeckService._resolve_review_swipe_gestures({}, platform="win32"))
         self.assertFalse(
             DeckService._resolve_review_swipe_gestures(
                 {"review_swipe_gestures": "auto"}, platform="win32"
             )
         )
-        self.assertFalse(DeckService._resolve_review_swipe_gestures({}, platform="linux"))
         self.assertFalse(
             DeckService._resolve_review_swipe_gestures(
                 {"review_swipe_gestures": "auto"}, platform="linux"
             )
         )
-        # Explicit overrides win regardless of platform
-        self.assertTrue(
-            DeckService._resolve_review_swipe_gestures(
-                {"review_swipe_gestures": True}, platform="win32"
-            )
-        )
-        self.assertFalse(
-            DeckService._resolve_review_swipe_gestures(
-                {"review_swipe_gestures": False}, platform="darwin"
-            )
-        )
 
-        # Router get_preferences / save_preferences roundtrip under mocked sys.platform='win32'
+        # Explicit True overrides win regardless of platform
+        for plat in ("darwin", "win32", "linux"):
+            self.assertTrue(
+                DeckService._resolve_review_swipe_gestures(
+                    {"review_swipe_gestures": True}, platform=plat
+                )
+            )
+
+        # Router get_preferences / save_preferences roundtrip under mocked sys.platform
         self.config_store["review_swipe_gestures"] = "auto"
         with unittest.mock.patch.object(sys, "platform", "win32"):
             self.assertFalse(self._call("get_preferences")["data"]["reviewSwipeGestures"])
@@ -5610,11 +5696,72 @@ class BridgeRouterAuditTest(unittest.TestCase):
             self.assertTrue(saved_on["preferences"]["reviewSwipeGestures"])
             self.assertTrue(self._call("get_preferences")["data"]["reviewSwipeGestures"])
 
-            saved_auto = self._call("save_preferences", {"reviewSwipeGestures": "auto"})["data"]
-            self.assertFalse(saved_auto["preferences"]["reviewSwipeGestures"])
+            saved_reset = self._call("save_preferences", {"reviewSwipeGestures": None})["data"]
+            self.assertFalse(saved_reset["preferences"]["reviewSwipeGestures"])
+            self.assertIs(self.config_store["review_swipe_gestures"], False)
 
+        self.config_store["review_swipe_gestures"] = "auto"
         with unittest.mock.patch.object(sys, "platform", "darwin"):
+            # Upgraded macOS user with legacy "auto" remains ON
             self.assertTrue(self._call("get_preferences")["data"]["reviewSwipeGestures"])
+            self.assertTrue(
+                self._call("get_dashboard")["data"]["preferences"]["reviewSwipeGestures"]
+            )
+            # Turning it OFF explicitly persists as False
+            saved_off = self._call("save_preferences", {"reviewSwipeGestures": False})["data"]
+            self.assertFalse(saved_off["preferences"]["reviewSwipeGestures"])
+            self.assertIs(self.config_store["review_swipe_gestures"], False)
+            self.assertFalse(self._call("get_preferences")["data"]["reviewSwipeGestures"])
+            # None resets to new global default (False)
+            self.config_store["review_swipe_gestures"] = True
+            saved_reset = self._call("save_preferences", {"reviewSwipeGestures": None})["data"]
+            self.assertFalse(saved_reset["preferences"]["reviewSwipeGestures"])
+            self.assertIs(self.config_store["review_swipe_gestures"], False)
+
+    def test_note_scope_suspend_and_bury(self):
+        """scope='note' expands suspend/bury to all sibling cards of the same note."""
+        from anki_modern_os.bridge.edit_service import EditService
+
+        class _StubNote:
+            def __init__(self, cids):
+                self._cids = cids
+            def card_ids(self):
+                return self._cids
+
+        class _StubCard:
+            def __init__(self, nid):
+                self.nid = nid
+
+        class _StubSched:
+            def __init__(self):
+                self.suspended = []
+                self.buried = []
+            def suspend_cards(self, cids):
+                self.suspended.extend(cids)
+            def unsuspend_cards(self, cids):
+                pass
+            def bury_cards(self, cids, manual=True):
+                self.buried.extend(cids)
+            def unbury_cards(self, cids):
+                pass
+
+        import types as _types
+        sched = _StubSched()
+        col = _types.SimpleNamespace(
+            sched=sched,
+            get_card=lambda cid: _StubCard(100),
+            get_note=lambda nid: _StubNote([10, 11, 12]),
+        )
+        svc = EditService(col_getter=lambda: col)
+        res_susp = svc.toggle_suspend_card({"cardId": "10", "suspend": True, "scope": "note"})
+        self.assertEqual(res_susp["scope"], "note")
+        self.assertEqual(res_susp["cardIds"], ["10", "11", "12"])
+        self.assertEqual(sched.suspended, [10, 11, 12])
+
+        res_bury = svc.toggle_bury_card({"cardId": "11", "bury": True, "scope": "note"})
+        self.assertEqual(res_bury["scope"], "note")
+        self.assertEqual(res_bury["cardIds"], ["10", "11", "12"])
+        self.assertEqual(sched.buried, [10, 11, 12])
 
     def test_61_css_head_script_sandbox_and_ciphertext_placeholder(self):
         """GitHub #3: CSS 注入 <script> 必须在沙盒 <head> 执行，且脚本加密卡不把大段 Base64 密文泄露到普通回退与卡片库。"""

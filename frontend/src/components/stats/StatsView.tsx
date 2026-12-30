@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { DeckHealthRow, StatsPeriod } from '../../bridge/pycmd';
+import { isAnkiNativeEnv, type DeckHealthRow, type StatsPeriod } from '../../bridge/pycmd';
 import { translate, type TranslationKey } from '../../i18n/translations';
 import { appActions, showToast, useAppStore } from '../../stores/useAppStore';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
@@ -8,6 +8,7 @@ import {
   buildPrimaryStatsInsight,
   computeWeeklyDeltaPct,
   detectUpcomingForecastPeak,
+  snapAheadPresetDays,
 } from '../../utils/statsInsights';
 import { useChartRovingFocus } from '../../hooks/useChartRovingFocus';
 import { HoverCard } from '../common/HoverCard';
@@ -266,6 +267,7 @@ export const StatsView: React.FC = () => {
     decks,
     statsDeckId,
     statsPeriod,
+    statsFocusSection,
     statsLoading,
     theme,
     systemDark,
@@ -279,6 +281,7 @@ export const StatsView: React.FC = () => {
     syncRevealCards,
   } = useAppStore();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const forecastCardRef = useRef<HTMLDivElement>(null);
   const t = (key: TranslationKey, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
   const isSyncPending = isInitialSyncing || syncing;
@@ -438,18 +441,39 @@ export const StatsView: React.FC = () => {
   const handleInsightAction = useCallback(() => {
     if (!primaryInsight?.actionKind) return;
     if (primaryInsight.actionKind === 'custom_study_ahead') {
-      appActions.openCustomStudyModal('ahead', hasSingleDeck ? statsDeckId : undefined);
+      appActions.openCustomStudyModal(
+        'ahead',
+        hasSingleDeck ? statsDeckId : undefined,
+        undefined,
+        upcomingPeak ? snapAheadPresetDays(upcomingPeak.dayOffset) : undefined
+      );
     } else if (primaryInsight.actionKind === 'deck_options' && hasSingleDeck) {
       appActions.openDeckOptionsFromGoals(statsDeckId);
     } else if (primaryInsight.actionKind === 'library_suspended') {
       openLibraryWithMaturityKey('suspended');
     }
-  }, [primaryInsight, hasSingleDeck, statsDeckId, openLibraryWithMaturityKey]);
+  }, [primaryInsight, hasSingleDeck, statsDeckId, upcomingPeak, openLibraryWithMaturityKey]);
 
   const showSkeleton =
     (isSyncPending || statsLoading) &&
     maturityBreakdown.total === 0 &&
     answerButtons.total === 0;
+
+  useEffect(() => {
+    if (statsFocusSection !== 'forecast' || showSkeleton) return;
+    const node = forecastCardRef.current;
+    if (node && typeof node.scrollIntoView === 'function') {
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      node.scrollIntoView({
+        behavior: prefersReduced ? 'auto' : 'smooth',
+        block: 'center',
+      });
+    }
+    appActions.clearStatsFocusSection();
+  }, [statsFocusSection, showSkeleton]);
   const isPeriodRefreshing = statsLoading && !showSkeleton;
   const periodTransitionClass = isPeriodRefreshing
     ? 'opacity-70 transition-opacity duration-150'
@@ -943,10 +967,43 @@ export const StatsView: React.FC = () => {
           className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 pb-1 select-none cursor-default"
         >
           <div className="flex flex-col min-w-0 flex-1">
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 min-w-0">
               <h1 className="text-[22px] font-bold tracking-tight text-[var(--text-primary)] shrink-0">
                 {t('statsPageTitle')}
               </h1>
+              {isAnkiNativeEnv() && (
+                <>
+                  <span aria-hidden="true" className="w-px h-3.5 bg-[var(--border-subtle)] shrink-0" />
+                  <Tooltip variant="compact" content={t('openNativeStatsTip')} side="bottom">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={() =>
+                        void appActions.openNativeDialog('stats', {
+                          deckId: hasSingleDeck ? statsDeckId : undefined,
+                        })
+                      }
+                      aria-label={t('openNativeStatsBtn')}
+                      className="group inline-flex items-center gap-1 px-1.5 py-0.5 -mx-1 rounded-md text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--brand-text)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                    >
+                      <span className="whitespace-nowrap">{t('openNativeStatsBtn')}</span>
+                      <svg
+                        className="w-3 h-3 opacity-60 group-hover:opacity-100 rtl:-scale-x-100 transition-opacity shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M7 17 17 7" />
+                        <path d="M7 7h10v10" />
+                      </svg>
+                    </button>
+                  </Tooltip>
+                </>
+              )}
               {isSyncPending || statsLoading ? (
                 <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--status-warning-text)] shrink-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--status-warning)] motion-safe:animate-ping" />
@@ -1101,6 +1158,17 @@ export const StatsView: React.FC = () => {
                 })}
               </div>
             </fieldset>
+            {decks.length > 0 && (
+              <StudioSelect
+                value={statsDeckId}
+                options={deckFilterOptions}
+                onChange={(val) => appActions.setStatsDeckFilter(val)}
+                ariaLabel={t('statsDeckFilterAria')}
+                size="md"
+                align="end"
+                className="max-w-[220px]"
+              />
+            )}
             <button
               type="button"
               data-guide-anchor="stats.shareBtn"
@@ -1129,17 +1197,6 @@ export const StatsView: React.FC = () => {
               </svg>
               <span>{t('statsShareBtn')}</span>
             </button>
-            {decks.length > 0 && (
-              <StudioSelect
-                value={statsDeckId}
-                options={deckFilterOptions}
-                onChange={(val) => appActions.setStatsDeckFilter(val)}
-                ariaLabel={t('statsDeckFilterAria')}
-                size="md"
-                align="end"
-                className="max-w-[220px]"
-              />
-            )}
           </div>
         </header>
 
@@ -1408,6 +1465,7 @@ export const StatsView: React.FC = () => {
         <section className="grid grid-cols-12 gap-4">
           {/* 1. 30-Day Review Load Forecast */}
           <div
+            ref={forecastCardRef}
             className={`stats-panel-enter col-span-12 xl:col-span-8 ${cardBase}`}
             style={enterDelay(3)}
           >
@@ -1451,7 +1509,12 @@ export const StatsView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() =>
-                      appActions.openCustomStudyModal('ahead', hasSingleDeck ? statsDeckId : undefined)
+                      appActions.openCustomStudyModal(
+                        'ahead',
+                        hasSingleDeck ? statsDeckId : undefined,
+                        undefined,
+                        snapAheadPresetDays(upcomingPeak.dayOffset)
+                      )
                     }
                     className="btn-ghost !h-6 !px-2 !text-[11px] text-[var(--brand-text)] cursor-pointer"
                   >

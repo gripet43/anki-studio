@@ -6,7 +6,7 @@ export const ONBOARDING_LEGACY_ID = 'legacy';
 /** Open cleanly right after initial sync settles so fresh installs land directly in the welcome canvas. */
 export const ONBOARDING_SETTLE_MS = 180;
 
-export type OnboardingSlideId = 'welcome' | 'atmosphere' | 'rhythm' | 'zen' | 'toolbox';
+export type OnboardingSlideId = 'welcome' | 'atmosphere' | 'rhythm' | 'toolbox';
 
 export interface OnboardingSlide {
   id: OnboardingSlideId;
@@ -29,11 +29,6 @@ export const ONBOARDING_SLIDES: readonly OnboardingSlide[] = [
     id: 'rhythm',
     titleKey: 'onboardingStep2Title',
     descKey: 'onboardingStep2Desc',
-  },
-  {
-    id: 'zen',
-    titleKey: 'onboardingStep3Title',
-    descKey: 'onboardingStep3Desc',
   },
   {
     id: 'toolbox',

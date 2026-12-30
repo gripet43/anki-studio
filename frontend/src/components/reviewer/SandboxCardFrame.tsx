@@ -1709,7 +1709,15 @@ ${preloadScriptTags}
       isRatingDigit ||
       k.toLowerCase() === 'r' ||
       k.toLowerCase() === 'e' ||
-      (!e.metaKey && !e.ctrlKey && !e.altKey && k.toLowerCase() === 's') ||
+      (!e.metaKey && !e.ctrlKey && !e.altKey && (
+        k.toLowerCase() === 's' ||
+        k.toLowerCase() === 'i' ||
+        k.toLowerCase() === 'o' ||
+        k === '-' ||
+        k === '=' ||
+        k === '@' ||
+        k === '!'
+      )) ||
       ((e.metaKey || e.ctrlKey) && (
         (!e.shiftKey && !e.altKey && k.toLowerCase() === 'd') ||
         k.toLowerCase() === 'z' ||

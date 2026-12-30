@@ -233,8 +233,8 @@ Windows 平台运行在 Qt6 WebEngine（Chromium ANGLE D3D11）之上，对 GPU 
 2. **禁止大面积实时模糊与常驻 3D 列表层**：
    - 全站禁止使用 `backdrop-filter: blur(...)` / `backdrop-blur`。
    - 卡片库等大列表在 Windows（`:root[data-platform="win"]`）下禁用常驻 `perspective` / `preserve-3d` / `backface-visibility` 3D 合成层，改用平滑 2D 透明度切换；禅意模式在 Windows 下禁用大面积 `filter: blur(...)` 动画与整屏常驻背景漂移。
-3. **Windows 跳过全屏 `document.startViewTransition()`**：
-   - `utils/viewTransition.ts` 在 Windows 运行时自动跳过 `startViewTransition`（走安全同步/CSS 动效回退），防止 ANGLE D3D11 跨 `<iframe>` / `<dialog>` / Canvas 全屏截帧闪白或黑帧。
+3. **嵌入式 Qt6 WebEngine（全平台含 macOS / Windows / Linux）跳过全屏 `document.startViewTransition()`**：
+   - `utils/viewTransition.ts` 在 Windows 以及内嵌 Anki QtWebEngine（检测 `window.pycmd` 或 `QtWebEngine/` UA）下自动跳过 `document.startViewTransition()`（走安全同步状态更新与纯 CSS 合成层淡入回退，如 `.zen-vt-fallback` / `.theme-switching` / `data-slide-dir`），防止 Windows ANGLE D3D11 闪白/黑帧，以及 macOS Qt 6.11 / Chromium 140 在全屏 Canvas + 原生窗口按钮切换并发时 `startViewTransition` 抓帧死锁导致整窗无响应。
 4. **关窗动画期与同步 `pycmd` 错峰**：
    - 编辑卡片（`saveCardEdits`）、新建卡片（`quickAddCard`）、批量操作（`executeBatchAction`）等关闭浮层或收起菜单后，后台全量刷新（`initFromAnki`）**必须**延迟 ≥ `220ms`（晚于 120ms 离场动画），并携带 `profileGeneration` 防串号守卫，防止同步 `pycmd` 抢占 Qt 主线程导致动画撕裂。
 5. **宿主 WebView 底色与原生刷新隔离**：
@@ -348,6 +348,33 @@ Windows 平台运行在 Qt6 WebEngine（Chromium ANGLE D3D11）之上，对 GPU 
 - **快捷键显示**：统一使用 `formatShortcut(shortcut, platform)` 自动将 `Cmd / Opt` 渲染为 macOS 符号（`⌘ / ⌥`）或 Windows / Linux 标签（`Ctrl / Alt`）。
 - **窗口拖拽区保护**：位于窗口拖拽区域（绑定了 `startWindowDrag` 的标题栏/侧栏头部）内部的可点击按钮，必须加 `onMouseDown={(e) => e.stopPropagation()}`，防止点击被拖拽逻辑吞噬。
 
+### 7.5 界面与发版文案规范（UX Writing Guidelines）
+
+所有用户可见文案（含按钮、设置说明、空态、新手引导与新版亮点）统一遵循**冷静、笃定、克制、零噪音**的现代桌面产品语感（对标 Apple 中文、Things 3、Linear 与微信），同时警惕两个极端：**AI/周报官腔**与**随性口水腔**。
+
+1. **零信息增量即删除（Zero-Noise 原则）**
+   - 凡是任何软件天然如此的常识性补白一律删除（如「随时可以换」「随时切换」「点击即可」「一键操作」「供你自由选择」）。
+   - 删除无事实支撑的空泛赞美（如「更护眼舒心」「极致流畅」「丝滑体验」），只陈述可感知的具体事实。
+2. **正序主谓，克制自然（语序纪律）**
+   - 保持清晰的主谓宾正序，禁止口语化宾语前置倒装（如「调 X、开 Y，现在都能直接用」）与松散的「了」字研发汇报腔（如「顶栏精简了」「修好了……」）。
+   - 避免无意义的连词与四字同义堆叠（如「简洁清晰」「此外，」「同步支持」）。
+3. **语域一致，双向禁词表（Register Discipline）**
+   - **禁止 AI / 研发周报黑话**：`焕新`、`打磨`、`精调`、`赋能`、`全站`、`单点直达`、`避让`、`顺延`、`一键调额`、`温和预判`、`加载骨架`、`无缝协同`。
+   - **禁止随性 / 粗俗 / 廉价口语**：`顺手`、`小毛病`、`硬塞`、`切来切去`、`老快捷键`、`直接用`、`搞定`、`治好了`。
+   - 使用准确、中性的动词（`提供 / 可选 / 打开 / 遵循 / 减少 / 对比 / 应用 / 修复`），保持专业与尊重。
+4. **单页聚焦与篇幅预算（版面纪律）**
+   - 新版亮点 / 引导卡片：**标题 6–11 字**（同一套卡片忌连续重复「A 与 B」对仗公式）；**正文 1–2 句、35–65 字**（两行收束，不把完整 CHANGELOG 塞进弹窗）；不暴露纯底层实现细节（如骨架屏、内部迁移标记）。
+   - 入口路标（`whatsNewWhereLabel` 后）：**纯坐标、≤ 22 字**，不重复「入口」二字，不夹带宣传语（例：`复习顶栏「Aa」· 设置 → 答题设置`）。
+5. **用户视角而非研发自白**
+   - 描述界面现时的清晰状态或用户能完成的事，不以「我们精简了 / 我们优化了」作自我汇报。
+6. **交付前六项自检（Pre-Ship Copy Audit）**
+   - [ ] 删掉任意一个短语后，信息是否真的变少？（若无损则必删）
+   - [ ] 全句是否正序通顺、主语明确，无口语倒装？
+   - [ ] 是否零命中双向禁词表（既无 AI 官腔，也无随性口水词）？
+   - [ ] 同组标题句式是否有变化，未套用统一模板？
+   - [ ] 同一卡片内是否避免了关键词无意义重复（含「入口：…入口」）？
+   - [ ] 默读一遍是否像成熟桌面产品的官方说明，笃定克制？
+
 ---
 
 ## 8. 工程安全与 Anki 生态护栏
@@ -359,6 +386,7 @@ Windows 平台运行在 Qt6 WebEngine（Chromium ANGLE D3D11）之上，对 GPU 
    - 复习模式（`ReviewerView` / `ZenReviewView`）、编辑器实时预览（`CardEditorModal`）与搜索预览（`CommandPaletteModal`）已与移动端 Studio Cards §5.5 全面对齐双轨策略：默认启用 **默认精排模式（Track A，`compatMode: false` / `cardRenderMode: "minimal"`，通过 `render_mode_v2_migrated` 对新老用户执行一次性平滑迁移）**；遇到脚本、`[[type:...]]`、加密字段等复杂卡片自动升级至 **兼容模式（Track B，`<SandboxCardFrame>`）**，用户也可在设置页或复习顶栏 `Aa` 面板随时手动开启/关闭「兼容模式」。
    - **Track A 视觉融合标准化（§5.5）**：`.anki-native-card` 取消深色白纸内框，根背景统一 `transparent`、根字色 `var(--text-primary)` 融入净白/暖纸/深色画布；`build_card_css` 内置子元素颜色分类适配引擎（成对 `background+color` 容器原样保留；未配背景的灰阶极端字自动映射语义色；高饱和学习强调色深色下保色相提亮至 WCAG ≥ 4.6:1；未配字色的纯白包裹层深色下自动剥离为 `transparent` / `var(--bg-subtle)`）。
    - **Track A 优先覆盖（内置选择题组件）**：Anki Studio 内置的单选/多选模板（`Anki Studio Single Choice` `1795790001` 与 `Anki Studio Multiple Choice` `1795790002`）默认绕过全局 `compatMode: true` 沙盒并走 `<McqReviewCard>` 原生 Track A 交互渲染（`.mcq-*` 语义样式与 `.reviewer-cta-recommended` 静止边框高亮，遵守 §5.4 防闪烁与逻辑方向约束），仅当用户在管理面板中把该模板显式加入 `sandboxNoteTypeIds` 时才回退至 Track B 沙盒。
+   - **常规复习纸面材质与实体纸堆（`cardPaperStyle`）**：与移动端 Studio Cards 对齐，通过 [`cardPaperStyle.ts`](../frontend/src/utils/cardPaperStyle.ts) 与 4 张 768×768 无缝纸纹贴图（`frontend/src/assets/paper/`）为常规复习舞台的 Track A 与 MCQ 卡片提供 `clean`（默认（极简纯色））/ `note`（拟真便签，默认四槽位循环）/ `cotton`（棉绒和纸）/ `grid`（点阵手账三槽位循环）四档材质（界面排序 `clean` 居首）、微斜角双层垫纸（`slot(i+1).current === slot(i).next` 确定性无跳色）与径向桌面光晕；浅色便签/棉绒纸自动加深「显示答案」主按钮对比度，Track B 沙盒兼容卡、行内编辑态与禅模式（`ZenReviewView`）严格豁免。设置页「答题设置」与复习顶栏 `Aa` 面板均提供实时缩略色卡切换（不纳入 `Aa` 排版重置条件）。
 3. **笔记数据纯净**：
    - 富文本挖空序列化必须走 `serializeFromWysiwyg` 并保留 `innerHTML`，禁止退回 `textContent`。
    - 编辑器生成的表格内联样式（[`editorTable.ts`](../frontend/src/utils/editorTable.ts)）禁止引用 `isDark`，必须自带独立高对比表头文字色，避免在 Anki 原生白底中不可见。

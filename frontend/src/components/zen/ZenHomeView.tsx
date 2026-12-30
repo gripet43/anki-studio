@@ -39,6 +39,7 @@ export const ZenHomeView: React.FC = () => {
     resolvedLang,
     zenSoundEnabled,
     zenThresholdVisible,
+    zenThresholdExiting,
   } = useAppStore();
 
   const [selectedDeckId, setSelectedDeckId] = useState<string>('all');
@@ -210,11 +211,12 @@ export const ZenHomeView: React.FC = () => {
         isStartingReview ? 'zen-home-shell--starting' : ''
       }`}
     >
-      {/* Quiet courtyard incense — glides smoothly to bottom-right desk position on 开卷 */}
+      {/* Quiet courtyard incense — suspended while covered by the ritual threshold to avoid duplicate Retina canvases */}
       <ZenIncenseCanvas
         mode="ambient"
         lit
         isDark={isDark}
+        suspended={zenThresholdVisible && !zenThresholdExiting}
         glideToReview={isStartingReview}
         className="fixed inset-0 w-full h-full pointer-events-none z-[3]"
       />

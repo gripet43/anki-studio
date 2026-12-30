@@ -13,6 +13,7 @@ import {
   AvatarPresetId,
   callAnki,
   CardFlagColor,
+  CardPaperStyle,
   CustomAvatarConfig,
   CustomStudyBreakdown,
   CustomStudyLibraryFilter,
@@ -28,6 +29,8 @@ import {
   LibraryFacetCounts,
   SelectFilteredCardIdsResponse,
   LibrarySortOption,
+  NativeDialogTarget,
+  OpenNativeDialogResult,
   PickAvatarImageResult,
   RescueReceipt,
   REVIEW_CONTENT_SCALES,
@@ -56,6 +59,7 @@ import {
   DEFAULT_SWIPE_RIGHT_ACTION,
   normalizeReviewSwipeAction,
 } from '../utils/reviewSwipeGesture';
+import { normalizeCardPaperStyle } from '../utils/cardPaperStyle';
 import {
   ActiveGuideTour,
   GUIDE_TOURS,
@@ -72,6 +76,7 @@ export { AVATAR_PRESET_IDS };
 export type {
   AvatarPresetId,
   CardFlagColor,
+  CardPaperStyle,
   CustomAvatarConfig,
   CustomStudyBreakdown,
   CustomStudyLibraryFilter,
@@ -212,6 +217,7 @@ export interface SnoozedCardEntry {
 
 export interface UndoSnapshot {
   cardIndex: number;
+  deckCardIndex?: number;
   card: ReviewCardItem;
   previousQueue: ReviewCardItem[];
   previousDecks: DeckItem[];
@@ -283,6 +289,7 @@ export interface AppState {
   customStudyModalOpen: boolean;
   customStudyInitialPreset: CustomStudyParams['preset'];
   customStudyInitialDeckId: string | null;
+  customStudyInitialDays: number | null;
   customStudyLibraryContext: CustomStudyLibraryContext | null;
   /** 若本次复习来自自定义学习（选卡/筛选/专题），限定学习步回流与暂缓池匹配的卡片 ID 集合；普通牌组复习为 null。 */
   scopedSessionCardIds: string[] | null;
@@ -328,6 +335,8 @@ export interface AppState {
   zenAmbience: ZenAmbienceScene;
   /** 「露地」一息入禅结界过渡是否展示中（可随时点击/按键跳过，减弱动效自动跳过）。 */
   zenThresholdVisible: boolean;
+  /** 焚香结界是否正在淡出交接至禅首页（用于延迟唤醒背景香炉 Canvas，避免进入瞬间双 Retina 画布并发）。 */
+  zenThresholdExiting: boolean;
 
   // Cloud Sync State (Entire Main Interface Scope)
   syncing: boolean;
@@ -373,6 +382,8 @@ export interface AppState {
   reviewLineHeight: ReviewLineHeight;
   /** 学习模式卡片对齐方式（跨端同步）。 */
   reviewTextAlign: ReviewTextAlign;
+  /** 常规学习卡片纸面材质（Track A & 选择题适用）。 */
+  cardPaperStyle: CardPaperStyle;
   /** 学习模式操作栏位置（bottom | side）。 */
   reviewDockPosition: ReviewDockPosition;
   /** 学习页面双指滑动快捷手势开关（默认开启）。 */
@@ -414,6 +425,7 @@ export interface AppState {
   advancedStats: AdvancedStatsData;
   statsDeckId: string;
   statsPeriod: StatsPeriod;
+  statsFocusSection: 'forecast' | null;
   statsLoading: boolean;
   showAllDashboardDecks: boolean;
   collapsedDeckIds: string[];
@@ -428,6 +440,8 @@ export interface AppState {
   // Reviewer & Real Timing
   reviewQueue: ReviewCardItem[];
   currentCardIndex: number;
+  /** 确定性卡片纸堆槽位递增索引（推进 +1、撤销恢复、新会话归零）。 */
+  deckCardIndex: number;
   isCardFlipped: boolean;
   cardShownAtMs: number;
   sessionTotalTimeMs: number;
@@ -591,6 +605,7 @@ const initialState: AppState = {
   customStudyModalOpen: false,
   customStudyInitialPreset: 'mistakes',
   customStudyInitialDeckId: null,
+  customStudyInitialDays: null,
   customStudyLibraryContext: null,
   scopedSessionCardIds: null,
   snoozedCards: {},
@@ -626,6 +641,7 @@ const initialState: AppState = {
   zenAmbienceVolume: 0.5,
   zenAmbience: 'silent',
   zenThresholdVisible: false,
+  zenThresholdExiting: false,
 
   syncing: false,
   isInitialSyncing: true,
@@ -656,8 +672,9 @@ const initialState: AppState = {
   reviewFontFamily: 'default',
   reviewLineHeight: 'normal',
   reviewTextAlign: 'auto',
+  cardPaperStyle: 'note',
   reviewDockPosition: 'bottom',
-  reviewSwipeGestures: initialPlatform === 'mac',
+  reviewSwipeGestures: false,
   reviewSwipeLeftAction: DEFAULT_SWIPE_LEFT_ACTION,
   reviewSwipeRightAction: DEFAULT_SWIPE_RIGHT_ACTION,
   mcqShuffleOptions: true,
@@ -686,6 +703,7 @@ const initialState: AppState = {
   statsDeckId: 'all',
   statsPeriod: '30d',
   statsLoading: false,
+  statsFocusSection: null,
   showAllDashboardDecks: false,
   collapsedDeckIds: [],
   deckOrderIds: [],
@@ -695,6 +713,7 @@ const initialState: AppState = {
 
   reviewQueue: [],
   currentCardIndex: 0,
+  deckCardIndex: 0,
   isCardFlipped: false,
   cardShownAtMs: Date.now(),
   sessionTotalTimeMs: 0,
@@ -1615,6 +1634,7 @@ function buildReviewUndoSnapshot(
 ): UndoSnapshot {
   return {
     cardIndex: cur.currentCardIndex,
+    deckCardIndex: cur.deckCardIndex,
     card,
     previousQueue: [...cur.reviewQueue],
     previousDecks: cur.decks.map((d) => ({ ...d })),
@@ -1895,6 +1915,7 @@ export const appActions = {
               reviewLoadError: null,
               reviewQueue: [],
               currentCardIndex: 0,
+              deckCardIndex: 0,
               isCardFlipped: false,
               inlineEditing: false,
               editingField: null,
@@ -1980,6 +2001,10 @@ export const appActions = {
           ['auto', 'left', 'center'].includes(prefs.reviewTextAlign)
             ? prefs.reviewTextAlign
             : state.reviewTextAlign,
+        cardPaperStyle:
+          prefs?.cardPaperStyle !== undefined
+            ? normalizeCardPaperStyle(prefs.cardPaperStyle)
+            : state.cardPaperStyle,
         reviewDockPosition:
           prefs?.reviewDockPosition === 'side' || prefs?.reviewDockPosition === 'bottom'
             ? prefs.reviewDockPosition
@@ -2469,6 +2494,7 @@ export const appActions = {
     reviewFontFamily?: ReviewFontFamily;
     reviewLineHeight?: ReviewLineHeight;
     reviewTextAlign?: ReviewTextAlign;
+    cardPaperStyle?: CardPaperStyle;
     reviewDockPosition?: ReviewDockPosition;
     reviewSwipeGestures?: boolean;
     reviewSwipeLeftAction?: ReviewSwipeAction;
@@ -2547,6 +2573,9 @@ export const appActions = {
       ...(patch.reviewFontFamily !== undefined ? { reviewFontFamily: patch.reviewFontFamily } : {}),
       ...(patch.reviewLineHeight !== undefined ? { reviewLineHeight: patch.reviewLineHeight } : {}),
       ...(patch.reviewTextAlign !== undefined ? { reviewTextAlign: patch.reviewTextAlign } : {}),
+      ...(patch.cardPaperStyle !== undefined
+        ? { cardPaperStyle: normalizeCardPaperStyle(patch.cardPaperStyle) }
+        : {}),
       ...(patch.reviewDockPosition !== undefined ? { reviewDockPosition: patch.reviewDockPosition } : {}),
       ...(patch.reviewSwipeGestures !== undefined
         ? { reviewSwipeGestures: Boolean(patch.reviewSwipeGestures) }
@@ -2659,6 +2688,7 @@ export const appActions = {
           patch.reviewFontFamily !== undefined ||
           patch.reviewLineHeight !== undefined ||
           patch.reviewTextAlign !== undefined ||
+          patch.cardPaperStyle !== undefined ||
           patch.reviewDockPosition !== undefined ||
           patch.reviewSwipeGestures !== undefined ||
           patch.reviewSwipeLeftAction !== undefined ||
@@ -3567,7 +3597,9 @@ export const appActions = {
     trackAnalytics('feature_use', { feature: 'onboarding_open' });
   },
 
-  completeOnboardingModal() {
+  completeOnboardingModal(
+    source?: 'skip' | 'explore' | 'start_study' | 'import_apkg' | 'create_card' | 'enter'
+  ) {
     setAppState({
       onboardingModalOpen: false,
       onboardingManualOpen: false,
@@ -3583,6 +3615,11 @@ export const appActions = {
       void appActions.updatePreferences(patch);
     }
     trackAnalytics('feature_use', { feature: 'onboarding_complete' });
+    if (source === 'start_study') {
+      trackAnalytics('feature_use', { feature: 'onboarding_start_study' });
+    } else if (source === 'skip') {
+      trackAnalytics('feature_use', { feature: 'onboarding_skip' });
+    }
   },
 
   openQuickGuide(opts?: { tab?: QuickGuideCategoryId; highlightItemId?: string | null }) {
@@ -3930,34 +3967,76 @@ export const appActions = {
   },
 
   async applyStudyGoalDeckLimit(deckId: string, newPerDay: number): Promise<boolean> {
+    return appActions.applyStudyGoalSuggestedLimits([{ deckId, newPerDay }]);
+  },
+
+  async applyStudyGoalSuggestedLimits(
+    deckUpdates: Array<{ deckId: string; newPerDay: number }>
+  ): Promise<boolean> {
+    const dedupedMap = new Map<string, number>();
+    for (const item of deckUpdates) {
+      const id = String(item?.deckId || '').trim();
+      if (!id) continue;
+      const clampedNew = Math.max(0, Math.min(9999, Math.round(Number(item.newPerDay) || 0)));
+      dedupedMap.set(id, clampedNew);
+    }
+    const validUpdates = Array.from(dedupedMap.entries()).map(([deckId, newPerDay]) => ({
+      deckId,
+      newPerDay,
+    }));
+    if (validUpdates.length === 0) return false;
+
     const gen = state.profileGeneration;
-    const clampedNew = Math.max(0, Math.min(9999, Math.round(newPerDay)));
-    if (isAnkiNativeEnv() && /^\d+$/.test(deckId)) {
-      try {
-        const res = await callAnki<{ saved: boolean; error?: string }>('save_deck_options', {
-          deckId,
-          newPerDay: clampedNew,
-          limitScope: 'deck',
-        });
-        if (state.profileGeneration !== gen) return false;
-        if (res?.saved === false) {
-          showToast(res.error || tState('deckOptionsTitle'));
-          return false;
+    if (isAnkiNativeEnv()) {
+      const nativeUpdates = validUpdates.filter((u) => /^\d+$/.test(u.deckId));
+      if (nativeUpdates.length === 0) return false;
+      let succeeded = 0;
+      let firstError = '';
+      for (const update of nativeUpdates) {
+        try {
+          const res = await callAnki<{ saved: boolean; error?: string }>('save_deck_options', {
+            deckId: update.deckId,
+            newPerDay: update.newPerDay,
+            limitScope: 'deck',
+          });
+          if (state.profileGeneration !== gen) return false;
+          if (res?.saved === false) {
+            if (!firstError && res.error) firstError = res.error;
+          } else {
+            succeeded += 1;
+          }
+        } catch (err: any) {
+          if (state.profileGeneration !== gen) return false;
+          if (!firstError && err?.message) firstError = String(err.message);
         }
-        await appActions.initFromAnki(true);
-        if (state.profileGeneration !== gen) return false;
-        trackAnalytics('feature_use', { feature: 'deck_options' });
-        showToast(tState('studyGoalAppliedLimitToast', { n: clampedNew }));
-        return true;
-      } catch (err: any) {
-        if (state.profileGeneration !== gen) return false;
-        showToast(err?.message || tState('deckOptionsTitle'));
+      }
+
+      if (succeeded === 0) {
+        showToast(firstError || tState('deckOptionsTitle'));
         return false;
       }
+
+      await appActions.initFromAnki(true);
+      if (state.profileGeneration !== gen) return false;
+      trackAnalytics('feature_use', { feature: 'deck_options' });
+      if (nativeUpdates.length === 1 && succeeded === 1) {
+        showToast(tState('studyGoalAppliedLimitToast', { n: nativeUpdates[0].newPerDay }));
+      } else if (succeeded === nativeUpdates.length) {
+        showToast(tState('studyGoalAppliedBatchToast', { count: succeeded }));
+      } else {
+        showToast(
+          tState('studyGoalAppliedPartialToast', {
+            applied: succeeded,
+            total: nativeUpdates.length,
+          })
+        );
+      }
+      return succeeded === nativeUpdates.length;
     }
 
     const nextDecks = state.decks.map((d) => {
-      if (d.id !== deckId) return d;
+      const targetNew = dedupedMap.get(d.id);
+      if (targetNew === undefined) return d;
       const baseOpts: DeckOptionsData = d.options || {
         deckId: d.id,
         deckName: d.fullName || d.name,
@@ -3972,7 +4051,7 @@ export const appActions = {
       };
       return {
         ...d,
-        options: { ...baseOpts, newPerDay: clampedNew, hasDeckNewLimit: true },
+        options: { ...baseOpts, newPerDay: targetNew, hasDeckNewLimit: true },
       };
     });
     const currentDrafts = (state.dashboard.studyGoals?.goals || []).map((g) => ({
@@ -3999,8 +4078,21 @@ export const appActions = {
         studyGoals: offlineSnapshot,
       },
     }));
-    showToast(tState('studyGoalAppliedLimitToast', { n: clampedNew }));
+    if (validUpdates.length === 1) {
+      showToast(tState('studyGoalAppliedLimitToast', { n: validUpdates[0].newPerDay }));
+    } else {
+      showToast(tState('studyGoalAppliedBatchToast', { count: validUpdates.length }));
+    }
     return true;
+  },
+
+  openStatsForecast() {
+    setAppState({ statsFocusSection: 'forecast', statsDeckId: 'all' });
+    appActions.setActiveTab('stats');
+  },
+
+  clearStatsFocusSection() {
+    setAppState({ statsFocusSection: null });
   },
 
   openDeckOptionsFromGoals(deckId: string) {
@@ -4081,18 +4173,21 @@ export const appActions = {
   openCustomStudyModal(
     preset: CustomStudyParams['preset'] = 'mistakes',
     deckId?: string,
-    libraryContext?: CustomStudyLibraryContext | null
+    libraryContext?: CustomStudyLibraryContext | null,
+    initialDays?: number | null
   ) {
     setAppState({
       customStudyModalOpen: true,
       customStudyInitialPreset: libraryContext ? 'library' : preset,
       customStudyInitialDeckId: deckId || null,
+      customStudyInitialDays:
+        typeof initialDays === 'number' && initialDays > 0 ? Math.round(initialDays) : null,
       customStudyLibraryContext: libraryContext ?? null,
     });
   },
 
   closeCustomStudyModal() {
-    setAppState({ customStudyModalOpen: false });
+    setAppState({ customStudyModalOpen: false, customStudyInitialDays: null });
   },
 
   /** 从首页/牌组页「自定义学习」弹窗一键接力跳转卡片库并自动进入多选挑卡引导态。 */
@@ -4108,6 +4203,7 @@ export const appActions = {
 
     setAppState({
       customStudyModalOpen: false,
+      customStudyInitialDays: null,
       customStudyLibraryContext: null,
       activeTab: 'library',
       inReviewMode: false,
@@ -4204,6 +4300,7 @@ export const appActions = {
           reviewSessionDayKey: state.dayBoundary?.available ? state.dayBoundary.schedToday : null,
           reviewQueue: res.cards,
           currentCardIndex: 0,
+          deckCardIndex: 0,
           isCardFlipped: false,
           cardShownAtMs: Date.now(),
           sessionStudiedCount: 0,
@@ -4415,6 +4512,7 @@ export const appActions = {
     freezeNewCards?: boolean;
     shiftReviewCards?: boolean;
     freezeStreak?: boolean;
+    respectEasyDays?: boolean;
   }) {
     const reqGen = state.profileGeneration;
     setAppState({
@@ -4716,6 +4814,7 @@ export const appActions = {
     days: number;
     deckId?: string;
     includeTodayDue?: boolean;
+    respectEasyDays?: boolean;
   }) {
     const reqGen = state.profileGeneration;
     setAppState({
@@ -5061,13 +5160,15 @@ export const appActions = {
     });
   },
 
-  async toggleNoteTypeSandbox(notetypeId: string) {
+  async toggleNoteTypeSandbox(notetypeId: string, forceEnabled?: boolean) {
     const cleanId = String(notetypeId || '').trim();
     if (!cleanId) return;
     const exists = state.sandboxNoteTypeIds.includes(cleanId);
-    const nextIds = exists
-      ? state.sandboxNoteTypeIds.filter((id) => id !== cleanId)
-      : [...state.sandboxNoteTypeIds, cleanId];
+    const shouldEnable = typeof forceEnabled === 'boolean' ? forceEnabled : !exists;
+    if (shouldEnable === exists) return;
+    const nextIds = shouldEnable
+      ? [...state.sandboxNoteTypeIds, cleanId]
+      : state.sandboxNoteTypeIds.filter((id) => id !== cleanId);
     setAppState({ sandboxNoteTypeIds: nextIds });
 
     if (isAnkiNativeEnv()) {
@@ -5078,7 +5179,7 @@ export const appActions = {
           sandboxNoteTypeIds?: string[];
         }>('toggle_notetype_sandbox', {
           notetypeId: cleanId,
-          enabled: !exists,
+          enabled: shouldEnable,
         });
         if (reqGen !== state.profileGeneration) return;
         if (res && Array.isArray(res.sandboxNoteTypeIds)) {
@@ -5088,6 +5189,36 @@ export const appActions = {
         }
         trackAnalytics('feature_use', { feature: 'sandbox_compat' });
       } catch {}
+    }
+    showToast(
+      shouldEnable
+        ? tState('compatTemplateEnabledToast')
+        : tState('compatTemplateDisabledToast')
+    );
+  },
+
+  async openNativeDialog(
+    target: NativeDialogTarget,
+    params?: Record<string, unknown>
+  ): Promise<boolean> {
+    if (!isAnkiNativeEnv()) {
+      showToast(tState('openInNativeEditorBtn'));
+      return false;
+    }
+    try {
+      const res = await callAnki<OpenNativeDialogResult>('open_native_dialog', {
+        target,
+        ...(params || {}),
+      });
+      if (res?.opened) {
+        trackAnalytics('feature_use', { feature: 'switch_native' });
+        return true;
+      }
+      showToast(res?.error || tState('operationFailedToast'));
+      return false;
+    } catch (err: any) {
+      showToast(err?.message || tState('operationFailedToast'));
+      return false;
     }
   },
 
@@ -5370,6 +5501,7 @@ export const appActions = {
         reviewSessionDayKey: state.dayBoundary?.available ? state.dayBoundary.schedToday : null,
         reviewQueue: cards,
         currentCardIndex: 0,
+        deckCardIndex: 0,
         isCardFlipped: startOnAnswerSide,
         cardShownAtMs: nowMs,
         sessionStudiedCount: 0,
@@ -5409,6 +5541,7 @@ export const appActions = {
       pendingDayRollover: null,
       reviewSessionDayKey: state.dayBoundary?.available ? state.dayBoundary.schedToday : null,
       currentCardIndex: 0,
+      deckCardIndex: 0,
       isCardFlipped: startOnAnswerSide,
       cardShownAtMs: Date.now(),
       sessionStudiedCount: 0,
@@ -5557,8 +5690,13 @@ export const appActions = {
       audioFiles: cardItem.audioFiles || [],
       frontAudioFiles: cardItem.frontAudioFiles,
       backAudioFiles: cardItem.backAudioFiles,
-      fields: cardItem.fields || { 正面: cardItem.front, 释义: cardItem.back },
-      fieldOrder: cardItem.fields ? Object.keys(cardItem.fields) : ['正面', '释义'],
+      fields: cardItem.fields || {
+        [tState('cardFrontLabel')]: cardItem.front,
+        [tState('cardBackLabel')]: cardItem.back,
+      },
+      fieldOrder: cardItem.fields
+        ? Object.keys(cardItem.fields)
+        : [tState('cardFrontLabel'), tState('cardBackLabel')],
       tags: cardItem.tags,
       reps: cardItem.reps,
       lapses: 0,
@@ -5635,13 +5773,17 @@ export const appActions = {
       frontAudioFiles: cardItem.frontAudioFiles,
       backAudioFiles: cardItem.backAudioFiles,
       fields: cardItem.fields || {
-        正面: cardItem.front,
-        释义: cardItem.back,
-        ...(cardItem.example ? { 例句: cardItem.example } : {}),
+        [tState('cardFrontLabel')]: cardItem.front,
+        [tState('cardBackLabel')]: cardItem.back,
+        ...(cardItem.example ? { [tState('exampleLabel')]: cardItem.example } : {}),
       },
       fieldOrder: cardItem.fields
         ? Object.keys(cardItem.fields)
-        : ['正面', '释义', ...(cardItem.example ? ['例句'] : [])],
+        : [
+            tState('cardFrontLabel'),
+            tState('cardBackLabel'),
+            ...(cardItem.example ? [tState('exampleLabel')] : []),
+          ],
       tags: cardItem.tags,
       reps: cardItem.reps,
       lapses: 0,
@@ -5763,6 +5905,7 @@ export const appActions = {
         zenReturnTab: state.activeTab,
         zenEnteredFromReview: wasInReview,
         zenThresholdVisible: shouldShowThreshold,
+        zenThresholdExiting: false,
         cmdKOpen: false,
         quickAddOpen: false,
         editingCardData: null,
@@ -5772,6 +5915,12 @@ export const appActions = {
         rescueModalOpen: false,
         receiptModalOpen: false,
         customStudyModalOpen: false,
+        quickGuideOpen: false,
+        activeGuideTour: null,
+        studyGoalsModalOpen: false,
+        whatsNewModalOpen: false,
+        onboardingModalOpen: false,
+        supportPromptModalOpen: false,
         inspectorOpen: false,
         scratchpadOpen: false,
         inlineEditing: false,
@@ -5782,18 +5931,42 @@ export const appActions = {
     setZenSfxVolume(state.zenSfxVolume);
     setZenAmbienceVolume(state.zenAmbienceVolume);
     if (state.zenAmbience !== 'silent' && state.zenAmbienceVolume > 0) {
-      setZenAmbienceScene(state.zenAmbience, true);
+      // Defer Web Audio ambience initialization past first paint so CoreAudio / AudioContext
+      // startup never stalls the Workspace -> Zen transition on macOS QtWebEngine.
+      const targetAmbience = state.zenAmbience;
+      const ambienceTimer = setTimeout(() => {
+        if (state.zenMode && state.zenAmbience === targetAmbience && state.zenAmbienceVolume > 0) {
+          setZenAmbienceScene(targetAmbience, true);
+        }
+      }, 120);
+      if (typeof (ambienceTimer as unknown as { unref?: () => void })?.unref === 'function') {
+        (ambienceTimer as unknown as { unref: () => void }).unref();
+      }
     } else {
       stopZenAmbience(0.4);
     }
     if (isAnkiNativeEnv()) {
-      callAnki('set_zen_window_chrome', { hidden: true }).catch(() => {});
+      const chromeTimer = setTimeout(() => {
+        if (state.zenMode) {
+          callAnki('set_zen_window_chrome', { hidden: true }).catch(() => {});
+        }
+      }, 0);
+      if (typeof (chromeTimer as unknown as { unref?: () => void })?.unref === 'function') {
+        (chromeTimer as unknown as { unref: () => void }).unref();
+      }
     }
     // When the interactive incense ceremony is shown, the singing bowl is choreographed to strike
     // at the golden peak after the user lights the incense; when skipping the threshold (reduced motion,
-    // mid-review entry, or repeat same-day entry), strike gently on arrival.
+    // mid-review entry, or repeat same-day entry), strike gently after first paint.
     if (!shouldShowThreshold) {
-      playZenEnterBell(state.zenSoundEnabled);
+      const bellTimer = setTimeout(() => {
+        if (state.zenMode) {
+          playZenEnterBell(state.zenSoundEnabled);
+        }
+      }, 80);
+      if (typeof (bellTimer as unknown as { unref?: () => void })?.unref === 'function') {
+        (bellTimer as unknown as { unref: () => void }).unref();
+      }
     }
     trackAnalytics('feature_use', { feature: 'zen_mode' });
     if (wasInReview) {
@@ -5806,8 +5979,8 @@ export const appActions = {
   },
 
   dismissZenThreshold() {
-    if (state.zenThresholdVisible) {
-      setAppState({ zenThresholdVisible: false });
+    if (state.zenThresholdVisible || state.zenThresholdExiting) {
+      setAppState({ zenThresholdVisible: false, zenThresholdExiting: false });
     }
   },
 
@@ -5879,6 +6052,7 @@ export const appActions = {
             zenMode: false,
             zenEnteredFromReview: false,
             zenThresholdVisible: false,
+            zenThresholdExiting: false,
             optionKeyHeld: false,
           });
         });
@@ -5897,6 +6071,7 @@ export const appActions = {
         zenMode: false,
         zenEnteredFromReview: false,
         zenThresholdVisible: false,
+        zenThresholdExiting: false,
         optionKeyHeld: false,
         activeTab: returnTab,
       });
@@ -5915,6 +6090,7 @@ export const appActions = {
         zenMode: false,
         zenEnteredFromReview: false,
         zenThresholdVisible: false,
+        zenThresholdExiting: false,
         activeTab: returnTab,
         optionKeyHeld: false,
       });
@@ -6257,6 +6433,7 @@ export const appActions = {
       snoozedCards: nextSnoozed,
       reviewQueue: finalQueue,
       currentCardIndex: finalIndex,
+      deckCardIndex: prev.deckCardIndex + 1,
       isSessionComplete: nextIsComplete,
       isCardFlipped: false,
       inlineEditing: false,
@@ -6720,6 +6897,7 @@ export const appActions = {
             : isLastCard
             ? prev.currentCardIndex
             : prev.currentCardIndex + 1,
+        deckCardIndex: rolloverMergedCards !== null ? 0 : prev.deckCardIndex + 1,
         isSessionComplete:
           rolloverMergedCards !== null
             ? rolloverMergedCards.length === 0
@@ -6897,6 +7075,10 @@ export const appActions = {
       reviewQueue: last.previousQueue,
       decks: crossedDay ? prev.decks : last.previousDecks,
       currentCardIndex: last.cardIndex,
+      deckCardIndex:
+        last.deckCardIndex !== undefined
+          ? last.deckCardIndex
+          : Math.max(0, prev.deckCardIndex - 1),
       isSessionComplete: false,
       isCardFlipped: last.wasFlipped ?? true,
       cardShownAtMs: Date.now(),
@@ -6989,6 +7171,7 @@ export const appActions = {
       libraryTotalCount: Math.max(0, prev.libraryTotalCount - 1),
       libraryFilteredCount: Math.max(0, prev.libraryFilteredCount - 1),
       currentCardIndex: nextIdx,
+      deckCardIndex: prev.deckCardIndex + 1,
       isSessionComplete: nextQueue.length === 0,
       isCardFlipped: false,
       inlineEditing: false,
@@ -7003,11 +7186,11 @@ export const appActions = {
     showToast(`${tState('deleteCardBtn')}: ${currentCard.front}`);
   },
 
-  async toggleSuspendCurrentReviewCard() {
+  async toggleSuspendCurrentReviewCard(scope: 'card' | 'note' = 'card') {
     const currentCard = state.reviewQueue[state.currentCardIndex];
     if (!currentCard) return;
 
-    const nextSuspended = !currentCard.suspended;
+    const nextSuspended = scope === 'note' ? true : !currentCard.suspended;
     const snapshot = nextSuspended
       ? buildReviewUndoSnapshot(state, currentCard, {
           wasFlipped: state.isCardFlipped,
@@ -7021,13 +7204,26 @@ export const appActions = {
     }
     const epoch = ++reviewTransitionEpoch;
     const reqGen = state.profileGeneration;
+    let affectedIds = new Set<string>(
+      scope === 'note' && currentCard.noteId
+        ? state.reviewQueue
+            .filter((c) => c.noteId && c.noteId === currentCard.noteId)
+            .map((c) => c.id)
+        : [currentCard.id]
+    );
+    affectedIds.add(currentCard.id);
     if (isAnkiNativeEnv()) {
       try {
-        await callAnki('toggle_suspend', {
+        const res = await callAnki<{ cardIds?: string[] }>('toggle_suspend', {
           cardId: currentCard.id,
           suspend: nextSuspended,
+          scope,
         });
         if (reqGen !== state.profileGeneration) return;
+        if (res && Array.isArray(res.cardIds) && res.cardIds.length > 0) {
+          affectedIds = new Set(res.cardIds.map((id) => String(id)));
+          affectedIds.add(currentCard.id);
+        }
         trackAnalytics('feature_use', { feature: 'card_suspend' });
       } catch (err: any) {
         showToast(err?.message || tState('operationFailedToast'));
@@ -7036,7 +7232,7 @@ export const appActions = {
     }
 
     const nextLib = state.libraryCards.map((c) =>
-      c.id === currentCard.id
+      affectedIds.has(c.id)
         ? {
             ...c,
             suspended: nextSuspended,
@@ -7047,17 +7243,18 @@ export const appActions = {
     );
 
     if (nextSuspended) {
-      const nextQueue = state.reviewQueue.filter((c) => c.id !== currentCard.id);
+      const nextQueue = state.reviewQueue.filter((c) => !affectedIds.has(c.id));
       const nextIdx = Math.min(state.currentCardIndex, Math.max(0, nextQueue.length - 1));
       setAppState((prev) => ({
         undoStack: snapshot ? [...prev.undoStack, snapshot] : prev.undoStack,
         reviewQueue: nextQueue,
         snoozedCards: removeCardsFromSnoozed(
           prev.snoozedCards,
-          (_entry, cid) => cid === currentCard.id
+          (_entry, cid) => affectedIds.has(cid)
         ),
         libraryCards: nextLib,
         currentCardIndex: nextIdx,
+        deckCardIndex: prev.deckCardIndex + 1,
         isSessionComplete: nextQueue.length === 0,
         isCardFlipped: false,
         cardShownAtMs: Date.now(),
@@ -7066,14 +7263,16 @@ export const appActions = {
       if (epoch === reviewTransitionEpoch && state.inReviewMode && !state.isSessionComplete) {
         autoPlayCardSide(state.reviewQueue[state.currentCardIndex], 'front');
       }
-      showToast(`${tState('suspendCardBtn')}: ${currentCard.front}`);
+      showToast(
+        `${tState(scope === 'note' ? 'suspendNoteBtn' : 'suspendCardBtn')}: ${currentCard.front}`
+      );
     } else {
       await appActions.saveInlineCardUpdate({ suspended: false });
       showToast(tState('unsuspendCardBtn'));
     }
   },
 
-  buryCurrentReviewCard: async () => {
+  buryCurrentReviewCard: async (scope: 'card' | 'note' = 'card') => {
     const state = getAppState();
     const currentCard = state.reviewQueue[state.currentCardIndex];
     if (!currentCard) return;
@@ -7088,13 +7287,26 @@ export const appActions = {
     appActions.stopAudio();
     const epoch = ++reviewTransitionEpoch;
     const reqGen = state.profileGeneration;
+    let affectedIds = new Set<string>(
+      scope === 'note' && currentCard.noteId
+        ? state.reviewQueue
+            .filter((c) => c.noteId && c.noteId === currentCard.noteId)
+            .map((c) => c.id)
+        : [currentCard.id]
+    );
+    affectedIds.add(currentCard.id);
     if (isAnkiNativeEnv()) {
       try {
-        await callAnki('toggle_bury', {
+        const res = await callAnki<{ cardIds?: string[] }>('toggle_bury', {
           cardId: currentCard.id,
           bury: true,
+          scope,
         });
         if (reqGen !== getAppState().profileGeneration) return;
+        if (res && Array.isArray(res.cardIds) && res.cardIds.length > 0) {
+          affectedIds = new Set(res.cardIds.map((id) => String(id)));
+          affectedIds.add(currentCard.id);
+        }
         trackAnalytics('feature_use', { feature: 'card_bury' });
       } catch (err: any) {
         showToast(err?.message || tState('operationFailedToast'));
@@ -7103,7 +7315,7 @@ export const appActions = {
     }
 
     const nextLib = state.libraryCards.map((c) =>
-      c.id === currentCard.id
+      affectedIds.has(c.id)
         ? {
             ...c,
             buried: true,
@@ -7113,17 +7325,18 @@ export const appActions = {
         : c
     );
 
-    const nextQueue = state.reviewQueue.filter((c) => c.id !== currentCard.id);
+    const nextQueue = state.reviewQueue.filter((c) => !affectedIds.has(c.id));
     const nextIdx = Math.min(state.currentCardIndex, Math.max(0, nextQueue.length - 1));
     setAppState((prev) => ({
       undoStack: [...prev.undoStack, snapshot],
       reviewQueue: nextQueue,
       snoozedCards: removeCardsFromSnoozed(
         prev.snoozedCards,
-        (_entry, cid) => cid === currentCard.id
+        (_entry, cid) => affectedIds.has(cid)
       ),
       libraryCards: nextLib,
       currentCardIndex: nextIdx,
+      deckCardIndex: prev.deckCardIndex + 1,
       isSessionComplete: nextQueue.length === 0,
       isCardFlipped: false,
       cardShownAtMs: Date.now(),
@@ -7132,7 +7345,9 @@ export const appActions = {
     if (epoch === reviewTransitionEpoch && state.inReviewMode && !state.isSessionComplete) {
       autoPlayCardSide(state.reviewQueue[state.currentCardIndex], 'front');
     }
-    showToast(`${tState('buryCardBtn')}: ${currentCard.front}`);
+    showToast(
+      `${tState(scope === 'note' ? 'buryNoteBtn' : 'buryCardBtn')}: ${currentCard.front}`
+    );
   },
 
   async forgetCurrentReviewCard() {
@@ -7185,6 +7400,7 @@ export const appActions = {
       reviewQueue: nextQueue,
       libraryCards: nextLib,
       currentCardIndex: nextIdx,
+      deckCardIndex: prev.deckCardIndex + 1,
       isSessionComplete: nextQueue.length === 0,
       isCardFlipped: false,
       inlineEditing: false,
@@ -7256,10 +7472,10 @@ export const appActions = {
     }
   },
 
-  enterInlineEdit(field: string = '释义', openInspector = true) {
+  enterInlineEdit(field?: string, openInspector = true) {
     setAppState({
       inlineEditing: true,
-      editingField: field,
+      editingField: field ?? tState('cardBackLabel'),
       inspectorOpen: openInspector,
       isCardFlipped: true,
     });
@@ -7281,9 +7497,9 @@ export const appActions = {
       ? { ...currentCard.fields, ...updates.fields }
       : {
           ...currentCard.fields,
-          ...(updates.front !== undefined ? { 正面: updates.front } : {}),
-          ...(updates.meaning !== undefined ? { 释义: updates.meaning } : {}),
-          ...(updates.example !== undefined ? { 例句: updates.example } : {}),
+          ...(updates.front !== undefined ? { [tState('cardFrontLabel')]: updates.front } : {}),
+          ...(updates.meaning !== undefined ? { [tState('cardBackLabel')]: updates.meaning } : {}),
+          ...(updates.example !== undefined ? { [tState('exampleLabel')]: updates.example } : {}),
         };
 
     const fieldKeys = currentCard.fieldOrder || Object.keys(mergedFields);
@@ -7748,7 +7964,10 @@ export const appActions = {
       backHtml: payload.back || mockFront,
       fields: payload.fields || (isCloze
         ? { Text: payload.front, 'Back Extra': payload.back }
-        : { 正面: payload.front, 释义: payload.back }),
+        : {
+            [tState('cardFrontLabel')]: payload.front,
+            [tState('cardBackLabel')]: payload.back,
+          }),
       tags: effectiveTags,
       mastery: 0,
       stability: 0,
@@ -7772,7 +7991,10 @@ export const appActions = {
         back: payload.front,
         frontHtml: payload.back,
         backHtml: payload.front,
-        fields: { 正面: payload.back, 释义: payload.front },
+        fields: {
+          [tState('cardFrontLabel')]: payload.back,
+          [tState('cardBackLabel')]: payload.front,
+        },
       });
     }
 
@@ -8243,6 +8465,7 @@ export const appActions = {
       receiptModalOpen: false,
       currentRescueReceipt: null,
       customStudyModalOpen: false,
+      customStudyInitialDays: null,
       customStudyLibraryContext: null,
       supportPromptModalOpen: false,
       supportPromptModalTestMode: false,
@@ -8269,6 +8492,9 @@ export const appActions = {
       zenEnteredFromReview: false,
       zenAmbience: 'silent',
       zenThresholdVisible: false,
+      zenThresholdExiting: false,
+      isLoading: true,
+      isInitialSyncing: true,
       syncing: false,
       syncJustFinished: false,
       syncRevealCards: false,
@@ -8284,6 +8510,7 @@ export const appActions = {
       advancedStats: EMPTY_ADVANCED_STATS,
       statsDeckId: 'all',
       statsPeriod: '30d',
+      statsFocusSection: null,
       statsLoading: false,
       showAllDashboardDecks: false,
       collapsedDeckIds: [],
@@ -8291,6 +8518,7 @@ export const appActions = {
       sandboxNoteTypeIds: [],
       reviewQueue: [],
       currentCardIndex: 0,
+      deckCardIndex: 0,
       isCardFlipped: false,
       sessionStudiedCount: 0,
       sessionUniqueCardIds: [],

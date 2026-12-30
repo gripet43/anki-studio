@@ -107,7 +107,9 @@ const READING_SKIP_FIELDS = new Set([
 
 function pickEditorFrontAndBackKeys(
   fieldKeys: string[],
-  allFields: Record<string, string>
+  allFields: Record<string, string>,
+  defaultFront = 'Front',
+  defaultBack = 'Back'
 ): { fKey: string; bKey: string } {
   const fKey =
     fieldKeys.find((k) => FRONT_ALIASES.includes(k) && (allFields[k] || '').trim()) ||
@@ -120,7 +122,7 @@ function pickEditorFrontAndBackKeys(
     ) ||
     fieldKeys.find((k) => !METADATA_SKIP_FIELDS.has(k.trim().toLowerCase())) ||
     fieldKeys[0] ||
-    '正面';
+    defaultFront;
 
   const bKey =
     fieldKeys.find(
@@ -141,7 +143,7 @@ function pickEditorFrontAndBackKeys(
         !READING_SKIP_FIELDS.has(k.trim().toLowerCase())
     ) ||
     fieldKeys.find((k) => k !== fKey) ||
-    '背面';
+    defaultBack;
 
   return { fKey, bKey };
 }
@@ -234,8 +236,8 @@ export const CardEditorModal: React.FC = () => {
   // Fields State
   const [front, setFront] = useState('');
   const [back, setBack] = useState('');
-  const [frontFieldName, setFrontFieldName] = useState<string>('正面');
-  const [backFieldName, setBackFieldName] = useState<string>('背面');
+  const [frontFieldName, setFrontFieldName] = useState<string>(() => t('cardFrontLabel'));
+  const [backFieldName, setBackFieldName] = useState<string>(() => t('cardBackLabel'));
   const [additionalFields, setAdditionalFields] = useState<Record<string, string>>({});
   const [noteFieldOrder, setNoteFieldOrder] = useState<string[]>([]);
   const [allFieldsMap, setAllFieldsMap] = useState<Record<string, string>>({});
@@ -368,7 +370,12 @@ export const CardEditorModal: React.FC = () => {
       const allFields = editingCardData.fields || {};
 
       const fieldKeys = editingCardData.fieldOrder || Object.keys(allFields);
-      const { fKey, bKey } = pickEditorFrontAndBackKeys(fieldKeys, allFields);
+      const { fKey, bKey } = pickEditorFrontAndBackKeys(
+        fieldKeys,
+        allFields,
+        t('cardFrontLabel'),
+        t('cardBackLabel')
+      );
 
       setFrontFieldName(fKey);
       setBackFieldName(bKey);
@@ -439,8 +446,8 @@ export const CardEditorModal: React.FC = () => {
           : availableDecks[0]?.id || '1';
       setSelectedDeckId(preferredDeckId);
       setSelectedPreset('basic');
-      setFrontFieldName('正面');
-      setBackFieldName('背面');
+      setFrontFieldName(t('cardFrontLabel'));
+      setBackFieldName(t('cardBackLabel'));
       setFront('');
       setBack('');
       setMcqQuestionText('');
@@ -953,9 +960,14 @@ export const CardEditorModal: React.FC = () => {
     } else if (customModel && customModel.fields.length >= 1) {
       const dummyFields: Record<string, string> = {};
       for (const f of customModel.fields) dummyFields[f] = '';
-      const { fKey, bKey } = pickEditorFrontAndBackKeys(customModel.fields, dummyFields);
-      setFrontFieldName(fKey || '正面');
-      setBackFieldName(bKey || '背面');
+      const { fKey, bKey } = pickEditorFrontAndBackKeys(
+        customModel.fields,
+        dummyFields,
+        t('cardFrontLabel'),
+        t('cardBackLabel')
+      );
+      setFrontFieldName(fKey || t('cardFrontLabel'));
+      setBackFieldName(bKey || t('cardBackLabel'));
       const extra: Record<string, string> = {};
       for (const fName of customModel.fields) {
         if (fName !== fKey && fName !== bKey) {
@@ -968,8 +980,8 @@ export const CardEditorModal: React.FC = () => {
       setFrontFieldName('Text');
       setBackFieldName('Back Extra');
     } else {
-      setFrontFieldName('正面');
-      setBackFieldName('背面');
+      setFrontFieldName(t('cardFrontLabel'));
+      setBackFieldName(t('cardBackLabel'));
     }
   };
 
@@ -2793,16 +2805,49 @@ export const CardEditorModal: React.FC = () => {
                 </button>
               </Tooltip>
             )}
+            {!isEditMode && isAnkiNativeEnv() && (
+              <>
+                <span aria-hidden="true" className="w-px h-3.5 bg-[var(--border-subtle)] shrink-0" />
+                <Tooltip variant="compact" content={t('openNativeAddTip')} side="top">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      const deckId = selectedDeckId;
+                      appActions.closeCardEditor();
+                      void appActions.openNativeDialog('add', { deckId });
+                    }}
+                    className={`group h-8 px-2 rounded-lg text-[11.5px] font-medium inline-flex items-center gap-1 shrink-0 text-[var(--text-muted)] hover:text-[var(--brand-text)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${submitting ? 'opacity-50 cursor-wait' : ''}`}
+                  >
+                    <span className="whitespace-nowrap">{t('openNativeAddBtn')}</span>
+                    <svg
+                      className="w-3 h-3 opacity-60 group-hover:opacity-100 rtl:-scale-x-100 transition-opacity shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M7 17 17 7" />
+                      <path d="M7 7h10v10" />
+                    </svg>
+                  </button>
+                </Tooltip>
+              </>
+            )}
             {isEditMode && editingCardData && isAnkiNativeEnv() && (
               <Tooltip variant="compact" content={t('openInNativeEditorTip')} side="top">
                 <button
                   type="button"
                   disabled={submitting}
                   onClick={() => void handleOpenInNativeEditor()}
-                  className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--brand-border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] ${submitting ? 'opacity-50 cursor-wait' : ''}`}
+                  className={`group h-8 px-2 -ms-1 rounded-lg text-[11.5px] font-medium inline-flex items-center gap-1 shrink-0 text-[var(--text-muted)] hover:text-[var(--brand-text)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${submitting ? 'opacity-50 cursor-wait' : ''}`}
                 >
+                  <span className="whitespace-nowrap">{t('openInNativeEditorBtn')}</span>
                   <svg
-                    className="w-3.5 h-3.5 opacity-75 shrink-0"
+                    className="w-3 h-3 opacity-60 group-hover:opacity-100 rtl:-scale-x-100 transition-opacity shrink-0"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
@@ -2811,11 +2856,9 @@ export const CardEditorModal: React.FC = () => {
                     strokeLinejoin="round"
                     aria-hidden="true"
                   >
-                    <path d="M15 3h6v6" />
-                    <path d="M10 14 21 3" />
-                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                    <path d="M7 17 17 7" />
+                    <path d="M7 7h10v10" />
                   </svg>
-                  <span className="whitespace-nowrap">{t('openInNativeEditorBtn')}</span>
                 </button>
               </Tooltip>
             )}

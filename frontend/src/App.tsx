@@ -805,7 +805,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      // N: Quick Add Drawer
+      // N or A: Quick Add Drawer (A matches native Anki)
       if (
         !typing &&
         !zenMode &&
@@ -814,10 +814,77 @@ export const App: React.FC = () => {
         !cmdKOpen &&
         !settingsOpen &&
         !hasBlockingOverlayOpen &&
-        e.key.toLowerCase() === 'n'
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key.toLowerCase() === 'n' || e.key.toLowerCase() === 'a')
       ) {
         e.preventDefault();
         appActions.openQuickAdd();
+        return;
+      }
+
+      // B / Shift+B: Card Library / Native Browser
+      if (
+        !typing &&
+        !zenMode &&
+        !inReviewMode &&
+        !inlineEditing &&
+        !cmdKOpen &&
+        !settingsOpen &&
+        !hasBlockingOverlayOpen &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'b'
+      ) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          void appActions.openNativeDialog('browser');
+        } else {
+          appActions.setActiveTab('library');
+        }
+        return;
+      }
+
+      // D: Decks view (matches native Anki)
+      if (
+        !typing &&
+        !zenMode &&
+        !inReviewMode &&
+        !inlineEditing &&
+        !cmdKOpen &&
+        !settingsOpen &&
+        !hasBlockingOverlayOpen &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'd'
+      ) {
+        e.preventDefault();
+        appActions.setActiveTab('decks');
+        return;
+      }
+
+      // T: Statistics view (matches native Anki)
+      if (
+        !typing &&
+        !zenMode &&
+        !inReviewMode &&
+        !inlineEditing &&
+        !cmdKOpen &&
+        !settingsOpen &&
+        !hasBlockingOverlayOpen &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 't'
+      ) {
+        e.preventDefault();
+        appActions.setActiveTab('stats');
         return;
       }
 

@@ -227,6 +227,55 @@ export function hasGoalPacingWarning(goal: Pick<StudyGoalItem, 'pacing'>): boole
 }
 
 /**
+ * Returns bound decks with unseen new cards whose suggested daily rate is strictly higher
+ * than the current limit. Goal-level one-click adopt only raises behind decks so it never
+ * silently throttles decks the user intentionally studies faster.
+ */
+export function getGoalBehindAdjustableDecks(goal: StudyGoalItem): StudyGoalDeckPacing[] {
+  if (goal.daysLeft <= 0 || !goal.pacing?.hasBoundDecks) return [];
+  return goal.pacing.decks.filter(
+    (d) => d.unseenNew > 0 && d.suggestedNewPerDay > d.currentNewPerDay
+  );
+}
+
+export interface ActiveStudyGoalsSummary {
+  overviewGoals: StudyGoalItem[];
+  activeGoals: StudyGoalItem[];
+  primary: StudyGoalItem | null;
+  secondaryGoals: StudyGoalItem[];
+  warningGoals: StudyGoalItem[];
+  totalActiveCount: number;
+  extraCount: number;
+  hasAnyWarning: boolean;
+}
+
+export function summarizeActiveStudyGoals(
+  goals: StudyGoalItem[] | undefined | null
+): ActiveStudyGoalsSummary {
+  const { primaryGoal, overviewGoals } = partitionStudyGoals(goals);
+  const warningGoals = overviewGoals.filter((g) => hasGoalPacingWarning(g));
+  const secondaryGoals = overviewGoals
+    .filter((g) => g.id !== primaryGoal?.id)
+    .sort((a, b) => {
+      const aWarn = hasGoalPacingWarning(a);
+      const bWarn = hasGoalPacingWarning(b);
+      if (aWarn !== bWarn) return aWarn ? -1 : 1;
+      return 0;
+    });
+
+  return {
+    overviewGoals,
+    activeGoals: overviewGoals,
+    primary: primaryGoal,
+    secondaryGoals,
+    warningGoals,
+    totalActiveCount: overviewGoals.length,
+    extraCount: Math.max(0, overviewGoals.length - 1),
+    hasAnyWarning: warningGoals.length > 0,
+  };
+}
+
+/**
  * Computes descendant-deduplicated minimal deck IDs matching backend `_dedupe_bound_root_decks`.
  */
 export function dedupeSelectedDeckIds(deckIds: string[], decks: DeckItem[]): string[] {

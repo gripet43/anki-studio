@@ -221,9 +221,13 @@ export const ZenReviewView: React.FC = () => {
     finalizeMcqSubmission(mcqSelectedIndices);
   }, [isMcqCard, currentCard, mcqSubmitted, mcqSelectedIndices, finalizeMcqSubmission]);
 
+  const isNoteTypeSandboxed = Boolean(
+    currentCard?.notetypeId && sandboxNoteTypeIds.includes(String(currentCard.notetypeId))
+  );
+
   useEffect(() => {
     if (isMcqCard) return;
-    if (!currentCard || (!compatMode && !currentCard.needsSandbox)) return;
+    if (!currentCard || (!compatMode && !currentCard.needsSandbox && !isNoteTypeSandboxed)) return;
     if (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml) {
       prefetchSandboxKatexFontCss();
     }
@@ -231,7 +235,7 @@ export const ZenReviewView: React.FC = () => {
     if (nextCard?.sandboxFonts?.length) {
       prefetchSandboxFonts(nextCard.sandboxFonts);
     }
-  }, [currentCard, currentCardIndex, reviewQueue, compatMode]);
+  }, [currentCard, currentCardIndex, reviewQueue, compatMode, isNoteTypeSandboxed]);
 
   const isDissolvingCard = Boolean(
     dissolvingCardKey && dissolvingCardKey === cardInstanceKey
@@ -371,9 +375,17 @@ export const ZenReviewView: React.FC = () => {
 
   useEffect(() => {
     mountedRef.current = true;
-    prewarmZenAudio(zenSoundEnabled);
+    const prewarmTimer =
+      typeof window !== 'undefined' && zenSoundEnabled
+        ? window.setTimeout(() => {
+            if (mountedRef.current) {
+              prewarmZenAudio(true);
+            }
+          }, 260)
+        : null;
     return () => {
       mountedRef.current = false;
+      if (prewarmTimer !== null) window.clearTimeout(prewarmTimer);
       dissolveAttemptSeqRef.current += 1;
       answerInFlightRef.current = false;
       if (idleCursorTimerRef.current) clearTimeout(idleCursorTimerRef.current);
@@ -915,7 +927,7 @@ export const ZenReviewView: React.FC = () => {
   const isSandboxCard =
     !isMcqCard &&
     Boolean(
-      (compatMode || currentCard.needsSandbox) &&
+      (compatMode || currentCard.needsSandbox || isNoteTypeSandboxed) &&
         (currentCard.sandboxFrontHtml || currentCard.sandboxBackHtml)
     );
   const combinedCardMarkup = [

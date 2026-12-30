@@ -241,8 +241,21 @@ export interface VacationState {
   freezeNewCards: boolean;
   frozenDates: string[];
   shiftedCardCount?: number;
+  easyDaysApplied?: boolean;
+  easyDaysAdjustedCount?: number;
   createdAt?: string;
   pendingLimitRestore?: VacationPendingLimitRestore | null;
+}
+
+export interface EasyDaysSummary {
+  enabled: boolean;
+  hasMinimumDays: boolean;
+  hasReducedDays: boolean;
+  minimumWeekdays: number[];
+  reducedWeekdays: number[];
+  presetCount: number;
+  mixedPresets: boolean;
+  effectiveWeights?: number[] | null;
 }
 
 export interface BacklogStatus {
@@ -268,6 +281,7 @@ export interface RescueDayDistribution {
   date: string;
   dateLabel: string;
   count: number;
+  easyDayLevel?: 'normal' | 'reduced' | 'minimum';
 }
 
 export interface VacationHistoryItem {
@@ -278,6 +292,8 @@ export interface VacationHistoryItem {
   reason: string;
   status: 'active' | 'completed' | 'ended_early' | 'cancelled';
   shiftedCardCount?: number;
+  easyDaysApplied?: boolean;
+  easyDaysAdjustedCount?: number;
   createdAt?: string;
   endedAt?: string;
   cancelledAt?: string;
@@ -292,6 +308,9 @@ export interface RescueReceipt {
   rescheduledCount: number;
   mode: 'amortize' | 'shift';
   days: number;
+  effectiveDays?: number;
+  easyDaysApplied?: boolean;
+  easyDaysSkippedMinDays?: number;
   dayDistribution: RescueDayDistribution[];
   cardSamples: RescueCardSample[];
   canUndo: boolean;
@@ -449,6 +468,7 @@ export const REVIEW_CONTENT_SCALES: readonly ReviewContentScale[] = [70, 80, 90,
 export type ReviewFontFamily = 'default' | 'sans' | 'serif' | 'mono';
 export type ReviewLineHeight = 'compact' | 'normal' | 'relaxed';
 export type ReviewTextAlign = 'auto' | 'left' | 'center';
+export type CardPaperStyle = 'note' | 'cotton' | 'grid' | 'clean';
 
 export const AVATAR_PRESET_IDS = [
   'book',
@@ -522,6 +542,8 @@ export interface UserPreferences {
   reviewLineHeight?: ReviewLineHeight;
   /** 学习模式卡片对齐方式（跨端同步）。 */
   reviewTextAlign?: ReviewTextAlign;
+  /** 常规学习卡片纸面材质（Track A & 选择题适用，兼容沙盒与禅模式豁免）。 */
+  cardPaperStyle?: CardPaperStyle;
   /** 学习模式操作栏位置：'bottom'（底部，默认）或 'side'（右侧栏）。 */
   reviewDockPosition?: ReviewDockPosition;
   /** 学习页面双指滑动手势开关（左右滑评分 / 下拉翻面），默认开启。 */
@@ -671,6 +693,14 @@ export interface StartupSyncState {
   completedAt: number;
 }
 
+export interface UpcomingReviewPeak {
+  dayOffset: number;
+  targetDate: string;
+  count: number;
+  avg7d: number;
+  dailyLoad: number;
+}
+
 export interface DashboardData {
   userName: string;
   profileName?: string;
@@ -685,6 +715,8 @@ export interface DashboardData {
   preferences?: UserPreferences;
   vacation?: VacationState;
   backlog?: BacklogStatus;
+  easyDays?: EasyDaysSummary;
+  upcomingPeak?: UpcomingReviewPeak | null;
   todayStats: {
     completed: number;
     totalTodayWorkload?: number;
@@ -732,6 +764,21 @@ export interface DashboardData {
   lastRescueReceipt?: RescueReceipt | null;
   vacationHistory?: VacationHistoryItem[];
   rescueHistory?: RescueReceipt[];
+}
+
+export type NativeDialogTarget =
+  | 'browser'
+  | 'deck_options'
+  | 'stats'
+  | 'add'
+  | 'preferences'
+  | 'addons'
+  | 'notetypes';
+
+export interface OpenNativeDialogResult {
+  opened: boolean;
+  target: NativeDialogTarget;
+  error?: string;
 }
 
 export interface ReviewHistoryEntry {
@@ -808,6 +855,9 @@ export interface ReviewCardItem {
   history: ReviewHistoryEntry[];
   /** 选择题结构化元数据（单选/多选模板由 Track A 原生交互组件渲染）。 */
   mcq?: McqCardData;
+  /** 后端高置信度提示：当前 Track A 卡片包含脚本/交互元素或渲染为空，建议切兼容沙盒。 */
+  compatSuggested?: boolean;
+  compatSuggestReason?: 'script' | 'interactive' | 'empty_render' | '';
 }
 
 export interface McqOptionItem {
@@ -1036,6 +1086,7 @@ const NO_TIMEOUT_ACTIONS = new Set([
   'undo_rescue',
   'save_share_card_png',
   'export_ai_card_skill',
+  'open_native_dialog',
 ]);
 
 export function isAnkiNativeEnv(): boolean {

@@ -11,6 +11,7 @@ import { Tooltip } from '../common/Tooltip';
 export const Sidebar: React.FC = () => {
   const {
     activeTab,
+    isInitialSyncing,
     decks,
     filterDeckId,
     collapsedDeckIds,
@@ -191,6 +192,7 @@ export const Sidebar: React.FC = () => {
     },
   ];
 
+  const isProfileLoading = isInitialSyncing && !dashboard.userName;
   const userDisplay = dashboard.userName || t('defaultUser');
   const hasDueDecks = decks.some((d) => d.dueReview + d.dueNew > 0);
   const footerTooltipSide = sidebarCollapsed ? 'right' : 'top';
@@ -199,7 +201,7 @@ export const Sidebar: React.FC = () => {
     <Tooltip
       variant="compact"
       content={
-        sidebarCollapsed
+        sidebarCollapsed && !isProfileLoading
           ? `${userDisplay} · ${t('openSettingsTooltip')}`
           : t('openSettingsTooltip')
       }
@@ -207,7 +209,8 @@ export const Sidebar: React.FC = () => {
     >
       <button
         type="button"
-        aria-label={sidebarCollapsed ? t('openSettingsTooltip') : undefined}
+        aria-label={sidebarCollapsed || isProfileLoading ? t('openSettingsTooltip') : undefined}
+        aria-busy={isProfileLoading || undefined}
         aria-haspopup="dialog"
         aria-expanded={settingsOpen}
         data-open={settingsOpen ? 'true' : undefined}
@@ -226,19 +229,38 @@ export const Sidebar: React.FC = () => {
               }`
         }
       >
-        <UserAvatar
-          avatar={customAvatar}
-          displayName={userDisplay}
-          size="sm"
-          brandHex={brandHex}
-          accentColor={accentColor}
-          isDark={isDark}
-          className="shadow-xs transition-colors duration-200 shrink-0"
-        />
-        {!sidebarCollapsed && (
-          <span className="studio-sidebar-reveal text-[13px] font-medium leading-tight truncate text-start">
-            {userDisplay}
-          </span>
+        {isProfileLoading ? (
+          <>
+            <span
+              aria-hidden="true"
+              data-profile-skeleton="avatar"
+              className="block w-8 h-8 rounded-full animate-skeleton-shimmer shrink-0"
+            />
+            {!sidebarCollapsed && (
+              <span
+                aria-hidden="true"
+                data-profile-skeleton="name"
+                className="studio-sidebar-reveal block h-3.5 w-14 max-w-full rounded-md animate-skeleton-shimmer"
+              />
+            )}
+          </>
+        ) : (
+          <>
+            <UserAvatar
+              avatar={customAvatar}
+              displayName={userDisplay}
+              size="sm"
+              brandHex={brandHex}
+              accentColor={accentColor}
+              isDark={isDark}
+              className="shadow-xs transition-colors duration-200 shrink-0"
+            />
+            {!sidebarCollapsed && (
+              <span className="studio-sidebar-reveal text-[13px] font-medium leading-tight truncate text-start">
+                {userDisplay}
+              </span>
+            )}
+          </>
         )}
       </button>
     </Tooltip>

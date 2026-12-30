@@ -37,7 +37,7 @@ function makeEnv(extra = {}) {
     batches,
     ...extra,
     DB: {
-      prepare: (sql) => ({ bind: (...args) => ({ sql, args }) }),
+      prepare: (sql) => ({ sql, args: [], bind: (...args) => ({ sql, args }) }),
       batch: async (stmts) => {
         batches.push(stmts);
         if (typeof extra.onBatch === "function") {
@@ -123,7 +123,15 @@ check("GET 仍返回 404", get.status === 404, `status=${get.status}`);
 const dashEnv = makeEnv();
 const dashRes = await worker.fetch(new Request("https://example.workers.dev/dashboard"), dashEnv);
 const dashHtml = await dashRes.text();
-check("/dashboard 返回 200 HTML 且不触达 D1", dashRes.status === 200 && dashRes.headers.get("content-type")?.includes("text/html") && dashEnv.batches.length === 0);
+check(
+  "/dashboard 返回 200 HTML、安全响应头与 color-scheme 且不触达 D1",
+  dashRes.status === 200 &&
+    dashRes.headers.get("content-type")?.includes("text/html") &&
+    Boolean(dashRes.headers.get("content-security-policy")) &&
+    dashRes.headers.get("x-content-type-options") === "nosniff" &&
+    dashHtml.includes('name="color-scheme"') &&
+    dashEnv.batches.length === 0
+);
 const scriptMatch = dashHtml.match(/<script>([\s\S]*?)<\/script>/);
 let scriptSyntaxOk = false;
 if (scriptMatch) {
@@ -151,108 +159,176 @@ check("缺密钥或错密钥访问 /v1/stats 返回 401 且不查 D1", noTokenRe
 const nowTs = Math.trunc(Date.now() / 1000);
 const statsEnv = makeEnv({
   DASHBOARD_TOKEN: "secret-123",
-  onBatch: () => [
-    {
-      results: [
+  onBatch: (stmts) => {
+    const eventsResults = [
+      // Exact duplicate of the first review_session row (should be deduped)
+      {
+        ts: nowTs - 60,
+        install_id: "11111111111111111111111111111111",
+        event: "review_session",
+        version: "1.10.0",
+        os: "darwin",
+        anki_version: "26.11",
+        locale: "zh-CN",
+        tz_offset: 8,
+        country: "CN",
+        colo: "HKG",
+        props: JSON.stringify({ cards_bucket: "21-50" }),
+      },
+      {
+        ts: nowTs - 60,
+        install_id: "11111111111111111111111111111111",
+        event: "review_session",
+        version: "1.10.0",
+        os: "darwin",
+        anki_version: "26.11",
+        locale: "zh-CN",
+        tz_offset: 8,
+        country: "CN",
+        colo: "HKG",
+        props: JSON.stringify({ cards_bucket: "21-50" }),
+      },
+      // Older version/country for 11111111 within range (should NOT double-count version or country)
+      {
+        ts: nowTs - 150,
+        install_id: "11111111111111111111111111111111",
+        event: "daily_active",
+        version: "1.8.4",
+        os: "darwin",
+        anki_version: "26.9.4",
+        locale: "auto",
+        tz_offset: 8,
+        country: "US",
+        colo: "HKG",
+        props: JSON.stringify({
+          accent_color: "indigo",
+          theme: "auto",
+          show_illustrations: true,
+          review_dock_position: "bottom",
+          answer_button_mode: "binary",
+        }),
+      },
+      // 11111111 installed 2 days ago and returned yesterday -> counts as completed D1 retained
+      {
+        ts: nowTs - 86400,
+        install_id: "11111111111111111111111111111111",
+        event: "app_open",
+        version: "1.8.4",
+        os: "darwin",
+        anki_version: "26.9.4",
+        locale: "zh-CN",
+        tz_offset: 8,
+        country: "CN",
+        colo: "HKG",
+        props: null,
+      },
+      {
+        ts: nowTs - 2 * 86400,
+        install_id: "11111111111111111111111111111111",
+        event: "feature_use",
+        version: "1.8.4",
+        os: "darwin",
+        anki_version: "26.9.4",
+        locale: "zh-CN",
+        tz_offset: 8,
+        country: "CN",
+        colo: "HKG",
+        props: JSON.stringify({ feature: "onboarding_complete" }),
+      },
+      {
+        ts: nowTs - 120,
+        install_id: "22222222222222222222222222222222",
+        event: "daily_active",
+        version: "1.10.0",
+        os: "windows",
+        anki_version: "26.11",
+        locale: "zh-CN",
+        tz_offset: 8,
+        country: "JP",
+        colo: "NRT",
+        props: JSON.stringify({
+          accent_color: "emerald",
+          theme: "dark",
+          show_illustrations: false,
+          review_dock_position: "side",
+          answer_button_mode: "four",
+        }),
+      },
+      {
+        ts: nowTs - 3600,
+        install_id: "22222222222222222222222222222222",
+        event: "daily_active",
+        version: "1.8.4",
+        os: "windows",
+        anki_version: "26.9.4",
+        locale: "zh-CN",
+        tz_offset: 8,
+        country: "CN",
+        colo: "SIN",
+        props: JSON.stringify({
+          accent_color: "rose",
+          theme: "light",
+          show_illustrations: true,
+          review_dock_position: "bottom",
+          answer_button_mode: "binary",
+        }),
+      },
+      // 33333333 installed 8 days ago and returned yesterday (day+7) -> counts in completed D7 cohort
+      {
+        ts: nowTs - 86400,
+        install_id: "33333333333333333333333333333333",
+        event: "app_open",
+        version: "1.9.6",
+        os: "linux",
+        anki_version: "26.11",
+        locale: "en",
+        tz_offset: 0,
+        country: "DE",
+        colo: "FRA",
+        props: null,
+      },
+      {
+        ts: nowTs - 8 * 86400,
+        install_id: "33333333333333333333333333333333",
+        event: "app_open",
+        version: "1.9.6",
+        os: "linux",
+        anki_version: "26.11",
+        locale: "en",
+        tz_offset: 0,
+        country: "DE",
+        colo: "FRA",
+        props: null,
+      },
+      // Excluded test device
+      {
+        ts: nowTs - 30,
+        install_id: "d31d6419111111111111111111111111",
+        event: "app_open",
+        version: "1.6.13",
+        os: "darwin",
+        anki_version: "26.9.4",
+        locale: "zh-CN",
+        tz_offset: 8,
+        country: "US",
+        colo: "SJC",
+        props: null,
+      },
+    ];
+    if (stmts.length === 2) {
+      return [
         {
-          ts: nowTs - 60,
-          install_id: "11111111111111111111111111111111",
-          event: "review_session",
-          version: "1.6.13",
-          os: "darwin",
-          anki_version: "26.9.4",
-          locale: "zh-CN",
-          tz_offset: 8,
-          country: "CN",
-          colo: "HKG",
-          props: JSON.stringify({ cards_bucket: "21-50" }),
+          results: [
+            { install_id: "11111111111111111111111111111111", first_ts: nowTs - 2 * 86400, last_ts: nowTs - 60, props: null },
+            { install_id: "22222222222222222222222222222222", first_ts: nowTs - 3600, last_ts: nowTs - 120, props: null },
+            { install_id: "33333333333333333333333333333333", first_ts: nowTs - 8 * 86400, last_ts: nowTs - 86400, props: null },
+          ],
         },
-        {
-          ts: nowTs - 86400,
-          install_id: "11111111111111111111111111111111",
-          event: "app_open",
-          version: "1.6.13",
-          os: "darwin",
-          anki_version: "26.9.4",
-          locale: "zh-CN",
-          tz_offset: 8,
-          country: "CN",
-          colo: "HKG",
-          props: null,
-        },
-        {
-          ts: nowTs - 120,
-          install_id: "22222222222222222222222222222222",
-          event: "daily_active",
-          version: "1.8.4",
-          os: "windows",
-          anki_version: "26.9.4",
-          locale: "zh-CN",
-          tz_offset: 8,
-          country: "CN",
-          colo: "SIN",
-          props: JSON.stringify({
-            accent_color: "emerald",
-            theme: "dark",
-            show_illustrations: false,
-            review_dock_position: "side",
-            answer_button_mode: "four",
-          }),
-        },
-        {
-          ts: nowTs - 3600,
-          install_id: "22222222222222222222222222222222",
-          event: "daily_active",
-          version: "1.8.4",
-          os: "windows",
-          anki_version: "26.9.4",
-          locale: "zh-CN",
-          tz_offset: 8,
-          country: "CN",
-          colo: "SIN",
-          props: JSON.stringify({
-            accent_color: "rose",
-            theme: "light",
-            show_illustrations: true,
-            review_dock_position: "bottom",
-            answer_button_mode: "binary",
-          }),
-        },
-        {
-          ts: nowTs - 150,
-          install_id: "11111111111111111111111111111111",
-          event: "daily_active",
-          version: "1.8.4",
-          os: "darwin",
-          anki_version: "26.9.4",
-          locale: "zh-CN",
-          tz_offset: 8,
-          country: "CN",
-          colo: "HKG",
-          props: JSON.stringify({
-            accent_color: "indigo",
-            theme: "auto",
-            show_illustrations: true,
-            review_dock_position: "bottom",
-            answer_button_mode: "binary",
-          }),
-        },
-        {
-          ts: nowTs - 30,
-          install_id: "d31d6419111111111111111111111111",
-          event: "app_open",
-          version: "1.6.13",
-          os: "darwin",
-          anki_version: "26.9.4",
-          locale: "zh-CN",
-          tz_offset: 8,
-          country: "US",
-          colo: "SJC",
-          props: null,
-        },
-      ],
-    },
-  ],
+        { results: eventsResults },
+      ];
+    }
+    return [{ results: eventsResults }];
+  },
 });
 const okStatsRes = await worker.fetch(
   new Request("https://example.workers.dev/v1/stats?range=7d&tz=8&fresh=1&exclude=D31D6419,bad!,abcd1234", {
@@ -261,19 +337,38 @@ const okStatsRes = await worker.fetch(
   statsEnv
 );
 const okStats = await okStatsRes.json();
+const versionInstallsSum = (okStats.versions || []).reduce((a, b) => a + b.installs, 0);
+const countryInstallsSum = (okStats.countries || []).reduce((a, b) => a + b.installs, 0);
 check(
-  "合法密钥访问 /v1/stats 单次查询在内存聚合并返回完整汇总字段",
+  "合法密钥访问 /v1/stats 准确去重、返回完整队列 D1/D7 留存与漏斗字段",
   okStatsRes.status === 200 &&
+    okStats.meta?.installs_table === true &&
+    okStats.meta?.deduped_rows === 1 &&
     okStats.summary?.active_15m === 2 &&
     okStats.summary?.dau_today === 2 &&
+    okStats.summary?.active_in_range === 3 &&
     okStats.summary?.new_today === 1 &&
-    okStats.summary?.d1_cohort_7d === 1 &&
+    okStats.summary?.d1_cohort_7d === 2 &&
     okStats.summary?.d1_retained_7d === 1 &&
+    okStats.summary?.d7_cohort_7d === 1 &&
+    okStats.summary?.d7_retained_7d === 1 &&
     okStats.summary?.reviews_in_range === 1 &&
-    okStats.countries?.[0]?.country === "CN" &&
-    okStats.anki_versions?.[0]?.anki_version === "26.9.4" &&
+    okStats.funnel?.installed === 3 &&
+    okStats.funnel?.onboarding === 1 &&
+    okStats.funnel?.completed_session === 1 &&
+    Array.isArray(okStats.growth_weekly) &&
+    okStats.growth_weekly.length >= 1 &&
+    okStats.regional_retention?.zh?.total_installs === 2 &&
+    okStats.regional_retention?.overseas?.total_installs === 1 &&
+    okStats.regional_retention?.zh?.d1_cohort >= 1 &&
+    okStats.regional_retention?.overseas?.d7_retained === 1 &&
+    versionInstallsSum === okStats.summary?.active_in_range &&
+    countryInstallsSum === okStats.summary?.active_in_range &&
+    okStats.versions?.find((x) => x.version === "1.10.0")?.installs === 2 &&
+    !okStats.versions?.some((x) => x.version === "1.8.4") &&
     okStats.review_buckets?.[0]?.bucket === "21-50" &&
     okStats.appearance?.reported_installs === 2 &&
+    okStats.appearance?.counts?.answer_mode === 2 &&
     okStats.appearance?.illustrations?.total === 2 &&
     okStats.appearance?.illustrations?.disabled === 1 &&
     okStats.appearance?.illustrations?.themed_total === 1 &&
@@ -286,19 +381,48 @@ check(
     okStats.recent?.find((r) => r.id_prefix === "22222222")?.is_new === true &&
     okStats.recent?.find((r) => r.id_prefix === "11111111" && r.event === "review_session")?.is_new === false &&
     JSON.stringify(okStats.excluded) === JSON.stringify(["d31d6419", "abcd1234"]) &&
-    statsEnv.batches.length === 1 &&
-    statsEnv.batches[0].length === 1,
+    statsEnv.batches.length === 1,
   JSON.stringify(okStats)
 );
 
-// Cached second call within 60s should not hit D1 again.
+// Cached second call within 180s should not hit D1 again, and omitted ?tz= must default to UTC+8 (not UTC+0).
 const cachedRes = await worker.fetch(
-  new Request("https://example.workers.dev/v1/stats?range=today&tz=8", {
+  new Request("https://example.workers.dev/v1/stats?range=today", {
     headers: { Authorization: "Bearer secret-123" },
   }),
   statsEnv
 );
-check("60 秒内切换时间范围命中内存缓存，不重复查询 D1", cachedRes.status === 200 && statsEnv.batches.length === 1);
+const cachedJson = await cachedRes.json();
+check(
+  "缓存期内切换范围不重复查 D1 且缺省 ?tz= 正确回落 UTC+8",
+  cachedRes.status === 200 && statsEnv.batches.length === 1 && cachedJson.tz_hours === 8 && cachedJson.meta?.cache_hit === true,
+  `batches=${statsEnv.batches.length}, tz=${cachedJson.tz_hours}, cache_hit=${cachedJson.meta?.cache_hit}`
+);
+
+// Legacy fallback when installs table does not exist yet.
+let legacyAttempts = 0;
+const legacyEnv = makeEnv({
+  DASHBOARD_TOKEN: "secret-123",
+  onBatch: (stmts) => {
+    legacyAttempts += 1;
+    if (stmts.some((s) => s.sql.includes("FROM installs"))) {
+      throw new Error("D1_ERROR: no such table: installs");
+    }
+    return [{ results: [] }];
+  },
+});
+const legacyRes = await worker.fetch(
+  new Request("https://example.workers.dev/v1/stats?range=today&tz=8&fresh=1", {
+    headers: { Authorization: "Bearer secret-123" },
+  }),
+  legacyEnv
+);
+const legacyJson = await legacyRes.json();
+check(
+  "未建 installs 表时自动平滑降级回单表查询",
+  legacyRes.status === 200 && legacyJson.meta?.installs_table === false && legacyAttempts === 2,
+  `status=${legacyRes.status}, attempts=${legacyAttempts}`
+);
 
 const failingD1Env = makeEnv({
   DASHBOARD_TOKEN: "secret-123",
@@ -334,6 +458,27 @@ check(
   "异常客户端时间戳 ts=0 自动回落到服务器当前时间",
   clampRes.status === 200 && Math.abs(clampedTs - nowSec) <= 5,
   `clampedTs=${clampedTs}, now=${nowSec}`
+);
+
+// 7. Guard: every feature key tracked in frontend/src/ must have a Chinese label in FEATURE_NAMES.
+const frontendFiles = [
+  "frontend/src/stores/useAppStore.ts",
+  "frontend/src/components/reviewer/ReviewerView.tsx",
+  "frontend/src/components/zen/ZenReviewView.tsx",
+  "frontend/src/components/stats/StatsView.tsx",
+];
+const trackedKeys = new Set();
+for (const rel of frontendFiles) {
+  const content = readFileSync(path.join(root, rel), "utf8");
+  for (const m of content.matchAll(/feature:\s*['"]([a-z0-9_]+)['"]/g)) trackedKeys.add(m[1]);
+  for (const m of content.matchAll(/trackFeature\(\s*['"]([a-z0-9_]+)['"]\s*\)/g)) trackedKeys.add(m[1]);
+}
+const featBlock = src.match(/const FEATURE_NAMES = \{([\s\S]*?)\};/)?.[1] || "";
+const missingLabels = [...trackedKeys].filter((k) => !new RegExp(`\\b${k}\\s*:`).test(featBlock));
+check(
+  "前端所有埋点 feature 键均已在 FEATURE_NAMES 配置中文名",
+  trackedKeys.size > 30 && missingLabels.length === 0,
+  `tracked=${trackedKeys.size}, missing=${missingLabels.join(",")}`
 );
 
 console.log(`\n${passed} passed, ${failures.length} failed`);
