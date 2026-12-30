@@ -3193,7 +3193,7 @@ class DeckService:
             "success": True,
             "triggered": triggered,
             "message": (
-                "已唤起 Anki 原生导入向导（支持 .apkg / .colpkg / 文本卡片包）"
+                "已打开 Anki 原生导入窗口（支持 .apkg / .colpkg / 文本卡片包）"
                 if lang == "zh-CN"
                 else "Opened native Anki Import dialog (.apkg / .colpkg / text)"
             ),
@@ -3230,7 +3230,7 @@ class DeckService:
             "success": True,
             "triggered": triggered,
             "message": (
-                "已唤起 Anki 原生导出向导（支持导出 .apkg 牌组包或 .colpkg 集合备份）"
+                "已打开 Anki 原生导出窗口（支持导出 .apkg 牌组包或 .colpkg 集合备份）"
                 if lang == "zh-CN"
                 else "Opened native Anki Export dialog (.apkg / .colpkg)"
             ),
@@ -3568,7 +3568,7 @@ class DeckService:
                 "emptyCount": cnt,
                 "emptyCards": empty_items[:30],
                 "message": (
-                    (f"扫描完成：发现 {cnt} 张空白或缺失挖空序号的卡片，可一键清理" if cnt > 0 else "扫描完成：当前集合没有空白卡片或失效挖空卡")
+                    (f"扫描完成：发现 {cnt} 张空白或失效挖空卡片，可点击清理" if cnt > 0 else "扫描完成：当前集合没有空白卡片或失效挖空卡")
                     if lang == "zh-CN"
                     else (f"Found {cnt} empty cards ready to clean." if cnt > 0 else "No empty cards found.")
                 ),
@@ -3631,7 +3631,7 @@ class DeckService:
                 "removedCount": removed_cnt,
                 "emptyCount": 0,
                 "message": (
-                    f"已成功清理 {removed_cnt} 张空白/失效卡片"
+                    f"已清理 {removed_cnt} 张空白/失效卡片"
                     if lang == "zh-CN"
                     else f"Cleaned {removed_cnt} empty cards."
                 ),

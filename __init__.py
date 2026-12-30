@@ -50,17 +50,17 @@ _NATIVE_UI_STRINGS: Dict[str, Tuple[str, str, str]] = {
     "zh-CN": (
         "切换 Anki Studio / 原生界面",
         "进入 Anki Studio",
-        "点击立即返回 Anki Studio 现代工作区",
+        "返回 Anki Studio",
     ),
     "zh-TW": (
         "切換 Anki Studio / 原生介面",
         "進入 Anki Studio",
-        "點擊立即返回 Anki Studio 現代工作區",
+        "返回 Anki Studio",
     ),
     "en": (
         "Switch Anki Studio / Native UI",
         "Enter Anki Studio",
-        "Click to return to Anki Studio workspace",
+        "Return to Anki Studio",
     ),
     "ja": (
         "Anki Studio / ネイティブ画面を切り替え",

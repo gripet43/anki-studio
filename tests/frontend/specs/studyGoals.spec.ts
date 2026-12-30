@@ -1030,7 +1030,7 @@ test('StudyGoalsModal renders multi-goal comparison list & verdict one-click ado
     ok(html.includes('进行中的目标（2）'), 'Renders multi-goal overview title');
     ok(html.includes('采纳建议'), 'Renders quick-adopt button on behind goal row');
     ok(html.includes('按计划可完成'), 'Renders neutral on-pace pill on healthy goal row');
-    ok(html.includes('一键采纳建议上限'), 'Renders goal-level adopt CTA inside verdict banner');
+    ok(html.includes('采纳建议上限'), 'Renders goal-level adopt CTA inside verdict banner');
     ok(!/<button[^>]*>(?:(?!<\/button>).)*<button\b/.test(html), 'Contains no nested <button> tags');
   } finally {
     setAppState(prevState);

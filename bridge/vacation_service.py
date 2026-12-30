@@ -956,7 +956,7 @@ class VacationService:
                             "partialSaved": True,
                             "unrecoveredCount": len(unrecovered_snapshot),
                             "error": str(shift_err.cause),
-                            "message": f"开启休假顺延失败且部分卡片未能回滚，已保留 {len(unrecovered_snapshot)} 张卡片的恢复快照，请重试撤销休假：{shift_err.cause}",
+                            "message": f"开启休假推迟排期失败且部分卡片未能回滚，已保留 {len(unrecovered_snapshot)} 张卡片的恢复快照，请重试撤销休假：{shift_err.cause}",
                         }
 
                     if not limit_restore_ok:
@@ -981,7 +981,7 @@ class VacationService:
                         "rolledBack": True,
                         "rolledBackCardCount": restored_rollback,
                         "error": str(shift_err.cause),
-                        "message": f"开启休假时顺延卡片失败，已自动回滚全部变更：{shift_err.cause}",
+                        "message": f"开启休假推迟排期失败，已回滚全部变更：{shift_err.cause}",
                     }
 
             _save_col_if_legacy(col)
@@ -1228,7 +1228,7 @@ class VacationService:
         message = (
             limit_warning
             if not limit_restore_ok
-            else "已结束休假守护，欢迎归来！卡片学习限额已恢复正常。"
+            else "休假已结束，欢迎回来。牌组新卡上限已恢复。"
         )
 
         return {
@@ -1366,7 +1366,7 @@ class VacationService:
         message = (
             limit_warning
             if not limit_restore_ok
-            else f"已成功撤销本次休假，{restored_card_count} 张卡片已恢复原排期，学习限额已还原。"
+            else f"已撤销本次休假，{restored_card_count} 张卡片已恢复原排期，牌组新卡上限已还原。"
         )
 
         return {
@@ -1652,7 +1652,7 @@ class VacationService:
                 elif relearning_cids_count > 0:
                     empty_msg = f"当前仅发现 {relearning_cids_count} 张处于重新学习步中的卡片，为保护学习进度不参与改期。"
                 else:
-                    empty_msg = "当前队列中没有可减负的逾期复习卡片，无需急救。"
+                    empty_msg = "当前队列中没有可减负的逾期复习卡片。"
                 return {
                     "success": True,
                     "count": 0,
@@ -1937,9 +1937,9 @@ class VacationService:
                 else len(rescheduled_cids)
             )
             msg = (
-                f"已成功将 {len(rescheduled_cids)} 张积压卡片削峰平摊至未来 {display_days} 天，平均每天仅需复习约 {per_day} 张。"
+                f"已将 {len(rescheduled_cids)} 张积压卡片平摊至未来 {display_days} 天，每日约增加 {per_day} 张。"
                 if mode == "amortize"
-                else f"已成功将 {len(rescheduled_cids)} 张卡片整体顺延 {display_days} 天。"
+                else f"已将 {len(rescheduled_cids)} 张卡片整体推迟 {display_days} 天。"
             )
             if easy_days_applied:
                 msg += "（已自动避开原生轻松日。）"
@@ -2034,7 +2034,7 @@ class VacationService:
             or not str(receipt.get("id", "")).startswith("rescue_")
             or receipt.get("id") == "rescue_active"
         ):
-            return {"success": False, "message": "当前没有可撤销的急救记录，或已撤销。"}
+            return {"success": False, "message": "当前没有可撤销的减负记录，或已撤销。"}
 
         raw_cids = receipt.get("rescheduledCids", [])
         cids = [int(c) for c in raw_cids if str(c).isdigit()]
@@ -2164,7 +2164,7 @@ class VacationService:
             undo_msg = (
                 f"已恢复 {restored_count} 张卡片原排期，已跳过 {len(skipped_conflicts)} 张减负后已有新评分的卡片（保留最新排期）。"
                 if skipped_conflicts
-                else f"已成功撤销削峰急救，{restored_count} 张卡片已逐卡恢复原排期。"
+                else f"已撤销本次减负，{restored_count} 张卡片已恢复原排期。"
             )
             return {
                 "success": True,
@@ -2183,7 +2183,7 @@ class VacationService:
                 "rescueHistory": rescue_history,
             }
         except Exception as e:
-            return {"success": False, "message": f"撤销急救失败: {e}"}
+            return {"success": False, "message": f"撤销减负失败：{e}"}
 
     def get_rescue_history(self, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Returns past backlog rescue history records."""

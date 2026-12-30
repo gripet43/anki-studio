@@ -97,7 +97,7 @@ export const ACCENT_THEMES: Record<AccentColor, AccentThemeMeta> = {
     nameEn: 'Sage Forest',
     shortNameZh: '松石绿',
     shortNameEn: 'Sage',
-    descZh: '护眼温润的自然鼠尾草与松林绿',
+    descZh: '温润自然的鼠尾草与松林绿',
     descEn: 'Soothing botanical sage green',
     swatchHex: '#247A4F',
     light: {
@@ -301,7 +301,7 @@ export const ACCENT_THEMES: Record<AccentColor, AccentThemeMeta> = {
     nameEn: 'Graphite Slate',
     shortNameZh: '石墨灰',
     shortNameEn: 'Graphite',
-    descZh: '纯粹无干扰的 Notion 极简黑白灰风格',
+    descZh: '纯粹无干扰的极简黑白灰风格',
     descEn: 'Distraction-free monochrome slate',
     swatchHex: '#475569',
     light: {
@@ -367,8 +367,8 @@ export const ACCENT_ATMOSPHERE: Record<AccentColor, AccentAtmosphereMeta> = {
     nameEn: 'Pure White',
     paperZh: '素白纸感',
     paperEn: 'Pure White',
-    descZh: '官方默认经典蓝画布，默认开启伴读小猫插画，可在设置中随时关闭',
-    descEn: 'Official Classic Blue default canvas with companion cat illustrations on by default and toggleable anytime',
+    descZh: '官方默认经典蓝画布，默认开启伴读小猫插画，可在设置中关闭',
+    descEn: 'Official Classic Blue default canvas with companion cat illustrations on by default and optional in Settings',
   },
   emerald: {
     accent: 'emerald',
@@ -377,7 +377,7 @@ export const ACCENT_ATMOSPHERE: Record<AccentColor, AccentAtmosphereMeta> = {
     nameEn: 'Soft Sage',
     paperZh: '浅苔纸感',
     paperEn: 'Soft Sage',
-    descZh: '温润护眼的鼠尾草浅纸底色，默认开启伴读小猫插画',
+    descZh: '温润的鼠尾草浅纸底色，默认开启伴读小猫插画',
     descEn: 'Soothing sage paper canvas with unified study cat illustrations enabled by default',
   },
   teal: {

@@ -54,7 +54,7 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
           </h2>
           <p style={{ fontSize: 13, color: '#A1A1A6', marginBottom: 20 }}>
             {isZh
-              ? 'Anki Studio 捕捉到了一个未处理的运行时错误：'
+              ? 'Anki Studio 遇到未预期的页面错误：'
               : 'Anki Studio caught an unhandled runtime error:'}
           </p>
           <div style={{

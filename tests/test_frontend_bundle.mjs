@@ -178,10 +178,10 @@ assert(
 // Item #10: Keyboard shortcut badges configurable & placeholders streamlined
 assert(
   storeSrc.includes('showShortcutHints') &&
-    (translationsSrc.includes("searchPlaceholder: '搜索...'") ||
-      translationsSrc.includes('searchPlaceholder: "搜索..."')) &&
-    (translationsSrc.includes("searchLibraryPlaceholder: '搜索卡片...'") ||
-      translationsSrc.includes('searchLibraryPlaceholder: "搜索卡片..."')),
+    (translationsSrc.includes("searchPlaceholder: '搜索…'") ||
+      translationsSrc.includes('searchPlaceholder: "搜索…"')) &&
+    (translationsSrc.includes("searchLibraryPlaceholder: '搜索卡片…'") ||
+      translationsSrc.includes('searchLibraryPlaceholder: "搜索卡片…"')),
   'Item #10: Keyboard shortcut hints must be configurable and search placeholders concise'
 );
 

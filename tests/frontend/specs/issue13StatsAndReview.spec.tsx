@@ -81,7 +81,7 @@ test('3A: IcuRescueModal shows 0 overdue review cards instead of falling back to
       'must render opt-in checkbox for today-due normal review cards'
     );
     assert.ok(
-      html.includes('No overdue review cards to rescue'),
+      html.includes('No overdue review cards to redistribute'),
       'must display clear zero-overdue hint'
     );
   } finally {

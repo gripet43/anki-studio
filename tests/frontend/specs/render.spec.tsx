@@ -1446,7 +1446,7 @@ test('showReviewRatingToast preference controls post-rating toast in normal revi
     const settingsHtml = render(React.createElement(SettingsModal));
     ok(settingsHtml.includes('评分后显示提示'), 'Answer settings tab should render showReviewRatingToast toggle');
     ok(
-      settingsHtml.includes('评分后在顶部显示评分与预计间隔；关闭后不再弹出提示。'),
+      settingsHtml.includes('评分后在顶部显示评分与预计间隔'),
       'zh-CN description should be mode-agnostic for binary and four-button modes'
     );
 
