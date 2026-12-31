@@ -180,6 +180,17 @@ export const AlignRightIcon: React.FC<IconProps> = ({
   </svg>
 );
 
+export const CustomStudyIcon: React.FC<IconProps> = ({
+  className = 'w-4 h-4',
+  strokeWidth = 2,
+}) => (
+  <svg {...baseProps(className, strokeWidth)}>
+    <circle cx="12" cy="12" r="9.5" />
+    <circle cx="12" cy="12" r="5.5" />
+    <circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none" />
+  </svg>
+);
+
 export const ZenModeIcon: React.FC<Pick<IconProps, 'className'>> = ({
   className = 'w-[19px] h-[19px]',
 }) => (

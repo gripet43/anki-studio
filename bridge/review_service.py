@@ -10,6 +10,7 @@ and instant undo.
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 import html
 from html.parser import HTMLParser
 import mimetypes
@@ -61,6 +62,7 @@ from .media_utils import (
     style_native_cloze_spans,
     wrap_card_with_styles,
 )
+from .mcq_notetype import detect_mcq_mode, parse_mcq_fields
 
 _DYNAMIC_SCRIPT_LOADER_RE = re.compile(
     r"""createElement\s*\(\s*['"]script['"]\s*\)""",
@@ -125,6 +127,7 @@ class ReviewService:
         self._get_mw = mw_getter or (lambda: None)
         self._get_lang = lang_getter or (lambda: "zh-CN")
         self.search_service = search_service
+        self._processed_answers: "OrderedDict[Tuple[int, str], Dict[str, Any]]" = OrderedDict()
 
     @property
     def col(self):
@@ -152,6 +155,31 @@ class ReviewService:
 
         return self.get_review_queue(data)
 
+    FIRST_PAINT_PAYLOAD_BUDGET_BYTES = 1_000_000
+
+    @staticmethod
+    def _estimate_card_payload_bytes(card_payload: Dict[str, Any]) -> int:
+        """Fast byte estimate for serialized review card to enforce first-paint IPC budget."""
+        total = 512
+        for k in (
+            "frontHtml",
+            "frontAnswerHtml",
+            "backHtml",
+            "sandboxFrontHtml",
+            "sandboxBackHtml",
+            "sandboxCss",
+            "sandboxHeadHtml",
+        ):
+            v = card_payload.get(k)
+            if isinstance(v, str):
+                total += len(v.encode("utf-8", errors="ignore"))
+        fields = card_payload.get("fields")
+        if isinstance(fields, dict):
+            for fv in fields.values():
+                if isinstance(fv, str):
+                    total += len(fv.encode("utf-8", errors="ignore"))
+        return total
+
     def _serialize_cids_batch(
         self,
         col,
@@ -161,11 +189,11 @@ class ReviewService:
         initial_batch_size: Optional[int] = None,
     ) -> Tuple[List[Dict[str, Any]], List[str]]:
         """Serializes either the full queue or an initial first-paint slice + remaining IDs."""
-        if (
+        use_budget = bool(
             initial_batch_size is not None
             and initial_batch_size > 0
-            and initial_batch_size < len(selected_cids)
-        ):
+        )
+        if use_budget and initial_batch_size < len(selected_cids):
             first_cids = selected_cids[:initial_batch_size]
             remaining_cids = [str(int(c)) for c in selected_cids[initial_batch_size:]]
         else:
@@ -174,17 +202,28 @@ class ReviewService:
 
         prev_cache = getattr(self, "_active_batch_cache", None)
         self._active_batch_cache = {}
+        cards_out: List[Dict[str, Any]] = []
+        deferred_cids: List[str] = []
+        cum_bytes = 0
         try:
-            cards_out = [
-                c
-                for c in (
-                    self._serialize_review_card(col, cid, lang, is_preview_only)
-                    for cid in first_cids
-                )
-                if c is not None
-            ]
+            for idx, cid in enumerate(first_cids):
+                c = self._serialize_review_card(col, cid, lang, is_preview_only)
+                if c is None:
+                    continue
+                card_bytes = self._estimate_card_payload_bytes(c) if use_budget else 0
+                if (
+                    use_budget
+                    and len(cards_out) >= 1
+                    and (cum_bytes + card_bytes) > self.FIRST_PAINT_PAYLOAD_BUDGET_BYTES
+                ):
+                    deferred_cids = [str(int(rem)) for rem in first_cids[idx:]]
+                    break
+                cards_out.append(c)
+                cum_bytes += card_bytes
         finally:
             self._active_batch_cache = prev_cache
+        if deferred_cids:
+            remaining_cids = deferred_cids + remaining_cids
         return cards_out, remaining_cids
 
     def get_review_queue(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
@@ -216,6 +255,12 @@ class ReviewService:
         explicit_cids = data.get("cardIds")
         only_intraday_learning = bool(data.get("onlyIntradayLearning", False))
         explicit_preview = bool(data.get("isPreviewOnly", False))
+        raw_excludes = data.get("excludeCardIds") or []
+        exclude_set = {
+            int(str(c).strip())
+            for c in raw_excludes
+            if str(c or "").strip().isdigit()
+        }
 
         if isinstance(explicit_cids, list) and len(explicit_cids) > 0:
             deduped_cids: List[int] = []
@@ -280,7 +325,10 @@ class ReviewService:
         # find_cards() 自己拼队列，顺序是 card id 升序——同一个「蓝宝书」牌组下，
         # Studio 会先打开 Card 01（文法卡，正面 3 条例句），而原生先打开 Card 02
         #（例文卡，正面 1 条例句）。用户看到的就是「同一张卡，我们的正面多出例句」。
-        native_cids = self._native_queued_cids(col, deck_id, limit)
+        native_fetch_limit = limit + len(exclude_set) if exclude_set else limit
+        native_cids = self._native_queued_cids(col, deck_id, native_fetch_limit)
+        if native_cids is not None and exclude_set:
+            native_cids = [c for c in native_cids if c not in exclude_set][:limit]
         if native_cids is not None and (native_cids or not include_preview):
             native_cards, remaining_cids = self._serialize_cids_batch(
                 col,
@@ -305,8 +353,11 @@ class ReviewService:
             return res_native
 
         deck_clause = ""
+        target_is_filtered = False
         if deck_id and str(deck_id).isdigit():
-            deck_obj = col.decks.get(int(deck_id), default=False)
+            target_did = int(deck_id)
+            target_is_filtered = self._is_filtered_deck(col, target_did)
+            deck_obj = col.decks.get(target_did, default=False)
             if deck_obj:
                 escaped_name = deck_obj["name"].replace('"', '\\"')
                 deck_clause = f'deck:"{escaped_name}" '
@@ -316,9 +367,37 @@ class ReviewService:
         combined_cids = []
         seen = set()
         for cid in due_cids + new_cids:
-            if cid not in seen:
+            if cid not in seen and cid not in exclude_set:
                 seen.add(cid)
                 combined_cids.append(cid)
+        if not target_is_filtered and combined_cids:
+            if not hasattr(col, "_cards") and hasattr(col, "db") and hasattr(col.db, "all"):
+                try:
+                    normal_set = set()
+                    for start in range(0, len(combined_cids), 500):
+                        chunk = [int(c) for c in combined_cids[start : start + 500]]
+                        placeholders = ",".join("?" for _ in chunk)
+                        for r in col.db.all(
+                            f"SELECT id, did, odid FROM cards WHERE id IN ({placeholders})",
+                            *chunk,
+                        ):
+                            c_id, c_did, c_odid = int(r[0]), int(r[1] or 0), int(r[2] or 0)
+                            if c_odid == 0 and not self._is_filtered_deck(col, c_did):
+                                normal_set.add(c_id)
+                    combined_cids = [c for c in combined_cids if int(c) in normal_set]
+                except Exception:
+                    pass
+            elif hasattr(col, "get_card"):
+                filtered_out = []
+                for cid in combined_cids:
+                    try:
+                        c_obj = col.get_card(int(cid))
+                        if c_obj is not None and self._card_in_filtered_deck(col, c_obj):
+                            continue
+                    except Exception:
+                        pass
+                    filtered_out.append(cid)
+                combined_cids = filtered_out
 
         is_preview_only = False
         if not combined_cids and include_preview:
@@ -351,11 +430,102 @@ class ReviewService:
             )
         return res_fallback
 
+    @staticmethod
+    def _is_filtered_deck(col, did: int) -> bool:
+        """Returns True if `did` is an Anki filtered / cram deck (`dyn == 1`)."""
+        if not did or col is None or not hasattr(col, "decks"):
+            return False
+        try:
+            is_filtered_fn = getattr(col.decks, "is_filtered", None)
+            if callable(is_filtered_fn) and bool(is_filtered_fn(int(did))):
+                return True
+        except Exception:
+            pass
+        try:
+            deck_obj = col.decks.get(int(did), default=False)
+            if isinstance(deck_obj, dict) and int(deck_obj.get("dyn", 0) or 0) == 1:
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _card_in_filtered_deck(self, col, card: Any) -> bool:
+        """Returns True if a card currently resides in a filtered deck."""
+        if card is None:
+            return False
+        try:
+            if int(getattr(card, "odid", 0) or 0) != 0:
+                return True
+        except Exception:
+            pass
+        try:
+            did = int(getattr(card, "did", 0) or 0)
+            if did and self._is_filtered_deck(col, did):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _count_native_remaining(self, col, scope_deck_id: Any) -> Optional[int]:
+        """Counts native remaining cards (`new + learn + review`) for `scope_deck_id`.
+
+        Excludes filtered decks from global (`all`) and normal parent deck counts while
+        preserving native counts when the user explicitly opened a filtered deck.
+        """
+        if col is None or not hasattr(col, "sched"):
+            return None
+        try:
+            tree = col.sched.deck_due_tree()
+        except Exception:
+            return None
+
+        def sum_normal_subtree(node) -> int:
+            ndid = int(getattr(node, "deck_id", 0) or 0)
+            if ndid and self._is_filtered_deck(col, ndid):
+                return 0
+            total = (
+                int(getattr(node, "new_count", 0) or 0)
+                + int(getattr(node, "learn_count", 0) or 0)
+                + int(getattr(node, "review_count", 0) or 0)
+            )
+            for child in getattr(node, "children", []) or []:
+                total += sum_normal_subtree(child)
+            return total
+
+        if not scope_deck_id or str(scope_deck_id) == "all":
+            return sum(sum_normal_subtree(ch) for ch in (getattr(tree, "children", []) or []))
+
+        if not str(scope_deck_id).isdigit():
+            return None
+        target_did = int(scope_deck_id)
+        target_is_filtered = self._is_filtered_deck(col, target_did)
+
+        def find_node(node):
+            if int(getattr(node, "deck_id", 0) or 0) == target_did:
+                return node
+            for child in getattr(node, "children", []) or []:
+                found = find_node(child)
+                if found is not None:
+                    return found
+            return None
+
+        node = find_node(tree)
+        if node is None:
+            return 0
+        if target_is_filtered:
+            return (
+                int(getattr(node, "new_count", 0) or 0)
+                + int(getattr(node, "learn_count", 0) or 0)
+                + int(getattr(node, "review_count", 0) or 0)
+            )
+        return sum_normal_subtree(node)
+
     def _native_queued_cids_all_decks(self, col, limit: int) -> Optional[List[int]]:
         """跨顶层牌组合并 Anki 原生队列（首页「开始今日学习」使用）。
 
-        每个顶层牌组单独调用 ``get_queued_cards()``：每日新卡/复习上限、学习步
-        （learn ahead）、兄弟卡埋没都由 Anki 自己判定；合并时按牌组树顺序并去重。
+        每个普通顶层牌组单独调用 ``get_queued_cards()``：每日新卡/复习上限、学习步
+        （learn ahead）、兄弟卡埋没都由 Anki 自己判定；明确跳过筛选牌组（``dyn == 1`` /
+        ``odid != 0``）以免筛选牌组中的未到期卡混入全局日常队列。
         队列为空是有效结果（今日学完），API 不可用才返回 ``None``。
         """
         try:
@@ -366,6 +536,9 @@ class ReviewService:
             return None
 
         def subtree_pending(node) -> int:
+            ndid = int(getattr(node, "deck_id", 0) or 0)
+            if ndid and self._is_filtered_deck(col, ndid):
+                return 0
             total = (
                 int(getattr(node, "new_count", 0) or 0)
                 + int(getattr(node, "learn_count", 0) or 0)
@@ -387,7 +560,7 @@ class ReviewService:
                 if len(cids) >= limit:
                     break
                 did = int(getattr(node, "deck_id", 0) or 0)
-                if not did or subtree_pending(node) <= 0:
+                if not did or self._is_filtered_deck(col, did) or subtree_pending(node) <= 0:
                     continue
                 try:
                     col.decks.select(did)
@@ -400,6 +573,8 @@ class ReviewService:
                     card = getattr(entry, "card", None)
                     cid = getattr(card, "id", None) if card is not None else None
                     if cid is None or int(cid) in seen:
+                        continue
+                    if self._card_in_filtered_deck(col, card):
                         continue
                     seen.add(int(cid))
                     cids.append(int(cid))
@@ -423,21 +598,16 @@ class ReviewService:
         - 返回 ``[]``：调度器可用且队列确实为空（例如今日新卡配额已用完）。
           **必须尊重它，不能回落**，否则会重新无视每日上限。
         """
-        # deckId == "all"：首页「开始今日学习」的全局会话。Anki 的
-        # get_queued_cards() 只针对「当前选中牌组」，所以按顶层牌组逐个取原生队列再
-        # 合并——这样每日限额、学习步（learn ahead）、兄弟卡埋没全都由调度器决定，
-        # 首页显示的总数与实际能学的张数才一致（否则会出现「首页 360、会话 20」）。
         if deck_id is not None and str(deck_id) == "all":
             return self._native_queued_cids_all_decks(col, limit)
 
-        # 只有显式指定了数字 deckId 才走原生队列：Anki 的 get_queued_cards()
-        # 永远针对「当前选中牌组」，而不带 deckId 的旧调用语义是「整个集合」。
-        # 两者混用会让无 deckId 的调用悄悄丢掉其他牌组的卡，故直接回落旧逻辑。
         if not deck_id or not str(deck_id).isdigit():
             return None
         try:
+            target_did = int(deck_id)
+            target_is_filtered = self._is_filtered_deck(col, target_did)
             try:
-                col.decks.select(int(deck_id))
+                col.decks.select(target_did)
             except Exception:
                 pass
             sched = getattr(col, "sched", None)
@@ -453,6 +623,8 @@ class ReviewService:
                 card = getattr(entry, "card", None)
                 cid = getattr(card, "id", None) if card is not None else None
                 if cid is None:
+                    continue
+                if not target_is_filtered and self._card_in_filtered_deck(col, card):
                     continue
                 cids.append(int(cid))
             return cids
@@ -1116,9 +1288,29 @@ class ReviewService:
                 tags.append(SoundOrVideoTag(filename=tok))
         return tags
 
+    @staticmethod
+    def apply_native_audio_volume(volume_pct: int) -> bool:
+        """Applies 0-100 playback volume to Anki's native mpv player when available."""
+        clamped = max(0, min(100, int(volume_pct)))
+        try:
+            import aqt.sound
+
+            mpv = getattr(aqt.sound, "mpvManager", None)
+            if mpv is not None and callable(getattr(mpv, "set_property", None)):
+                mpv.set_property("volume", clamped)
+                return True
+        except Exception:
+            pass
+        return False
+
     def play_audio(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Plays one or more audio files (and native ``TTSTag`` tokens) via aqt.sound."""
         payload = data or {}
+        if "volume" in payload and payload.get("volume") is not None:
+            try:
+                self.apply_native_audio_volume(int(round(float(payload["volume"]))))
+            except (TypeError, ValueError):
+                pass
         raw_list = payload.get("filenames")
         filenames: List[str] = []
         if isinstance(raw_list, list):
@@ -1552,8 +1744,61 @@ class ReviewService:
             return False
 
     @staticmethod
+    def _detect_compat_suggestion(
+        *,
+        needs_sandbox: bool,
+        mcq_payload: Any,
+        has_model_script: bool,
+        raw_q_text: str,
+        raw_a_text: str,
+        front_html: str,
+        back_html: str,
+        sandbox_q: str,
+        sandbox_a: str,
+        non_empty_field_count: int,
+    ) -> Tuple[bool, str]:
+        """High-precision detector signaling when a Track A card likely needs Sandbox Compat Mode."""
+        if needs_sandbox or mcq_payload is not None:
+            return False, ""
+        if not (str(sandbox_q or "").strip() or str(sandbox_a or "").strip()):
+            return False, ""
+
+        if has_model_script:
+            return True, "script"
+
+        combined_raw = f"{raw_q_text or ''}\n{raw_a_text or ''}"
+        if re.search(
+            r"\bon(?:click|change|input|mouseover|mouseenter|keydown|keyup|load)\s*=",
+            combined_raw,
+            flags=re.I,
+        ) or re.search(
+            r"<(?:button|input|select|textarea|canvas|iframe)\b",
+            combined_raw,
+            flags=re.I,
+        ):
+            return True, "interactive"
+
+        media_re = re.compile(
+            r"<(?:img|svg|canvas|video|audio|math|iframe|object)\b|anki-io-wrap",
+            flags=re.I,
+        )
+        sbx_q_has_content = bool(plain_text_of(sandbox_q) or media_re.search(sandbox_q or ""))
+        front_has_content = bool(plain_text_of(front_html) or media_re.search(front_html or ""))
+        if not front_has_content and sbx_q_has_content:
+            return True, "empty_render"
+
+        if non_empty_field_count >= 2:
+            sbx_a_text = plain_text_of(sandbox_a)
+            sbx_a_has_substantive = bool(len(sbx_a_text) >= 4 or media_re.search(sandbox_a or ""))
+            back_has_content = bool(plain_text_of(back_html) or media_re.search(back_html or ""))
+            if not back_has_content and sbx_a_has_substantive:
+                return True, "empty_render"
+
+        return False, ""
+
+    @staticmethod
     def _template_needs_script_shim(model) -> bool:
-        """模板正文高度依赖前端脚本生成（gData 选择题、Image Occlusion Enhanced、Enhanced Cloze、Cloze Overlapping、CSS 注入头部脚本、动态脚本加载等）时返回 True。
+        """模板正文高度依赖前端脚本生成（gData 选择题、Image Occlusion Enhanced、Enhanced Cloze、Cloze Overlapping、AnKing/AnkiHub、Migaku/Lapis/JPMN/anki-persistence、CSS 注入头部脚本、动态脚本加载等）时返回 True。
 
         这类模板把正文/选项/遮罩或解密逻辑交由前端脚本执行；默认渲染会剥掉
         ``<script>`` 导致空白、报错或只剩外壳，因此自动路由到安全沙盒执行。
@@ -1593,6 +1838,32 @@ class ReviewService:
             return True
         # 5. 运行时动态挂载外部/本地脚本（如 createElement('script') 拉取解密或渲染脚本）
         if _DYNAMIC_SCRIPT_LOADER_RE.search(blob):
+            return True
+        # 6. AnKing / AnkiHub / One-by-One Cloze 等欧美重度医学/交互挖空模板
+        if any(
+            marker in lowered
+            for marker in (
+                "anking",
+                "ankihub",
+                "onebyone",
+                "one-by-one",
+                "revealnextcloze",
+                "reveal-next-cloze",
+                "specialfields",
+            )
+        ) or any(marker in model_name_lower for marker in ("anking", "ankihub")):
+            return True
+        # 7. Migaku / JPMN / Lapis / anki-persistence 等语言学习交互脚本模板
+        if any(
+            marker in lowered
+            for marker in (
+                "anki-persistence",
+                "persistence.isavailable",
+                "jpmn",
+                "migaku",
+                "lapis",
+            )
+        ) or any(marker in model_name_lower for marker in ("jpmn", "migaku", "lapis")):
             return True
         return False
 
@@ -2026,15 +2297,40 @@ class ReviewService:
                 if model_meta_cache is not None:
                     model_meta_cache["needs_script_shim"] = needs_script_shim
 
-            needs_sandbox = bool(
-                (
-                    needs_script_shim
-                    or self._question_hides_body_without_script(raw_q_text)
-                    or script_renders_empty_front
-                    or bool(sandbox_render.head_html)
-                    or has_opaque_ciphertext_field
+            mcq_mode = None if io_front else detect_mcq_mode(model)
+            mcq_payload = (
+                parse_mcq_fields(
+                    fields_dict,
+                    mcq_mode,
+                    media_dir=media_dir,
+                    resolve_rich_fn=lambda raw_frag, mdir: self._resolve_rich_html_and_audio(
+                        raw_frag, mdir, is_question_side=False
+                    ),
                 )
-                and (sandbox_render.question or sandbox_render.answer)
+                if mcq_mode
+                else None
+            )
+
+            raw_a_text = str(getattr(raw_output, "answer_text", "") or "") if raw_output is not None else ""
+            has_type_answer = bool(
+                "[[type:" in (raw_q_text or "").lower()
+                or "[[type:" in raw_a_text.lower()
+            )
+
+            needs_sandbox = (
+                False
+                if mcq_payload is not None
+                else bool(
+                    (
+                        needs_script_shim
+                        or has_type_answer
+                        or self._question_hides_body_without_script(raw_q_text)
+                        or script_renders_empty_front
+                        or bool(sandbox_render.head_html)
+                        or has_opaque_ciphertext_field
+                    )
+                    and (sandbox_render.question or sandbox_render.answer)
+                )
             )
 
             front_plain_out = parsed["frontPlain"]
@@ -2046,6 +2342,15 @@ class ReviewService:
             front_html_out = parsed["frontHtml"]
             front_answer_html_out = parsed["frontAnswerHtml"]
             back_html_out = parsed["backHtml"]
+            # Avoid duplicating large identical front HTML across both frontHtml & frontAnswerHtml
+            # (ReviewerView falls back to frontHtml whenever frontAnswerHtml is empty).
+            if (
+                front_answer_html_out
+                and front_answer_html_out == front_html_out
+                and len(front_answer_html_out) > 2048
+                and "anki-io-wrap" not in front_html_out
+            ):
+                front_answer_html_out = ""
             if has_model_script:
                 placeholder = encrypted_card_placeholder(lang)
                 placeholder_html = (
@@ -2076,6 +2381,22 @@ class ReviewService:
                     example_out = ""
                 if looks_like_opaque_ciphertext(extra_hint_out):
                     extra_hint_out = ""
+
+            non_empty_field_count = sum(
+                1 for v in fields_dict.values() if plain_text_of(str(v or "")) or "<img" in str(v or "").lower()
+            )
+            compat_suggested, compat_suggest_reason = self._detect_compat_suggestion(
+                needs_sandbox=needs_sandbox,
+                mcq_payload=mcq_payload,
+                has_model_script=has_model_script,
+                raw_q_text=raw_q_text,
+                raw_a_text=raw_a_text,
+                front_html=front_html_out,
+                back_html=back_html_out,
+                sandbox_q=sandbox_render.question or "",
+                sandbox_a=sandbox_render.answer or "",
+                non_empty_field_count=non_empty_field_count,
+            )
 
             sibling_cids = (
                 [int(x) for x in note.card_ids()]
@@ -2121,6 +2442,9 @@ class ReviewService:
                 "sandboxMediaBaseUrl": http_base_url,
                 "sandboxPreloadScripts": sandbox_preload_scripts,
                 "needsSandbox": needs_sandbox,
+                "compatSuggested": compat_suggested,
+                "compatSuggestReason": compat_suggest_reason,
+                **({"mcq": mcq_payload} if mcq_payload is not None else {}),
                 "audioFiles": all_audio,
                 "frontAudioFiles": front_audio_files,
                 "backAudioFiles": back_audio_files,
@@ -2130,6 +2454,8 @@ class ReviewService:
                 "fieldOrder": field_keys,
                 "tags": list(note.tags),
                 "reps": reps_count,
+                "cardReps": int(getattr(card, "reps", 0) or 0),
+                "cardMod": int(getattr(card, "mod", 0) or 0),
                 "lapses": int(card.lapses or 0),
                 "intervalDays": int(card.ivl or 0),
                 "stability": stability,
@@ -2265,26 +2591,91 @@ class ReviewService:
             pass
         return default_preds
 
+    def _attach_native_next_card(
+        self, resp: Dict[str, Any], col, data: Dict[str, Any], lang: str
+    ) -> None:
+        if not bool(data.get("fetchNextNative", False)):
+            return
+        scope_deck_id = data.get("scopeDeckId") or "all"
+        raw_excludes = data.get("excludeCardIds") or []
+        exclude_set = {
+            int(str(c).strip())
+            for c in raw_excludes
+            if str(c or "").strip().isdigit()
+        }
+        next_cids = self._native_queued_cids(
+            col, scope_deck_id, max(2, len(exclude_set) + 2)
+        )
+        if next_cids is not None:
+            filtered_next = [c for c in next_cids if c not in exclude_set]
+            resp["nativeNextResolved"] = True
+            if filtered_next:
+                resp["nextCard"] = self._serialize_review_card(
+                    col, filtered_next[0], lang, False
+                )
+                if len(filtered_next) > 1:
+                    prefetch = self._serialize_review_card(
+                        col, filtered_next[1], lang, False
+                    )
+                    if prefetch is not None:
+                        resp["prefetchCard"] = prefetch
+            else:
+                resp["nextCard"] = None
+            native_rem = self._count_native_remaining(col, scope_deck_id)
+            if native_rem is not None:
+                resp["nativeRemainingCount"] = native_rem
+
     def answer_card(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Submits an FSRS rating (1=Again/Forgot, 2=Hard, 3=Good/Remembered, 4=Easy) to mw.col.sched."""
+        """Submits an FSRS rating (1=Again/Forgot, 2=Hard, 3=Good/Remembered, 4=Easy) to mw.col.sched.
+
+        Enforces:
+          1. Idempotency via `answerToken` (prevents duplicate revlog writes on double-submit).
+          2. Optimistic concurrency via optional `expectedReps` (does NOT reject on `card.mod`
+             changes caused by editing note fields, tags, deck, or flags during review).
+          3. Verified-unwritten retry guard on `not at top of queue` (never retries if first call committed).
+          4. Optional same-RTT native next-card fetch (`fetchNextNative=True`) aligned with Anki v3 scheduler,
+             including stale-response recovery so the reviewer can never deadlock on an edited/already-rated card.
+        """
         col = self.col
         if col is None or data.get("isPreviewOnly"):
             return {"answered": True, "cardId": data.get("cardId"), "rating": data.get("ease", 3), "previewOnly": True}
 
+        refresh_scheduler_if_needed(col)
+
         card_id = int(data["cardId"])
         ease = int(data.get("ease", 3))
         elapsed_ms = int(data.get("elapsedMs", 4000))
+        lang = data.get("language") or self._get_lang()
+        answer_token = str(data.get("answerToken") or "").strip()
+        cache_key = (id(col), answer_token) if answer_token else None
+
+        if cache_key is not None and cache_key in self._processed_answers:
+            cached = dict(self._processed_answers[cache_key])
+            cached["duplicateIgnored"] = True
+            return cached
 
         card = col.get_card(card_id)
+        before_reps = int(getattr(card, "reps", 0) or 0)
+        before_mod = int(getattr(card, "mod", 0) or 0)
+
+        expected_reps = data.get("expectedReps")
+        if expected_reps is not None:
+            try:
+                if before_reps != int(expected_reps):
+                    stale_resp: Dict[str, Any] = {
+                        "answered": False,
+                        "stale": True,
+                        "cardId": str(card_id),
+                        "ease": ease,
+                        "error": "Card was already answered",
+                    }
+                    self._attach_native_next_card(stale_resp, col, data, lang)
+                    return stale_resp
+            except (TypeError, ValueError):
+                pass
+
         try:
             from anki.scheduler.v3 import CardAnswer
-            # Anki 26 的 build_answer 会读 card.timer_started 计算答题耗时；
-            # 没启动计时器时该值为 None，cards.py 的 time_taken 会直接抛
-            # TypeError: unsupported operand type(s) for -: 'float' and 'NoneType'，
-            # 结果是每次答题都静默失败、卡片从队列消失却没有 revlog。
-            if hasattr(card, "start_timer"):
-                card.start_timer()
-            states = col._backend.get_scheduling_states(card.id)
             rating_map = {
                 1: CardAnswer.AGAIN,
                 2: CardAnswer.HARD,
@@ -2292,9 +2683,33 @@ class ReviewService:
                 4: CardAnswer.EASY,
             }
             native_rating = rating_map.get(ease, CardAnswer.GOOD)
-            answer = col.sched.build_answer(card=card, states=states, rating=native_rating)
-            answer.milliseconds_taken = min(max(elapsed_ms, 500), 60000)
-            col.sched.answer_card(answer)
+
+            # Anki 26 的 build_answer 会读 card.timer_started 计算答题耗时；
+            # 没启动计时器时该值为 None，cards.py 的 time_taken 会直接抛 TypeError。
+            def _build_and_submit(target_card: Any) -> None:
+                if hasattr(target_card, "start_timer"):
+                    target_card.start_timer()
+                states = col._backend.get_scheduling_states(target_card.id)
+                answer = col.sched.build_answer(card=target_card, states=states, rating=native_rating)
+                answer.milliseconds_taken = min(max(elapsed_ms, 500), 60000)
+                col.sched.answer_card(answer)
+
+            try:
+                _build_and_submit(card)
+            except Exception as first_err:
+                # Anki v3 Rust scheduler caches the queue from `get_queued_cards()` and rejects
+                # out-of-order answers with `InvalidInput("not at top of queue")`, which also
+                # clears the stale cached queue. Verify the first call did NOT write to SQLite
+                # before compensating `sched.reps` and retrying once.
+                if "not at top of queue" not in str(first_err).lower():
+                    raise
+                fresh_card = col.get_card(card_id)
+                fresh_reps = int(getattr(fresh_card, "reps", 0) or 0)
+                fresh_mod = int(getattr(fresh_card, "mod", 0) or 0)
+                if fresh_reps == before_reps and fresh_mod == before_mod:
+                    if hasattr(col.sched, "reps") and isinstance(getattr(col.sched, "reps", None), int) and col.sched.reps > 0:
+                        col.sched.reps -= 1
+                    _build_and_submit(fresh_card)
         except Exception as e:
             # Never report a rating as recorded when the native scheduler failed:
             # the card would silently vanish from the queue without a revlog row.
@@ -2305,7 +2720,6 @@ class ReviewService:
                 "error": str(e),
             }
 
-        lang = data.get("language") or self._get_lang()
         updated_queue = None
         updated_type = None
         updated_due = None
@@ -2333,6 +2747,14 @@ class ReviewService:
             resp["updatedDue"] = updated_due
         if predictions is not None:
             resp["predictions"] = predictions
+
+        self._attach_native_next_card(resp, col, data, lang)
+
+        if cache_key is not None:
+            self._processed_answers[cache_key] = dict(resp)
+            while len(self._processed_answers) > 512:
+                self._processed_answers.popitem(last=False)
+
         return resp
 
     def undo_last_action(self, data: Dict[str, Any] = None) -> Dict[str, Any]:

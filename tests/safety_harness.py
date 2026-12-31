@@ -410,6 +410,13 @@ class SyntheticCollection:
         )
         self.conn.commit()
 
+    def update_cards(self, cards):
+        self.conn.executemany(
+            "UPDATE cards SET due = ?, ivl = ?, queue = ?, type = ?, did = ?, mod = mod + 1 WHERE id = ?",
+            [(c.due, c.ivl, c.queue, c.type, c.did, c.id) for c in cards],
+        )
+        self.conn.commit()
+
     def update_note(self, note):
         self.conn.execute("UPDATE notes SET flds = ?, tags = ? WHERE id = ?",
                           ("\x1f".join(note.fields), " " + " ".join(note.tags) + " ", note.id))

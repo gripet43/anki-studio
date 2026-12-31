@@ -6,6 +6,98 @@
 
 ---
 
+## [v1.11.0] - 2026-12-30
+
+- **[Antigravity] v1.11「新版亮点 (What's New)」开屏引导升级**（改 [`frontend/src/utils/whatsNew.ts`](frontend/src/utils/whatsNew.ts)、全量 16 语种词典、[`tests/frontend/specs/whatsNew.spec.tsx`](tests/frontend/specs/whatsNew.spec.tsx) 与 [`tests/test_frontend_bundle.mjs`](tests/test_frontend_bundle.mjs)）：
+  - 将 `CURRENT_WHATS_NEW_ID` 升级为 `1.11-highlights`（展示版本 `v1.11`），4 页聚焦老用户立即可用的核心更新：卡片纸面风格、直接打开原生窗口、排期遵循原生轻松日、多目标追踪与高峰提醒，并配齐 4 张全新绘制的 Coco 4-bit 索引透明插画（`paper-style` / `native-dialogs` / `easy-days` / `goals-peak`）。
+
+- **[Antigravity] 复习卡片实体纸面质感、三处入口联动与顺序命名优化**（新增 [`frontend/src/utils/cardPaperStyle.ts`](frontend/src/utils/cardPaperStyle.ts) 与纸纹贴图资源；改 [`config.default.json`](config.default.json)、[`ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`SettingsModal.tsx`](frontend/src/components/settings/SettingsModal.tsx)、[`OnboardingModal.tsx`](frontend/src/components/common/OnboardingModal.tsx) 及 16 语种词典）：
+  - 新增 4 套卡片纸面风格：**默认**（排首位，纯净无纹）、**拟真便签**（配彩纸层叠）、**棉绒和纸**与**点阵手账**，深浅色均经低眩光精调，支持在复习顶栏 `Aa` 面板、「设置 → 答题设置」与新手引导第 3 步实时切换预览。
+
+- **[Antigravity] 单点原生 Anki 弹窗直达、原生快捷键补齐与智能兼容提示**（新增 [`bridge/native_dialogs.py`](bridge/native_dialogs.py)、[`frontend/src/utils/compatHint.ts`](frontend/src/utils/compatHint.ts) 与 [`frontend/src/utils/vacationReason.ts`](frontend/src/utils/vacationReason.ts)；改 [`bridge/router.py`](bridge/router.py)、[`bridge/deck_service.py`](bridge/deck_service.py)、[`config.default.json`](config.default.json) 与各主要视图）：
+  - 支持在卡片库、统计、牌组、编辑器与设置内单点唤起原生窗口（浏览器、牌组选项、统计、添加卡片、偏好、插件、笔记类型），统一收敛为克制的无边框「原生 ↗」链接；补齐 `A/D/T/B/Shift+B/O/-/=/@/!/Y` 等原生快捷键。
+  - Track A 默认模式下检测到脚本/交互/空渲染/损坏媒体等复杂卡问题时轻提示一键切换兼容模式；触控板划卡手势默认保持 `"auto"`（macOS 默认开启、Windows/Linux 默认关闭，用户显式开关优先）；清理多语种界面残留英文与中文泄漏。
+
+- **[Antigravity] Anki 原生轻松日（Easy Days）排期避让、多目标一键调额与 7 天高峰轻提示**（新增 [`bridge/easy_days.py`](bridge/easy_days.py)、[`frontend/src/utils/easyDaysPreview.ts`](frontend/src/utils/easyDaysPreview.ts)；改 [`bridge/vacation_service.py`](bridge/vacation_service.py)、[`DashboardView.tsx`](frontend/src/components/dashboard/DashboardView.tsx)、[`StudyGoalsModal.tsx`](frontend/src/components/dashboard/StudyGoalsModal.tsx)、[`VacationModal.tsx`](frontend/src/components/vacation/VacationModal.tsx) 与 [`IcuRescueModal.tsx`](frontend/src/components/vacation/IcuRescueModal.tsx)）：
+  - 休假顺延与进度减负自动识别 Anki 原生 `easyDaysPercentages` 权重，避开休息日且不将卡片拉入假期；学习目标支持多目标对比与一键应用建议每日新卡；首页新增未来 7 天复习高峰温和预判提示。
+
+- **[Antigravity] 全新 4 步分屏交互式新手引导、卡片库顶栏精简与侧边栏加载骨架屏**（改 [`OnboardingModal.tsx`](frontend/src/components/common/OnboardingModal.tsx)、[`frontend/src/utils/onboarding.ts`](frontend/src/utils/onboarding.ts)、[`LibraryView.tsx`](frontend/src/components/search/LibraryView.tsx)、[`Sidebar.tsx`](frontend/src/components/layout/Sidebar.tsx) 与 [`useAppStore.ts`](frontend/src/stores/useAppStore.ts)）：
+  - 欢迎引导升级为 4 步分屏工作台（1:1 实时首页预览 + 可试刷翻面的纸堆卡片），第 4 步提供「开始今日学习 →」与次要「进入首页」双出口并优化文案；同步精简卡片库工具栏布局，修复启动与切换 Profile 时侧边栏左下角闪现「学习者」的问题（改为零位移骨架屏占位）。
+
+## [v1.10.1] - 2026-12-24
+
+- **[Antigravity] 修复 macOS（Anki 26 / Qt 6.11 / Chromium 140）点击进入禅模式整窗卡死无响应**（改 [`frontend/src/utils/viewTransition.ts`](frontend/src/utils/viewTransition.ts)、[`frontend/src/components/zen/ZenThresholdOverlay.tsx`](frontend/src/components/zen/ZenThresholdOverlay.tsx)、[`frontend/src/components/zen/ZenHomeView.tsx`](frontend/src/components/zen/ZenHomeView.tsx)、[`frontend/src/components/zen/ZenIncenseCanvas.tsx`](frontend/src/components/zen/ZenIncenseCanvas.tsx)、[`frontend/src/components/zen/ZenReviewView.tsx`](frontend/src/components/zen/ZenReviewView.tsx)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/index.css`](frontend/src/index.css)、[`bridge/router.py`](bridge/router.py)、[`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md)、[`tests/frontend/specs/zenMode.spec.tsx`](tests/frontend/specs/zenMode.spec.tsx) 与 [`tests/test_day_rollover.py`](tests/test_day_rollover.py)）：
+  - **绕过嵌入式 QtWebEngine 全屏 `document.startViewTransition()`**：在 `viewTransition.ts` 识别 Anki QtWebEngine 运行时（`window.pycmd` / `QtWebEngine/` UA），禅模式切换与主题切换统一走零截帧纯 CSS 合成层回退（`.zen-vt-fallback` / `.theme-switching`），彻底消除 Qt 6.11 / Chromium 140 下 `GPU state invalid` 与全屏 `startViewTransition` 挂起卡死，并为独立浏览器路径补齐 `applyOnce` 与 1200ms 看门狗兜底。
+  - **解耦入禅首帧 Web Audio 同步阻塞与双 Retina Canvas 并发**：移除 `ZenThresholdOverlay` 挂载期同步 `prewarmZenAudio()`（原会阻塞主线程 300–400ms 并触发 `MojoAudioOutputIPC` 异常），将声景/颂钵/复习页预热延后至首帧绘制后执行；焚香结界遮挡期间挂起底层 `ZenHomeView` 的背景香炉 Canvas（`suspended`），避免入禅瞬间分配双份 `2x` 全屏画布与双路 60fps RAF。
+  - **macOS 交通灯隐藏 IPC 异步化与白名单隔离**：将 `set_zen_window_chrome` 等窗口动作加入 `_RECONCILE_SKIP_ACTIONS` 杜绝触发集合对账锁；缓存 Cocoa `objc` 句柄、跳过 macOS 原生全屏态与状态未变化时的冗余 `setHidden:`，并在 `action_set_zen_window_chrome` 内通过 `QTimer.singleShot(0)` 与代次防串号异步派发，避免在 `webview_did_receive_js_message` 中同步改动 `NSWindow` 标题栏。
+
+## [v1.10.0] - 2026-12-21
+
+- **[Antigravity] GitHub Issue #18 拼写输入卡自动聚焦、长时间静置同步防卡顿与进度条 Coco 布局精修**（改 [`frontend/src/components/reviewer/SandboxCardFrame.tsx`](frontend/src/components/reviewer/SandboxCardFrame.tsx)、[`frontend/src/components/reviewer/ReviewerProgressBar.tsx`](frontend/src/components/reviewer/ReviewerProgressBar.tsx)、[`frontend/src/index.css`](frontend/src/index.css)、[`frontend/src/App.tsx`](frontend/src/App.tsx)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`__init__.py`](__init__.py)、[`bridge/router.py`](bridge/router.py)、[`config.md`](config.md)、全量 16 语种词典、[`tests/test_day_rollover.py`](tests/test_day_rollover.py) 与 [`tests/frontend/specs/sandboxCardFrame.spec.ts`](tests/frontend/specs/sandboxCardFrame.spec.ts)）：
+  - **拼写输入卡（`#typeans`）自动聚焦与引导文案修正**：复习进入含 `#typeans` 的拼写卡时自动聚焦输入框（`preventScroll: true`）并免点击直接键入；同步修正 16 语种图片遮挡制卡指引与拼写制卡提示文案。
+  - **长时间静置后点击同步卡顿修复**：同步与后台自动备份期间屏蔽主线程跨日检查、休假/安全票据对账及偏好读取/保存时的 `col.config` 读写（避免撞上 Anki 26 Rust `Collection` 独占锁），并通过首帧 `requestAnimationFrame` 让出绘制与 `QTimer.singleShot(0)` 异步派发原生同步，确保同步动画即时响应。
+  - **复习进度条 Coco 布局精修**：微调进度条奔跑小猫尺寸为 `38px × 24px` 并通过 `.reviewer-header:has([data-coco-runner="true"])` 留出顶栏底部间距，消除与顶栏按钮及标题的重叠。
+
+- **[Antigravity] v1.10「新版亮点 (What's New)」开屏引导升级与设置页细节收口**（改 [`frontend/src/utils/whatsNew.ts`](frontend/src/utils/whatsNew.ts)、[`frontend/src/components/common/ThemeIllustrations.tsx`](frontend/src/components/common/ThemeIllustrations.tsx)、[`frontend/src/components/settings/SettingsModal.tsx`](frontend/src/components/settings/SettingsModal.tsx)、[`frontend/src/index.css`](frontend/src/index.css)、全量 16 语种词典、[`tests/frontend/specs/whatsNew.spec.tsx`](tests/frontend/specs/whatsNew.spec.tsx) 与 [`tests/test_frontend_bundle.mjs`](tests/test_frontend_bundle.mjs)）：
+  - **v1.10 新版亮点弹窗**：将 `CURRENT_WHATS_NEW_ID` 升级为 `1.10-highlights`（展示版本 `v1.10`），4 页聚焦本次大版本核心更新：默认精排与跨端排版同步、进度条安静里程碑与全站手绘 Coco、侧边栏常用功能速查与聚光灯指引、双路独立音量与复习手感打磨。
+  - **设置页规范对齐**：将「兼容模式」从原生勾选框统一为全站胶囊开关（`.anki-switch`），并把 7 档卡片内容缩放分段条修复为单行等宽排布。
+
+- **[Antigravity] 复习进度条「安静里程碑（25%/50%/75%）」与全站 Coco 逐帧手绘 6 帧赛璐璐动画升级**（改 [`frontend/src/utils/reviewMilestones.ts`](frontend/src/utils/reviewMilestones.ts)、[`frontend/src/components/reviewer/ReviewerProgressBar.tsx`](frontend/src/components/reviewer/ReviewerProgressBar.tsx)、[`frontend/src/components/common/ThemeIllustrations.tsx`](frontend/src/components/common/ThemeIllustrations.tsx)、[`frontend/src/components/reviewer/ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`frontend/src/index.css`](frontend/src/index.css)、[`bridge/deck_service.py`](bridge/deck_service.py)、[`bridge/router.py`](bridge/router.py)、[`config.default.json`](config.default.json) 与 4-bit 精灵资源）：
+  - **进度条安静里程碑**：在进度条 25% / 50% / 75% 位置引入极轻节点与 580ms 漫步/冲刺小猫 Coco（严格基于真实已完成卡数单调去重触发，支持 `show_review_milestones` 全局偏好与禅模式静默，无连击/正确率说教）。
+  - **全站逐帧手绘 6 帧精灵升级**：为复习页双角（`wave` / `pat` / `doze` 与 `sprout` / `tail`）、进度条 Coco（修长猫科 `idle` / `walk` / `sprint`）、复习完成页起跳庆祝、首页书桌嫩芽（常规/下班）及下班茶气星光统一换装 4-bit indexed-alpha 逐帧手绘精灵；双角与进度条精灵采用预挂载叠层切换避免 `mask-image` 解码闪白，并加高深色模式隐藏选择器优先级防止叠影。
+  - **体验与交互打磨**：补充学习提示音音量 60% 默认值与双路独立音量调节条、复习页滑动手势反馈、新卡片标签右上角定位、卡片排版自定义（字族/行距/对齐，通过 `col.config` 跨端同步）、常用功能速查（`?`）引导，以及统计页成就分享卡片导出加载提示与全量 16 语种文案对齐。
+
+- **[Antigravity] 桌面端全面对齐移动端 Studio Cards §5.5「默认模式 / 兼容模式」双轨策略、Track A 内外联保色相双主题适配与 70% 最小缩放下限**（改 [`bridge/media_utils.py`](bridge/media_utils.py)、[`bridge/deck_service.py`](bridge/deck_service.py)、[`bridge/router.py`](bridge/router.py)、[`config.default.json`](config.default.json)、[`frontend/src/bridge/pycmd.ts`](frontend/src/bridge/pycmd.ts)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/index.css`](frontend/src/index.css)、[`SettingsModal.tsx`](frontend/src/components/settings/SettingsModal.tsx)、[`ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、全量 16 语种词典、[`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) 及 Python 单测）：
+  - **全量切换默认模式（Track A）+ 一次性迁移**：新老用户通过 `render_mode_v2_migrated` 一次性平滑切入新版默认精排模式（`compatMode: false`），用户后续手动切换「兼容模式」后永久记住选择；复杂脚本、`{{type:}}`、加密卡仍由 `needsSandbox` 自动兜底走沙盒。
+  - **移植 §5.5 Track A 视觉融合 CSS + 内联颜色双主题适配引擎**：取消 `.anki-native-card` 深色白纸内框，根背景与根字色成对归一为 `transparent` + `var(--text-primary)`；`<style>` 子元素规则与 HTML 内联 `<font color>` / `style="color:"` 均按「成对容器保留 / 灰阶极端字兜底 / 语义强调色保色相调明度（浅色 ≥ 4.8:1、深色 ≥ 4.6:1）/ 未配字色白底剥离」智能适配，并补上 `<picture><source srcset>` 媒体路径重写。
+  - **缩放下限降至 70%**：`REVIEW_CONTENT_SCALES` 扩充至 `70 / 80 / 90 / 100 / 115 / 130 / 150`，同步对齐移动端 Studio Cards `70%` 最小缩放。
+  - **16 语种兼容模式说明**：在设置页与复习顶栏 `Aa` 面板补充 `compatModeSub` 清晰说明（「保留卡片原有样式与脚本，兼容复杂模板」），与移动端完全统一。
+
+- **[Antigravity] 真实牌组兼容性 4 项修复（拼写对比自动沙盒、媒体 `%20` 路径双解码、首屏队列字节预算截断与深色 Pygments 代码块对比度）**（改 [`bridge/review_service.py`](bridge/review_service.py)、[`bridge/media_utils.py`](bridge/media_utils.py)、[`frontend/src/index.css`](frontend/src/index.css) 并重建 `web/`）：
+  - **`{{type:}}` 自动进沙盒**：`needs_sandbox` 新增 `[[type:` 检测，确保无脚本的拼写核对卡默认切入 Track B 沙盒呈现 `#typeans` 输入框与 diff 比对。
+  - **字面 `%XX` 媒体文件名防双解码**：新增 `_resolve_media_filename`，先核对 `media_dir` 原始路径是否存在，存在时保留原名（将 `%` 编为 `%25`），不存在再回退 `unquote`，修复含 `%20` 文件名加载 404。
+  - **首屏队列字节预算与去重**：`_serialize_cids_batch` 在首屏分片下增加 `1 MB` 软预算截断，超预算卡片自动转入 `remainingCardIds` 后台拉取；非遮挡长卡的 `frontAnswerHtml` 与 `frontHtml` 一致时不再重复下发。
+  - **深色 Pygments 代码块对比度守卫**：为 `.dark .anki-native-card` 下的 `.highlighttable` / `.highlight` / `.codehilite` / `.linenodiv` 强制暗色代码底色与高对比前景字，解决浅色内联背景配浅灰字不可读问题。
+
+## [v1.9.1] - 2026-12-02
+
+- **[Antigravity] 补齐「草稿纸（`scratchpad`）」与「成就分享卡片（`share_card`）」匿名功能埋点并同步统计看板**（改 [`frontend/src/components/reviewer/ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)、[`frontend/src/components/stats/StatsView.tsx`](frontend/src/components/stats/StatsView.tsx) 与 [`scripts/analytics-worker/worker.js`](scripts/analytics-worker/worker.js)）：
+  - 在 `ReviewerView.tsx` 监听 `scratchpadOpen` 从关闭切为开启时上报 `scratchpad`；在 `StatsView.tsx` 点击打开成就分享卡片弹窗时上报 `share_card`（均按天每设备去重）；同步在看板 `FEATURE_NAMES` 补充中文映射并部署上线。
+
+## [v1.9.0] - 2026-11-30
+
+- **[Gemini] v1.9.0「新版亮点 (What's New)」开屏引导更新**（改 [`frontend/src/utils/whatsNew.ts`](frontend/src/utils/whatsNew.ts)、[`frontend/src/components/common/ThemeIllustrations.tsx`](frontend/src/components/common/ThemeIllustrations.tsx)、全量 16 语种词典、[`tests/frontend/specs/whatsNew.spec.tsx`](tests/frontend/specs/whatsNew.spec.tsx) 与 [`tests/test_frontend_bundle.mjs`](tests/test_frontend_bundle.mjs)）：
+  - 将 `CURRENT_WHATS_NEW_ID` 升级为 `1.9-highlights`（展示版本 `v1.9`），4 页图文聚焦本次核心实用升级：学习统计全面升级（周期切换 + 牌组健康度对比）、成就打卡卡片一键分享、复习舞台全屏草稿纸、原生单卡编辑器弹窗与深色/休假底层优化。
+
+- **[Antigravity / Gemini] 学习统计「成就分享」打卡卡片生成器、复习舞台全屏透明草稿纸、非侵入式原生单卡编辑器弹窗与底层渲染/休假重构**：
+  - **学习统计「成就分享」打卡卡片生成器**（新增 [`frontend/src/components/stats/StatsShareCardModal.tsx`](frontend/src/components/stats/StatsShareCardModal.tsx) 与 [`tests/frontend/specs/statsShareCard.spec.tsx`](tests/frontend/specs/statsShareCard.spec.tsx)）：支持 2× 高清 Canvas PNG 导出，内置票根 / 拍立得样式、`3:4` / `1:1` 比例、里程碑 / 周报模式、Coco 插画、随机学习语录与隐私开关，并接入原生 Qt 保存对话框与剪贴板图片复制。
+  - **复习舞台全屏透明草稿纸（Scratchpad）**（新增 [`frontend/src/components/reviewer/ReviewerScratchpad.tsx`](frontend/src/components/reviewer/ReviewerScratchpad.tsx) 与 [`tests/frontend/specs/reviewerScratchpad.spec.tsx`](tests/frontend/specs/reviewerScratchpad.spec.tsx)；改 [`ReviewerView.tsx`](frontend/src/components/reviewer/ReviewerView.tsx)）：复习页顶栏画笔按钮或 `Cmd/Ctrl + D` 一键呼出，支持画笔 / 荧光笔 / 对象级橡皮擦、4 色 3 档线宽、撤销/重做/清空、滚轮穿透滚动卡片及本地偏好持久化，严格遵守 Windows Qt6 防闪烁规范。
+  - **非侵入式原生单卡编辑器弹窗**（新增 [`bridge/native_editor.py`](bridge/native_editor.py) 与 [`tests/test_native_editor.py`](tests/test_native_editor.py)；改 [`bridge/router.py`](bridge/router.py)、[`CardEditorModal.tsx`](frontend/src/components/quick-add/CardEditorModal.tsx) 与 [`useAppStore.ts`](frontend/src/stores/useAppStore.ts)）：在编辑卡片底部栏提供「原生编辑器」入口，以独立 `QDialog` 嵌入 Anki 原生编辑器（Anki 26.08+ 优先 `aqt.editor_legacy.Editor`），零侵入 `mw.reviewer.card`，顺畅兼容 HyperTTS / AwesomeTTS / AnkiHub / Image Occlusion 等第三方插件。
+  - **Track A 智能深色模式分级与 `.nightMode` 选择器改写**（改 [`bridge/media_utils.py`](bridge/media_utils.py) 与 [`tests/test_general_fixes.py`](tests/test_general_fixes.py)）：自动识别 `dark-aware` / `basic` / `light-only` 模板，让原生 Basic/Cloze 及支持夜色的模板自然融入深色画布，同时为纯浅色词典卡保守保留白纸兜底。
+  - **休假模式防扎堆顺延与万卡性能重构**（改 [`bridge/vacation_service.py`](bridge/vacation_service.py) 与 [`tests/test_card_safety.py`](tests/test_card_safety.py)）：休假 N 天时将到期卡与未来复习卡统一顺延 `+N` 天避免返工日扎堆；切换为批量 `update_cards` + 异步非阻塞备份 + 独立侧车快照文件（防止 `meta.json` 膨胀）并跳过筛选牌组，取消休假保持零差异无损还原。
+  - **5 步新手引导打磨、禅模式环境音减半、分层动效庆祝插画与手势稳定性**：同步纳入 5 步欢迎引导优化、同步猫帧动画、禅模式白噪音音量减半、庆祝插画双星光图层动效、Windows 窗口 `setGeometry` 几何守卫与触控板滑卡回顶稳定窗。
+
+- **[Antigravity] 补齐「学习 / 复习卡片」功能埋点并修复中途退出复习漏报 `review_session`**（改 [`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts) 与 [`scripts/analytics-worker/worker.js`](scripts/analytics-worker/worker.js)）：
+  - **新增 `card_review` 功能埋点**：在 `answerCurrentCard` 完成真实卡片评分后上报 `feature_use: 'card_review'`（前端按本地日节流避免每次评分重复走 IPC，后端沿用按天每设备去重），并在看板 `FEATURE_NAMES` 中映射为「学习 / 复习卡片」。
+  - **修复 `review_session` 中途退出漏报**：在 `exitReview()` 与复习态切走 Tab（`setActiveTab()`）时，若非预览、未触发清零完成且 `sessionStudiedCount > 0`，补发 `review_session` 携带已学张数，避免只统计清零用户。
+
+- **[Gemini] 学习统计页全量 UI/UX 与无障碍审计修复（P0 + P1 + P2 共 18 项）**（新增 [`frontend/src/hooks/useChartRovingFocus.ts`](frontend/src/hooks/useChartRovingFocus.ts)；改 [`frontend/src/components/stats/StatsView.tsx`](frontend/src/components/stats/StatsView.tsx)、[`frontend/src/index.css`](frontend/src/index.css)、全量 16 语种词典、[`docs/INTERACTION.md`](docs/INTERACTION.md)、[`tests/frontend/specs/render.spec.tsx`](tests/frontend/specs/render.spec.tsx) 与 [`tests/frontend/specs/statsInsights.spec.ts`](tests/frontend/specs/statsInsights.spec.ts)）：
+  - **P0（语义与信息准确）**：留存率胶囊与曲线末期差值按目标留存率动态分档着色（达标绿 / 低于目标 10pp 内琥珀 / 低于 10pp 以上警戒红），消除「低于目标却绿字」误导；留存趋势右上角改为展示相对目标差值（如 `-0.2% 距目标`）避免与 KPI 卡重复；所有时间范围标注胶囊统一改用中性灰 `.stats-kpi-pill--neutral` 并明确标注 `固定半年` / `历史累计`；24 小时活跃图以顶部绿色圆点 + 描边环与图例清晰区分「复习量峰值」与「黄金时段（最高正确率）」。
+  - **P1（无障碍、高对比度与设计系统一致）**：清零组件内硬编码 `#8E8E93` 与 `border-black/[0.04]`，统一接入 `--text-secondary` 与 `--chart-grid` 语义令牌；周期切换器由 `role="tablist"` 改为语义化 `<fieldset>` + `<input type="radio">` 复用 `.settings-segmented-bar`；抽离 `useChartRovingFocus` 为预测柱、留存折线与 24 小时图实现单 Tab 落点与 `ArrowLeft`/`ArrowRight`/`Home`/`End` 键盘漫游（含 RTL 镜像）；补齐 `@media (forced-colors: active)` 图表高对比度描边、`<figure>` + `sr-only` `<figcaption>` 屏幕阅读器摘要、成熟度堆叠条去重复聚焦并增加 `.stats-maturity-unseen` 斜线区分未学新卡、以及移除黄金时段静态胶囊多余的 `tabIndex` 与重复 Tooltip。
+  - **P2（精度与细节打磨）**：日均负载数字取整并补齐预测图 Y 轴峰值与均值虚线内联标注；对齐 24 小时图刻度（`00:00`–`23:00`）与预测图刻度到实际柱条中心；留存趋势曲线按真实 `bucketDate` 比例定位 X 轴；为 4 张 KPI 卡统一补齐 `(i)` 解释浮层；洞察提示条允许最多两行自然换行、常驻低存在感关闭按钮并按 Profile 隔离持久化已关闭状态；为 KPI 主数值与表格单元格启用 `.selectable-text`；通过 `.stats-chart-card` 容器查询在窄宽下自动稀疏次要刻度与图例。
+
+- **[Gemini] 学习统计页新增「时间周期切换（近 7 天 / 近 30 天 / 近 90 天 / 全部）」与全部牌组视角下的「牌组健康度对比表」**（改 [`bridge/deck_service.py`](bridge/deck_service.py)、[`frontend/src/bridge/pycmd.ts`](frontend/src/bridge/pycmd.ts)、[`frontend/src/data/mockData.ts`](frontend/src/data/mockData.ts)、[`frontend/src/utils/statsInsights.ts`](frontend/src/utils/statsInsights.ts)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/components/stats/StatsView.tsx`](frontend/src/components/stats/StatsView.tsx)、全量 16 语种词典、[`tests/test_stats_phase1.py`](tests/test_stats_phase1.py) 与 [`tests/frontend/specs/statsInsights.spec.ts`](tests/frontend/specs/statsInsights.spec.ts)）：
+  - **时间周期切换（默认近 30 天）与自适应粒度**：顶栏新增紧凑分段控件 `近 7 天 | 近 30 天 | 近 90 天 | 全部`，后端 `get_statistics` 按所选周期联动 KPI（新晋长期记忆、周期学习节奏与上周期环比、专注时长）、24 小时活跃分布、答题按钮分布与三口径 True Retention（切至「全部」时左卡自动保持「近 30 天」避免与右侧历史累计重复），记忆留存趋势曲线自动切换统计粒度（`7d` 按天 / `30d` 按 3 天 / `90d` 按周 / `all` 按月），并引入请求序列号 `statsRequestSeq` 防竞态与无骨架闪动过渡。
+  - **牌组横向健康度对比表（全部牌组视角）**：当处于「全部牌组」且有效顶层牌组 ≥ 2 个时，在底部展示按顶层牌组自动汇总子牌组（排除筛选牌组与空牌组）的 6 列对比表（牌组、熟记进度、周期复习、真实保留率、重来率、未来 7 天到期），后端通过零 N+1 批量 SQL 聚合，前端支持点击表头排序、默认折叠至 8 行并可展开全部，点击任意牌组行即可直接下钻该牌组统计并平滑回顶。
+
+## [v1.8.5] - 2026-11-29
+
+- **[Antigravity] Windows Qt6 WebEngine 全局频闪根因紧急热修复与沙盒切卡无缝复用升级**：
+  - **彻底清零残留玻璃模糊与静态 GPU 合成层**：移除复习底栏、侧栏、弹层、Toast、图片灯箱、`CommandPaletteModal` 与 `dialog.support-dialog::backdrop` 中全部 `backdrop-blur` / `backdrop-filter: blur()` 声明并改用不透明表面令牌；移除空闲态 `.reviewer-swipe-glow` / `.reviewer-swipe-stamp` / `.reviewer-pull-flip-pill` 与卡片头部的常驻 `will-change` 合成层及 `.ui-toast` / `.reviewer-inspector` / `.reviewer-popover` 稳态 `transform`；拍平 `.greeting-watermark-stage` 外层与内层图标的嵌套 `mask-image`；并将 `view-transition-scope` / `view-transition-name` 严格限定在激活态 `[data-vt-scope="active"]` 过渡周期内，消除 Windows Direct3D11 ANGLE 合成器整窗频繁重绘闪黑。
+  - **跨卡热复用沙盒 `<iframe>` 消除切卡白闪与高度跳变**：移除 `<iframe key={cardId}>` 与卡片壳层的 `key={cardInstanceKey}` 强重建，新增 `anki-sandbox-card` 跨卡热替换协议，在保留同源沙盒 `<iframe>` 实例的前提下原子切换 `#qa` 内容、`#anki-model-css`、`#anki-cloze-css`、`body.className` 与缩放比例，并借助交替入场类 `ui-card-enter-alt` / `zen-paper-enter-alt` 保留换卡微动效；新增下一张卡自定义字体与 KaTeX 字体 CSS 预取，彻底消除首帧空白闪屏与字体回流跳动。
+  - **锁死沙盒高度双向振荡回路与布局防抖**：在沙盒内置样式 `body` 上强制 `height: auto !important; min-height: 0 !important;`，用 `requestAnimationFrame` 节流 `MutationObserver`，修复 `MutationObserver` 误清空 `roGrowthLocked` 的问题，并新增 `oscillationLockH`（600ms 内发生 ≥ 3 次双向反转即锁定至较大高度直到翻面或切卡）；为 `.reviewer-gesture-stage` 与 `.zen-review-stage` 增加 `scrollbar-gutter: stable`。
+  - **首屏快速建队对齐与探测移除**：简化 `WhatsNewModal.tsx` 中的 `canTransitionDisplay()` 检测逻辑以消除 DOM 探测写读抖动，并为 `initFromAnki` 队列刷新分支补全 `initialBatchSize: REVIEW_INITIAL_BATCH_SIZE` 与后台增量水合。
+
 ## [v1.8.4] - 2026-11-28
 
 - **[Antigravity] 全新「新版亮点 (What's New)」开屏引导弹窗、伴读小猫「安扣」插画体系、方向性 View Transitions 动效与侧栏单一焦点修复**（新增 [`frontend/src/components/common/WhatsNewModal.tsx`](frontend/src/components/common/WhatsNewModal.tsx)、[`frontend/src/utils/whatsNew.ts`](frontend/src/utils/whatsNew.ts)、[`frontend/src/utils/viewTransition.ts`](frontend/src/utils/viewTransition.ts)、3 组安扣 4-bit 索引透明蒙版插画资产、[`tests/frontend/specs/whatsNew.spec.tsx`](tests/frontend/specs/whatsNew.spec.tsx) 与 [`tests/test_whats_new.py`](tests/test_whats_new.py)；改 [`config.default.json`](config.default.json)、[`config.md`](config.md)、[`bridge/router.py`](bridge/router.py)、[`frontend/src/App.tsx`](frontend/src/App.tsx)、[`frontend/src/stores/useAppStore.ts`](frontend/src/stores/useAppStore.ts)、[`frontend/src/components/common/ThemeIllustrations.tsx`](frontend/src/components/common/ThemeIllustrations.tsx)、[`frontend/src/components/dashboard/StudyGoalsModal.tsx`](frontend/src/components/dashboard/StudyGoalsModal.tsx)、[`frontend/src/components/layout/Sidebar.tsx`](frontend/src/components/layout/Sidebar.tsx)、[`frontend/src/components/settings/SettingsModal.tsx`](frontend/src/components/settings/SettingsModal.tsx)、[`frontend/src/index.css`](frontend/src/index.css)、全量 16 语种词典、[`AGENTS.md`](AGENTS.md)、[`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md)、[`docs/INTERACTION.md`](docs/INTERACTION.md) 与 [`tests/frontend/specs/issue9ReviewStates.spec.tsx`](tests/frontend/specs/issue9ReviewStates.spec.tsx)）：

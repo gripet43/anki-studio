@@ -232,5 +232,137 @@ class TestEnhancedClozeSandboxSupport(unittest.TestCase):
         )
 
 
+    def test_overseas_interactive_templates_detected_without_false_positives(self):
+        svc = self._service()
+        # Positive matches (all include <script>)
+        anking_model = self._model(
+            "AnKingOverhaul (AnKing / AnKingMed)",
+            '<div class="cloze">{{cloze:Text}}</div><script>if(typeof oneByOne!=="undefined"){oneByOne();}</script>',
+        )
+        persistence_model = self._model(
+            "Custom Card",
+            '<div id="q">{{Front}}</div><script>if(Persistence.isAvailable()){Persistence.setItem("k","v");}</script>',
+        )
+        lapis_model = self._model(
+            "Lapis",
+            '<div id="q">{{Expression}}</div><script>initLapis();</script>',
+        )
+        jpmn_model = self._model(
+            "JPMN",
+            '<div id="q">{{Word}}</div><script>init();</script>',
+        )
+        migaku_model = self._model(
+            "Migaku Japanese",
+            '<div id="q">{{Target Word}}</div><script>renderMigaku();</script>',
+        )
+        for m in (anking_model, persistence_model, lapis_model, jpmn_model, migaku_model):
+            self.assertTrue(svc._template_needs_script_shim(m), f"expected sandbox for {m['name']}")
+
+        # Negative guards: script-free AnKing name and trivial Basic script must stay False
+        anking_no_script = self._model("AnKingOverhaul", '<div class="cloze">{{cloze:Text}}</div>')
+        plain_basic_script = self._model("Basic", "<div>{{Front}}</div><script>console.log(1)</script>")
+        self.assertFalse(svc._template_needs_script_shim(anking_no_script))
+        self.assertFalse(svc._template_needs_script_shim(plain_basic_script))
+
+
+    def test_detect_compat_suggestion_rules_and_no_false_positives(self):
+        svc = self._service()
+        # Script card not auto-sandboxed -> suggests 'script'
+        self.assertEqual(
+            svc._detect_compat_suggestion(
+                needs_sandbox=False,
+                mcq_payload=None,
+                has_model_script=True,
+                raw_q_text="<div>Q</div><script>x()</script>",
+                raw_a_text="<div>A</div>",
+                front_html="<div>Q</div>",
+                back_html="<div>A</div>",
+                sandbox_q="<div>Q</div>",
+                sandbox_a="<div>A</div>",
+                non_empty_field_count=2,
+            ),
+            (True, "script"),
+        )
+        # Interactive inline event / widget -> suggests 'interactive'
+        self.assertEqual(
+            svc._detect_compat_suggestion(
+                needs_sandbox=False,
+                mcq_payload=None,
+                has_model_script=False,
+                raw_q_text='<button onclick="reveal()">Show</button>',
+                raw_a_text="<div>Answer</div>",
+                front_html="<div>Show</div>",
+                back_html="<div>Answer</div>",
+                sandbox_q='<button onclick="reveal()">Show</button>',
+                sandbox_a="<div>Answer</div>",
+                non_empty_field_count=2,
+            ),
+            (True, "interactive"),
+        )
+        # Empty Track A back when sandbox has substantive content -> suggests 'empty_render'
+        self.assertEqual(
+            svc._detect_compat_suggestion(
+                needs_sandbox=False,
+                mcq_payload=None,
+                has_model_script=False,
+                raw_q_text="<div>Front</div>",
+                raw_a_text="<div>Real Answer Text</div>",
+                front_html="<div>Front</div>",
+                back_html="<div></div>",
+                sandbox_q="<div>Front</div>",
+                sandbox_a="<div>Real Answer Text</div>",
+                non_empty_field_count=2,
+            ),
+            (True, "empty_render"),
+        )
+        # Normal Basic card -> (False, "")
+        self.assertEqual(
+            svc._detect_compat_suggestion(
+                needs_sandbox=False,
+                mcq_payload=None,
+                has_model_script=False,
+                raw_q_text="<div>Word</div>",
+                raw_a_text="<div>Definition</div>",
+                front_html="<div>Word</div>",
+                back_html="<div>Definition</div>",
+                sandbox_q="<div>Word</div>",
+                sandbox_a="<div>Definition</div>",
+                non_empty_field_count=2,
+            ),
+            (False, ""),
+        )
+        # Already sandboxed or MCQ -> (False, "")
+        self.assertEqual(
+            svc._detect_compat_suggestion(
+                needs_sandbox=True,
+                mcq_payload=None,
+                has_model_script=True,
+                raw_q_text="<script>x()</script>",
+                raw_a_text="",
+                front_html="",
+                back_html="",
+                sandbox_q="<div>Q</div>",
+                sandbox_a="<div>A</div>",
+                non_empty_field_count=2,
+            ),
+            (False, ""),
+        )
+        self.assertEqual(
+            svc._detect_compat_suggestion(
+                needs_sandbox=False,
+                mcq_payload={"mode": "single"},
+                has_model_script=True,
+                raw_q_text="<script>x()</script>",
+                raw_a_text="",
+                front_html="",
+                back_html="",
+                sandbox_q="<div>Q</div>",
+                sandbox_a="<div>A</div>",
+                non_empty_field_count=2,
+            ),
+            (False, ""),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

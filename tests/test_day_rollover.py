@@ -217,6 +217,127 @@ class TestDayRolloverUnit(unittest.TestCase):
             else:
                 sys.modules["aqt"] = orig_aqt
 
+    def test_day_rollover_skips_collection_access_during_sync_or_busy_progress(self):
+        class _GuardedSched:
+            @property
+            def today(self):
+                raise AssertionError("must not touch col.sched.today while syncing")
+
+            @property
+            def day_cutoff(self):
+                raise AssertionError("must not touch col.sched.day_cutoff while syncing")
+
+        now_ts = int(time.time())
+        guarded_col = SimpleNamespace(
+            sched=_GuardedSched(),
+            get_preferences=lambda: SimpleNamespace(rollover=0),
+            get_config=lambda *a, **kw: (_ for _ in ()).throw(
+                AssertionError("must not touch col.get_config while syncing")
+            ),
+            set_config=lambda *a, **kw: (_ for _ in ()).throw(
+                AssertionError("must not touch col.set_config while syncing")
+            ),
+        )
+        busy_flag = {"busy": False}
+        fake_mw = SimpleNamespace(
+            col=guarded_col,
+            progress=SimpleNamespace(busy=lambda: busy_flag["busy"]),
+        )
+
+        orig_aqt = sys.modules.get("aqt")
+        fake_aqt = types.ModuleType("aqt")
+        fake_aqt.mw = fake_mw
+        sys.modules["aqt"] = fake_aqt
+        try:
+            host = AnkiModernHost()
+            host.is_modern_visible = True
+            host._rollover_shot_timer = _FakeTimer()
+
+            # 1. Host rollover skipped while _sync_in_progress is True
+            host._sync_in_progress = True
+            self.assertFalse(host._check_day_rollover(source="focus", force_reschedule=True))
+            self.assertEqual(len(host._rollover_shot_timer.started_ms), 0)
+
+            # 2. Host rollover skipped while mw.progress.busy() is True
+            host._sync_in_progress = False
+            busy_flag["busy"] = True
+            self.assertFalse(host._check_day_rollover(source="guard_timer", force_reschedule=True))
+            self.assertEqual(len(host._rollover_shot_timer.started_ms), 0)
+
+            # 3. Post-sync rollover (`source="sync"`) still runs once `_sync_in_progress` clears,
+            #    even if a trailing progress counter hasn't settled yet
+            fake_mw.col = SimpleNamespace(
+                sched=_FakeSched(today=800, day_cutoff=now_ts + 3600),
+                get_preferences=lambda: SimpleNamespace(rollover=0),
+            )
+            self.assertFalse(host._check_day_rollover(source="sync", force_reschedule=True))
+            self.assertEqual(len(host._rollover_shot_timer.started_ms), 1)
+        finally:
+            if orig_aqt is None:
+                sys.modules.pop("aqt", None)
+            else:
+                sys.modules["aqt"] = orig_aqt
+
+        # 4. BridgeRouter skips check_day_rollover and handle_pycmd reconcile when syncing or progress busy
+        sync_in_flight = {"active": True}
+        progress_busy = {"active": False}
+        saved_cfg = {}
+        router = BridgeRouter(
+            col_getter=lambda: guarded_col,
+            mw_getter=lambda: SimpleNamespace(
+                col=guarded_col,
+                progress=SimpleNamespace(busy=lambda: progress_busy["active"]),
+                pm=SimpleNamespace(sync_auth=lambda: b"hkey"),
+                on_sync_button_clicked=lambda: None,
+            ),
+            config_getter=lambda: dict(saved_cfg),
+            config_writer=lambda patch: (saved_cfg.update(patch) or dict(saved_cfg)),
+            sync_state_getter=lambda: {"inProgress": sync_in_flight["active"]},
+        )
+
+        # Preferences actions must also skip col.config reads/writes while syncing
+        prefs_res = router.action_get_preferences({})
+        self.assertIn("reviewFontFamily", prefs_res)
+        save_res = router.action_save_preferences(
+            {"quickGuideSeen": True, "reviewFontFamily": "serif"}
+        )
+        self.assertTrue(save_res.get("saved"))
+        self.assertTrue(saved_cfg.get("quick_guide_seen"))
+        self.assertEqual(saved_cfg.get("review_font_family"), "serif")
+
+        res_sync = router.action_check_day_rollover({"source": "window_focus"})
+        self.assertFalse(res_sync["changed"])
+        self.assertTrue(res_sync["skippedDuringSync"])
+
+        sync_in_flight["active"] = False
+        progress_busy["active"] = True
+        res_busy = router.action_check_day_rollover({"source": "window_focus"})
+        self.assertFalse(res_busy["changed"])
+        self.assertTrue(res_busy["skippedDuringSync"])
+
+        # 5. handle_pycmd('sync') and window chrome actions skip pre-action vacation/safety reconciliation
+        reconcile_calls = {"vacation": 0, "safety": 0}
+        router.vacation_service.reconcile_expired_vacation = lambda: reconcile_calls.__setitem__(
+            "vacation", reconcile_calls["vacation"] + 1
+        )
+        router.vacation_service.reconcile_safety_ticket = lambda: reconcile_calls.__setitem__(
+            "safety", reconcile_calls["safety"] + 1
+        )
+        progress_busy["active"] = False
+        reply_raw = router.handle_pycmd('modern_anki:{"action":"sync","data":{}}')
+        reply = json.loads(reply_raw or "{}")
+        self.assertEqual(reply.get("status"), "success")
+        self.assertEqual(reconcile_calls["vacation"], 0)
+        self.assertEqual(reconcile_calls["safety"], 0)
+
+        chrome_raw = router.handle_pycmd(
+            'modern_anki:{"action":"set_zen_window_chrome","data":{"hidden":true}}'
+        )
+        chrome_reply = json.loads(chrome_raw or "{}")
+        self.assertEqual(chrome_reply.get("status"), "success")
+        self.assertEqual(reconcile_calls["vacation"], 0)
+        self.assertEqual(reconcile_calls["safety"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,7 @@ import {
 import { usePresence } from '../../hooks/usePresence';
 import { StudioSelect } from '../common/StudioSelect';
 import { Tooltip } from '../common/Tooltip';
-import { ChevronDownIcon, CloseIcon } from '../common/Icons';
+import { ChevronDownIcon, CloseIcon, CustomStudyIcon } from '../common/Icons';
 import { translate } from '../../i18n/translations';
 import { appActions, useAppStore, useAppStoreSelector } from '../../stores/useAppStore';
 import { expandSelectedLibraryCardIds } from '../../utils/libraryCustomStudy';
@@ -30,6 +30,7 @@ const CustomStudyModalContent: React.FC<{
     customStudyModalOpen,
     customStudyInitialPreset,
     customStudyInitialDeckId,
+    customStudyInitialDays,
     customStudyLibraryContext,
     decks,
     libraryAllTags,
@@ -60,7 +61,7 @@ const CustomStudyModalContent: React.FC<{
   const [preset, setPreset] = useState<CustomStudyParams['preset']>(initialPresetValue);
   const [deckId, setDeckId] = useState<string>(customStudyInitialDeckId || 'all');
   const [days, setDays] = useState<number>(
-    initialPresetValue === 'ahead' ? 3 : 7
+    initialPresetValue === 'ahead' ? customStudyInitialDays ?? 3 : 7
   );
   const [flag, setFlag] = useState<string>(
     initialPresetValue === 'flagged' ? 'flagged' : 'all'
@@ -119,7 +120,7 @@ const CustomStudyModalContent: React.FC<{
         setLimit(30);
         setIsPreviewOnly(true);
       } else if (nextPreset === 'ahead') {
-        setDays(3);
+        setDays(customStudyInitialDays ?? 3);
         setSortOrder('due_asc');
         setFlag('all');
         setLimit(30);
@@ -135,6 +136,7 @@ const CustomStudyModalContent: React.FC<{
     customStudyModalOpen,
     customStudyInitialPreset,
     customStudyInitialDeckId,
+    customStudyInitialDays,
     customStudyLibraryContext,
   ]);
 
@@ -517,11 +519,7 @@ const CustomStudyModalContent: React.FC<{
         <header className="px-5 py-3.5 border-b border-black/5 dark:border-white/8 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-[var(--brand-soft)] text-[var(--brand-text)] flex items-center justify-center shrink-0">
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="9.5" />
-                <circle cx="12" cy="12" r="5.5" />
-                <circle cx="12" cy="12" r="1.8" fill="currentColor" />
-              </svg>
+              <CustomStudyIcon className="w-4 h-4" strokeWidth={2.1} />
             </div>
             <h2 id="custom-study-modal-title" className="text-[15px] font-bold tracking-tight truncate">
               {t('customStudyModalTitle')}

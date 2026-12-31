@@ -31,6 +31,7 @@ from .media_utils import (
     render_sandbox_card_sides,
     strip_cloze_markup,
 )
+from .mcq_notetype import detect_canonical_mcq_mode, detect_mcq_mode, ensure_mcq_notetypes as ensure_mcq_models
 
 _TEMPLATE_TOKEN_RE = re.compile(r"\{\{([^{}]+)\}\}")
 _KNOWN_CLOZE_FILTER_PREFIXES = {"text", "type", "cloze", "hint", "furigana", "kanji", "kana"}
@@ -38,7 +39,31 @@ _SPECIAL_TEMPLATE_TAGS = {"frontside", "tags", "type", "deck", "subdeck", "card"
 _FRONTSIDE_RE = re.compile(r"\{\{\s*FrontSide\s*\}\}", flags=re.I)
 _CLOZE_TOKEN_CHECK_RE = re.compile(r"\{\{[^}]*\bcloze:", flags=re.I)
 _EXISTING_CLOZE_FIELD_RE = re.compile(r"\{\{\s*(?:[^}]*:)?cloze:([^:}]+)\}\}", flags=re.I)
-_STOCK_BASIC_NAMES = {"basic", "问答题", "基础"}
+_STOCK_BASIC_NAMES = {
+    "basic",
+    "问答题",
+    "問答題",
+    "基础",
+    "基礎",
+    "基本",
+    "einfach",
+    "basique",
+    "básico",
+    "базовая",
+}
+_STOCK_CLOZE_NAMES = {
+    "cloze",
+    "填空题",
+    "填空題",
+    "填空",
+    "穴埋め",
+    "빈칸 뚫기",
+    "lückentext",
+    "texte à trous",
+    "respuesta anidada",
+    "omissão de palavras",
+    "задания с пропусками",
+}
 _IO_RECT_SPAN_STRIP_RE = re.compile(
     r'<span\b[^>]*\bclass\s*=\s*["\'][^"\']*\banki-io-rect\b[^"\']*["\'][^>]*>[\s\S]*?</span\s*>',
     flags=re.I,
@@ -427,6 +452,139 @@ class EditService:
         has_custom_css = bool(css and ("class" in tmpl_blob or ".card" not in css or len(css) > 240))
         return not (has_custom_markup or has_custom_css)
 
+    @classmethod
+    def _select_default_standard_model(
+        cls, all_models: List[Dict[str, Any]], col=None
+    ) -> Optional[Dict[str, Any]]:
+        """Select the collection's default Basic Q&A model when quick-adding without an explicit model.
+
+        Skips Cloze, Image Occlusion, companion Cloze, and built-in/compatible MCQ models
+        so alphabetically earlier templates like 'Anki Studio Multiple Choice' never hijack
+        standard Basic card creation.
+        """
+        std_models = [
+            m
+            for m in all_models
+            if isinstance(m, dict)
+            and int(m.get("type", 0) or 0) == 0
+            and not _is_image_occlusion_model(m)
+            and len(m.get("flds") or []) >= 2
+            and not m.get("anki_studio_companion_of")
+        ]
+        non_mcq = [
+            m
+            for m in std_models
+            if detect_canonical_mcq_mode(m) is None and detect_mcq_mode(m) is None
+        ]
+
+        def _is_single_tmpl(m: Dict[str, Any]) -> bool:
+            tmpls = m.get("tmpls") or []
+            return len(tmpls) <= 1
+
+        def _is_type_answer(m: Dict[str, Any]) -> bool:
+            tmpls = m.get("tmpls") or []
+            return any(
+                "{{type:" in (str(t.get("qfmt", "")) + str(t.get("afmt", "")))
+                for t in tmpls
+                if isinstance(t, dict)
+            )
+
+        def _is_stock_kind_basic(m: Dict[str, Any]) -> bool:
+            try:
+                return int(m.get("originalStockKind", 0) or 0) == 1
+            except (TypeError, ValueError):
+                return False
+
+        # 1. Exact unmodified Anki stock Basic (name matches Basic/问答题/基础, <=2 fields, clean HTML/CSS)
+        for m in non_mcq:
+            if cls._is_stock_basic_model(m) and _is_single_tmpl(m):
+                return m
+
+        # 2. Name matches Basic / 问答题 / 基础 (even if user customized CSS or added a field)
+        for m in non_mcq:
+            name_lower = str(m.get("name", "") or "").strip().lower()
+            if name_lower in _STOCK_BASIC_NAMES and _is_single_tmpl(m):
+                return m
+
+        # 3. Other locale's stock Basic (originalStockKind == 1, 2 fields, single clean template)
+        #    NOTE: Imported/cloned custom note types (e.g. '古诗') often inherit originalStockKind == 1,
+        #    so this must come AFTER exact Basic/问答题 name checks and require 2 fields + non-type-answer.
+        for m in non_mcq:
+            if (
+                _is_stock_kind_basic(m)
+                and len(m.get("flds") or []) == 2
+                and _is_single_tmpl(m)
+                and not _is_type_answer(m)
+            ):
+                return m
+
+        # 4. Any clean 2-field, single-template, non-type-answer standard model
+        for m in non_mcq:
+            if len(m.get("flds") or []) == 2 and _is_single_tmpl(m) and not _is_type_answer(m):
+                return m
+
+        # 5. Any remaining non-MCQ standard model
+        if non_mcq:
+            return non_mcq[0]
+
+        # 5. Final fallback: col.models.current() if standard, else first std_model
+        if col is not None and hasattr(col, "models") and hasattr(col.models, "current"):
+            try:
+                cur = col.models.current()
+                if isinstance(cur, dict) and int(cur.get("type", 0) or 0) == 0 and not _is_image_occlusion_model(cur):
+                    return cur
+            except Exception:
+                pass
+        return std_models[0] if std_models else None
+
+    @classmethod
+    def _select_default_cloze_model(
+        cls, all_models: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """Select the collection's default Cloze model when quick-adding Cloze without an explicit model.
+
+        Prioritizes Anki's stock Cloze / 填空题 model over imported custom Cloze templates
+        that may sort earlier alphabetically.
+        """
+        non_companion = [
+            m
+            for m in all_models
+            if isinstance(m, dict)
+            and int(m.get("type", 0) or 0) == 1
+            and not _is_image_occlusion_model(m)
+            and not m.get("anki_studio_companion_of")
+        ]
+        companions = [
+            m
+            for m in all_models
+            if isinstance(m, dict)
+            and int(m.get("type", 0) or 0) == 1
+            and not _is_image_occlusion_model(m)
+            and m.get("anki_studio_companion_of")
+        ]
+
+        # 1. Exact stock Cloze name with <= 2 fields (e.g. Text + Back Extra)
+        for m in non_companion:
+            name_lower = str(m.get("name", "") or "").strip().lower()
+            if name_lower in _STOCK_CLOZE_NAMES and len(m.get("flds") or []) <= 2:
+                return m
+
+        # 2. Stock Cloze name (even if user added extra fields)
+        for m in non_companion:
+            name_lower = str(m.get("name", "") or "").strip().lower()
+            if name_lower in _STOCK_CLOZE_NAMES:
+                return m
+
+        # 3. Any clean 2-field non-companion Cloze (covers other localized stock Cloze names)
+        for m in non_companion:
+            if len(m.get("flds") or []) <= 2:
+                return m
+
+        # 4. Fallback to first non-companion Cloze, then companion Cloze
+        if non_companion:
+            return non_companion[0]
+        return companions[0] if companions else None
+
     def update_card_inline(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """
         Saves inline edits directly to the SQLite database via Anki's native note update API.
@@ -585,15 +743,55 @@ class EditService:
             target_did = int(out.id)
 
         if target_did is not None and target_cids:
-            col.set_deck(target_cids, target_did)
+            target_is_filtered = False
+            if hasattr(col, "decks") and hasattr(col.decks, "get"):
+                try:
+                    target_deck = col.decks.get(target_did, default=False)
+                except TypeError:
+                    try:
+                        target_deck = col.decks.get(target_did)
+                    except Exception:
+                        target_deck = None
+                except Exception:
+                    target_deck = None
+                if isinstance(target_deck, dict) and int(target_deck.get("dyn", 0) or 0) == 1:
+                    target_is_filtered = True
+            if not target_is_filtered:
+                relocate_cids: List[int] = []
+                for cid_val in target_cids:
+                    cur_did = None
+                    if hasattr(col, "get_card"):
+                        try:
+                            c_obj = col.get_card(cid_val)
+                            if c_obj is not None and getattr(c_obj, "did", None) is not None:
+                                cur_did = int(c_obj.did)
+                        except Exception:
+                            cur_did = None
+                    if cur_did is None or cur_did != target_did:
+                        relocate_cids.append(cid_val)
+                if relocate_cids:
+                    col.set_deck(relocate_cids, target_did)
 
         # Bug #2 Fix: Persist `suspended` status to Anki's scheduler database
         if "suspended" in data and target_cids:
             should_suspend = bool(data["suspended"])
-            if should_suspend:
-                col.sched.suspend_cards(target_cids)
-            else:
-                col.sched.unsuspend_cards(target_cids)
+            change_cids: List[int] = []
+            for cid_val in target_cids:
+                cur_queue = None
+                if hasattr(col, "get_card"):
+                    try:
+                        c_obj = col.get_card(cid_val)
+                        if c_obj is not None and getattr(c_obj, "queue", None) is not None:
+                            cur_queue = int(c_obj.queue)
+                    except Exception:
+                        cur_queue = None
+                if cur_queue is None or (should_suspend and cur_queue != -1) or (not should_suspend and cur_queue == -1):
+                    change_cids.append(cid_val)
+            if change_cids:
+                if should_suspend:
+                    col.sched.suspend_cards(change_cids)
+                else:
+                    col.sched.unsuspend_cards(change_cids)
 
         if "flags" in data and target_cids:
             try:
@@ -738,6 +936,7 @@ class EditService:
                     "id": m_id,
                     "name": m_name,
                     "isCloze": is_cloze,
+                    "mcqMode": detect_canonical_mcq_mode(m),
                     "fields": flds,
                     "isReversed": is_reversed,
                     "isTypeAnswer": is_type_ans,
@@ -746,6 +945,33 @@ class EditService:
             pass
 
         return {"success": True, "noteTypes": out}
+
+    def ensure_mcq_notetypes(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Idempotently ensures built-in Anki Studio Single Choice & Multiple Choice models exist."""
+        col = self.col
+        if col is None or not hasattr(col, "models"):
+            return {"success": False, "models": [], "error": "Collection unavailable"}
+        raw_modes = (data or {}).get("modes")
+        if isinstance(raw_modes, list) and raw_modes:
+            modes = tuple("multiple" if str(x).strip().lower() == "multiple" else "single" for x in raw_modes)
+        else:
+            modes = ("single", "multiple")
+        ensured = ensure_mcq_models(col, modes=modes)
+        out = [
+            {
+                "id": str(m.get("id") or ""),
+                "name": str(m.get("name") or ""),
+                "mcqMode": detect_canonical_mcq_mode(m) or detect_mcq_mode(m),
+                "fields": [
+                    str(f.get("name") or "")
+                    for f in (m.get("flds") or [])
+                    if isinstance(f, dict) and f.get("name")
+                ],
+            }
+            for m in ensured
+            if isinstance(m, dict)
+        ]
+        return {"success": True, "models": out}
 
     @staticmethod
     def _normalize_for_dup_check(raw_html: str) -> str:
@@ -999,13 +1225,24 @@ class EditService:
         target_did = self._resolve_target_deck(col, deck_id_raw, deck_name)
 
         fields_payload = data.get("fields") if isinstance(data.get("fields"), dict) else {}
-        cloze_in_payload = _find_cloze_field_names(
-            [("front", front), ("back", back)] + [(str(k), v) for k, v in fields_payload.items()]
+        note_preset = str(data.get("notePreset") or "").strip().lower()
+        cloze_in_payload = (
+            []
+            if note_preset in ("mcq_single", "mcq_multiple")
+            else _find_cloze_field_names(
+                [("front", front), ("back", back)] + [(str(k), v) for k, v in fields_payload.items()]
+            )
         )
         is_cloze = bool(cloze_in_payload)
         all_models = self._all_models_with_companions(col)
         req_model = self._find_model_by_id_or_name(col, requested_model_id, requested_model_name)
         model = None
+
+        if req_model is None and note_preset in ("mcq_single", "mcq_multiple"):
+            target_mcq_mode = "multiple" if note_preset == "mcq_multiple" else "single"
+            ensured_mcq = ensure_mcq_models(col, modes=(target_mcq_mode,))
+            if ensured_mcq:
+                model = ensured_mcq[0]
 
         # 1. Explicit model selection:
         #    - Standard card: honor requested model directly.
@@ -1070,16 +1307,10 @@ class EditService:
                     model = self._ensure_companion_cloze_model(col, current_m, cur_cloze_fields)
 
         if model is None:
-            prioritized_models = [
-                m for m in all_models if not m.get("anki_studio_companion_of")
-            ] + [m for m in all_models if m.get("anki_studio_companion_of")]
-            for m in prioritized_models:
-                if is_cloze and m.get("type") == 1 and not _is_image_occlusion_model(m):
-                    model = m
-                    break
-                if not is_cloze and m.get("type") == 0 and len(m.get("flds", [])) >= 2:
-                    model = m
-                    break
+            if is_cloze:
+                model = self._select_default_cloze_model(all_models)
+            else:
+                model = self._select_default_standard_model(all_models, col)
         if model is None:
             model = col.models.current()
 
@@ -1130,37 +1361,79 @@ class EditService:
             "isCloze": bool((model or {}).get("type") == 1),
         }
 
+    @staticmethod
+    def _resolve_scope_card_ids(col, card_ids: List[int], scope: str) -> List[int]:
+        """Expands card IDs to all sibling cards of their notes when scope == 'note'."""
+        if scope != "note" or col is None or not card_ids:
+            return card_ids
+        expanded: List[int] = []
+        seen = set()
+        for cid in card_ids:
+            sibs = [cid]
+            try:
+                card = col.get_card(int(cid))
+                note = col.get_note(card.nid) if hasattr(col, "get_note") else card.note()
+                if note is not None and hasattr(note, "card_ids"):
+                    raw_sibs = [int(x) for x in note.card_ids()]
+                    if raw_sibs:
+                        sibs = raw_sibs
+            except Exception:
+                pass
+            for scid in sibs:
+                if scid not in seen:
+                    seen.add(scid)
+                    expanded.append(scid)
+        return expanded
+
     def toggle_suspend_card(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Suspends or unsuspends one or more cards."""
+        """Suspends or unsuspends one or more cards (or entire notes when scope == 'note')."""
         col = self.col
         card_ids = [int(cid) for cid in data.get("cardIds", []) if str(cid).isdigit()]
         if "cardId" in data and str(data["cardId"]).isdigit():
-            card_ids.append(int(data["cardId"]))
+            cid_single = int(data["cardId"])
+            if cid_single not in card_ids:
+                card_ids.append(cid_single)
 
+        scope = "note" if str(data.get("scope") or "card").strip().lower() == "note" else "card"
+        target_ids = self._resolve_scope_card_ids(col, card_ids, scope)
         suspend = bool(data.get("suspend", True))
-        if col and card_ids:
+        if col and target_ids:
             if suspend:
-                col.sched.suspend_cards(card_ids)
+                col.sched.suspend_cards(target_ids)
             else:
-                col.sched.unsuspend_cards(card_ids)
+                col.sched.unsuspend_cards(target_ids)
 
-        return {"changed": True, "cardIds": [str(c) for c in card_ids], "suspended": suspend}
+        return {
+            "changed": True,
+            "scope": scope,
+            "cardIds": [str(c) for c in target_ids],
+            "suspended": suspend,
+        }
 
     def toggle_bury_card(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Buries (postpones until tomorrow) or unburies one or more cards."""
+        """Buries (postpones until tomorrow) or unburies one or more cards (or entire notes when scope == 'note')."""
         col = self.col
         card_ids = [int(cid) for cid in data.get("cardIds", []) if str(cid).isdigit()]
         if "cardId" in data and str(data["cardId"]).isdigit():
-            card_ids.append(int(data["cardId"]))
+            cid_single = int(data["cardId"])
+            if cid_single not in card_ids:
+                card_ids.append(cid_single)
 
+        scope = "note" if str(data.get("scope") or "card").strip().lower() == "note" else "card"
+        target_ids = self._resolve_scope_card_ids(col, card_ids, scope)
         bury = bool(data.get("bury", True))
-        if col and card_ids:
+        if col and target_ids:
             if bury:
-                col.sched.bury_cards(card_ids, manual=True)
+                col.sched.bury_cards(target_ids, manual=True)
             else:
-                col.sched.unbury_cards(card_ids)
+                col.sched.unbury_cards(target_ids)
 
-        return {"changed": True, "cardIds": [str(c) for c in card_ids], "buried": bury}
+        return {
+            "changed": True,
+            "scope": scope,
+            "cardIds": [str(c) for c in target_ids],
+            "buried": bury,
+        }
 
     def forget_cards(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Resets one or more cards back to New via Anki's native scheduler API."""
@@ -1332,9 +1605,13 @@ class EditService:
                             if int(m.get("type", 0) or 0) == 0
                             and len(m.get("tmpls") or []) >= 2
                             and not _is_image_occlusion_model(m)
+                            and detect_canonical_mcq_mode(m) is None
+                            and detect_mcq_mode(m) is None
                         ),
                         None,
                     )
+                if base_model is None:
+                    base_model = self._select_default_standard_model(all_models, col)
                 if base_model is None:
                     try:
                         base_model = col.models.current()

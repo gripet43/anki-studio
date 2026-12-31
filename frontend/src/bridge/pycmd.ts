@@ -241,13 +241,27 @@ export interface VacationState {
   freezeNewCards: boolean;
   frozenDates: string[];
   shiftedCardCount?: number;
+  easyDaysApplied?: boolean;
+  easyDaysAdjustedCount?: number;
   createdAt?: string;
   pendingLimitRestore?: VacationPendingLimitRestore | null;
+}
+
+export interface EasyDaysSummary {
+  enabled: boolean;
+  hasMinimumDays: boolean;
+  hasReducedDays: boolean;
+  minimumWeekdays: number[];
+  reducedWeekdays: number[];
+  presetCount: number;
+  mixedPresets: boolean;
+  effectiveWeights?: number[] | null;
 }
 
 export interface BacklogStatus {
   totalDue: number;
   overdueCount: number;
+  todayDueReviewCount?: number;
   hasAvalanche: boolean;
   suggestedDays: number;
   perDayEstimate?: number;
@@ -267,6 +281,7 @@ export interface RescueDayDistribution {
   date: string;
   dateLabel: string;
   count: number;
+  easyDayLevel?: 'normal' | 'reduced' | 'minimum';
 }
 
 export interface VacationHistoryItem {
@@ -277,6 +292,8 @@ export interface VacationHistoryItem {
   reason: string;
   status: 'active' | 'completed' | 'ended_early' | 'cancelled';
   shiftedCardCount?: number;
+  easyDaysApplied?: boolean;
+  easyDaysAdjustedCount?: number;
   createdAt?: string;
   endedAt?: string;
   cancelledAt?: string;
@@ -291,11 +308,16 @@ export interface RescueReceipt {
   rescheduledCount: number;
   mode: 'amortize' | 'shift';
   days: number;
+  effectiveDays?: number;
+  easyDaysApplied?: boolean;
+  easyDaysSkippedMinDays?: number;
   dayDistribution: RescueDayDistribution[];
   cardSamples: RescueCardSample[];
   canUndo: boolean;
   status?: 'active' | 'undone';
   undoneAt?: string;
+  includeTodayDue?: boolean;
+  skippedConflictsCount?: number;
 }
 
 export interface ForecastDayItem {
@@ -306,11 +328,15 @@ export interface ForecastDayItem {
   young: number;
 }
 
+export type StatsPeriod = '7d' | '30d' | '90d' | 'all';
+export type RetentionGranularity = 'day' | '3day' | 'week' | 'month';
+
 export interface RetentionPoint {
   period: string;
   retentionRate: number;
   lapseRate: number;
   reviews: number;
+  bucketDate?: string;
 }
 
 export interface HourlyDistributionItem {
@@ -344,6 +370,44 @@ export interface TrueRetentionPeriod {
 export interface TrueRetentionData {
   last30d: TrueRetentionPeriod;
   allTime: TrueRetentionPeriod;
+  selectedPeriod?: TrueRetentionPeriod;
+}
+
+export interface DeckHealthRow {
+  deckId: string;
+  deckName: string;
+  totalCards: number;
+  matureCards: number;
+  maturePct: number;
+  periodReviews: number;
+  trueRetention: RetentionBucket;
+  desiredRetention: number | null;
+  againRate: number;
+  dueNext7d: number;
+}
+
+export interface AdvancedStatsBestHour {
+  hour: string;
+  hourNum: number;
+  count: number;
+  accuracy: number;
+}
+
+export interface AdvancedStatsSummary {
+  deckId: string;
+  period?: StatsPeriod;
+  periodDays?: number | null;
+  reviewsInPeriod?: number;
+  reviewsPrevPeriod?: number | null;
+  focusMinutesInPeriod?: number;
+  newlyMaturedInPeriod?: number;
+  newlyMatured7d: number;
+  newlyMatured30d: number;
+  reviewsThisWeek: number;
+  reviewsLastWeek: number;
+  focusMinutesThisWeek: number;
+  desiredRetention: number | null;
+  bestHour: AdvancedStatsBestHour | null;
 }
 
 export interface AdvancedStatsData {
@@ -358,10 +422,13 @@ export interface AdvancedStatsData {
   };
   forecast30d: ForecastDayItem[];
   retentionCurve: RetentionPoint[];
+  retentionGranularity?: RetentionGranularity;
   hourlyDistribution: HourlyDistributionItem[];
   answerButtons: AnswerButtonsData;
   trueRetention: TrueRetentionData;
   dailyLoad: number;
+  deckComparison?: DeckHealthRow[];
+  summary?: AdvancedStatsSummary;
 }
 
 export interface EnvInfo {
@@ -396,8 +463,12 @@ export interface SupportPromptState {
   lastActiveDate?: string;
   coreActionCount?: number;
 }
-export type ReviewContentScale = 90 | 100 | 115 | 130 | 150;
-export const REVIEW_CONTENT_SCALES: readonly ReviewContentScale[] = [90, 100, 115, 130, 150] as const;
+export type ReviewContentScale = 70 | 80 | 90 | 100 | 115 | 130 | 150;
+export const REVIEW_CONTENT_SCALES: readonly ReviewContentScale[] = [70, 80, 90, 100, 115, 130, 150] as const;
+export type ReviewFontFamily = 'default' | 'sans' | 'serif' | 'mono';
+export type ReviewLineHeight = 'compact' | 'normal' | 'relaxed';
+export type ReviewTextAlign = 'auto' | 'left' | 'center';
+export type CardPaperStyle = 'note' | 'cotton' | 'grid' | 'clean';
 
 export const AVATAR_PRESET_IDS = [
   'book',
@@ -465,6 +536,14 @@ export interface UserPreferences {
   reviewStageWidth?: ReviewStageWidth;
   /** 学习模式卡片内容流式缩放比例（%）。 */
   reviewContentScale?: ReviewContentScale;
+  /** 学习模式卡片字体（跨端同步）。 */
+  reviewFontFamily?: ReviewFontFamily;
+  /** 学习模式卡片行距（跨端同步）。 */
+  reviewLineHeight?: ReviewLineHeight;
+  /** 学习模式卡片对齐方式（跨端同步）。 */
+  reviewTextAlign?: ReviewTextAlign;
+  /** 常规学习卡片纸面材质（Track A & 选择题适用，兼容沙盒与禅模式豁免）。 */
+  cardPaperStyle?: CardPaperStyle;
   /** 学习模式操作栏位置：'bottom'（底部，默认）或 'side'（右侧栏）。 */
   reviewDockPosition?: ReviewDockPosition;
   /** 学习页面双指滑动手势开关（左右滑评分 / 下拉翻面），默认开启。 */
@@ -473,6 +552,18 @@ export interface UserPreferences {
   reviewSwipeLeftAction?: ReviewSwipeAction;
   /** 翻面后双指右滑对应的评分动作（默认 good）。 */
   reviewSwipeRightAction?: ReviewSwipeAction;
+  /** 选择题选项随机打乱（默认开启；"以上皆是/都不对"固定置底）。 */
+  mcqShuffleOptions?: boolean;
+  /** 卡片音频播放音量（0–100，默认 100）。 */
+  cardAudioVolume?: number;
+  /** 答题对错轻提示音效开关（默认关闭；禅模式下保持静音）。 */
+  reviewFeedbackSound?: boolean;
+  /** 学习提示音音量（0–100，默认 60）。 */
+  reviewFeedbackSoundVolume?: number;
+  /** 评分后显示顶部提示开关（默认开启；禅模式下保持静默）。 */
+  showReviewRatingToast?: boolean;
+  /** 复习进度条阶段里程碑与伴读小猫轻呼应开关（默认开启；禅模式下保持静默）。 */
+  showReviewMilestones?: boolean;
   /** 禅模式音效开关（默认开启）。 */
   zenSoundEnabled?: boolean;
   /** 禅模式音效音量（0–1，默认 0.5）。 */
@@ -485,6 +576,12 @@ export interface UserPreferences {
   supportPrompt?: SupportPromptState;
   /** 最近一次查看的「新版亮点（What's New）」版本开屏弹窗 ID（全局）。 */
   lastSeenWhatsNewId?: string;
+  /** 首次打开新手引导（Onboarding）完成状态（全局：'' / 'pending' / 'legacy' / 'v1'）。 */
+  onboardingCompletedId?: string;
+  /** 侧边栏常用功能速查按钮的一次性未读红点是否已查看（全局）。 */
+  quickGuideSeen?: boolean;
+  /** 当前 Profile 是否已见过首页倒计时一次性发现小红点（按 Profile 隔离持久化）。 */
+  studyGoalHintSeen?: boolean;
 }
 
 export interface SafetyWarning {
@@ -587,18 +684,39 @@ export interface StudyGoalsSnapshot {
   goals: StudyGoalItem[];
 }
 
+export interface StartupSyncState {
+  inProgress: boolean;
+  autoSyncExpected: boolean;
+  collectionReady?: boolean;
+  completed: boolean;
+  completedOk: boolean;
+  completedAt: number;
+}
+
+export interface UpcomingReviewPeak {
+  dayOffset: number;
+  targetDate: string;
+  count: number;
+  avg7d: number;
+  dailyLoad: number;
+}
+
 export interface DashboardData {
   userName: string;
+  profileName?: string;
   greeting: string;
   dateDisplay: string;
   dayBoundary?: DayBoundaryInfo;
   synced: boolean;
   syncedAt?: number;
+  startupSync?: StartupSyncState;
   language?: string;
   envInfo?: EnvInfo;
   preferences?: UserPreferences;
   vacation?: VacationState;
   backlog?: BacklogStatus;
+  easyDays?: EasyDaysSummary;
+  upcomingPeak?: UpcomingReviewPeak | null;
   todayStats: {
     completed: number;
     totalTodayWorkload?: number;
@@ -646,6 +764,21 @@ export interface DashboardData {
   lastRescueReceipt?: RescueReceipt | null;
   vacationHistory?: VacationHistoryItem[];
   rescueHistory?: RescueReceipt[];
+}
+
+export type NativeDialogTarget =
+  | 'browser'
+  | 'deck_options'
+  | 'stats'
+  | 'add'
+  | 'preferences'
+  | 'addons'
+  | 'notetypes';
+
+export interface OpenNativeDialogResult {
+  opened: boolean;
+  target: NativeDialogTarget;
+  error?: string;
 }
 
 export interface ReviewHistoryEntry {
@@ -702,6 +835,9 @@ export interface ReviewCardItem {
   fieldOrder?: string[];
   tags: string[];
   reps: number;
+  /** Raw `cards.reps` from SQLite (for optimistic concurrency; distinct from revlog display count). */
+  cardReps?: number;
+  cardMod?: number;
   lapses: number;
   intervalDays: number;
   stability: number;
@@ -717,6 +853,26 @@ export interface ReviewCardItem {
     easy: string;
   };
   history: ReviewHistoryEntry[];
+  /** 选择题结构化元数据（单选/多选模板由 Track A 原生交互组件渲染）。 */
+  mcq?: McqCardData;
+  /** 后端高置信度提示：当前 Track A 卡片包含脚本/交互元素或渲染为空，建议切兼容沙盒。 */
+  compatSuggested?: boolean;
+  compatSuggestReason?: 'script' | 'interactive' | 'empty_render' | '';
+}
+
+export interface McqOptionItem {
+  index: number;
+  html: string;
+  plain: string;
+  anchorLast: boolean;
+}
+
+export interface McqCardData {
+  mode: 'single' | 'multiple';
+  questionHtml: string;
+  options: McqOptionItem[];
+  correctIndices: number[];
+  explanationHtml: string;
 }
 
 export interface SandboxFontSpec {
@@ -922,6 +1078,15 @@ const NO_TIMEOUT_ACTIONS = new Set([
   'trigger_native_import',
   'trigger_native_export',
   'run_maintenance',
+  'set_vacation',
+  'end_vacation',
+  'cancel_vacation',
+  'restore_vacation_limits',
+  'rescue_backlog',
+  'undo_rescue',
+  'save_share_card_png',
+  'export_ai_card_skill',
+  'open_native_dialog',
 ]);
 
 export function isAnkiNativeEnv(): boolean {

@@ -50,12 +50,19 @@ import {
   resolveThemeMode,
 } from '../../utils/themeTokens';
 import {
+  CARD_PAPER_STYLES,
+  getCardPaperPalette,
+  type CardPaperStyle,
+} from '../../utils/cardPaperStyle';
+import {
   ANKIWEB_ADDON_URL,
   applySupportPromptOutcome,
+  GITHUB_ISSUES_URL,
   GITHUB_REPO_URL,
   openExternalUrl,
   XIAOHONGSHU_PROFILE_URL,
 } from '../../utils/supportPrompt';
+import { playMcqCorrectChime } from '../../utils/reviewFeedbackAudio';
 
 type SettingsTab = 'appearance' | 'answer' | 'shortcuts' | 'sync' | 'maintenance' | 'native' | 'about';
 
@@ -189,6 +196,7 @@ export const SettingsModal: React.FC = () => {
     envInfo,
     showShortcutHints,
     showIllustrations,
+    cardPaperStyle,
     showDashboardTips,
     analyticsEnabled,
     answerButtonMode,
@@ -200,6 +208,11 @@ export const SettingsModal: React.FC = () => {
     reviewSwipeGestures,
     reviewSwipeLeftAction,
     reviewSwipeRightAction,
+    mcqShuffleOptions,
+    reviewFeedbackSound,
+    reviewFeedbackSoundVolume,
+    showReviewRatingToast,
+    showReviewMilestones,
     compatMode,
     supportPrompt,
   } = useAppStore();
@@ -222,6 +235,7 @@ export const SettingsModal: React.FC = () => {
   const [dbReport, setDbReport] = useState<any | null>(null);
   const [emptyReport, setEmptyReport] = useState<any | null>(null);
   const [mediaReport, setMediaReport] = useState<any | null>(null);
+  const [mcqReadyReport, setMcqReadyReport] = useState<string | null>(null);
 
   const resolvedTheme = resolveThemeMode(theme, systemDark);
   const isDark = resolvedTheme === 'dark';
@@ -238,6 +252,14 @@ export const SettingsModal: React.FC = () => {
   const swipeGesturesDescId = useId();
   const swipeLeftActionLabelId = useId();
   const swipeRightActionLabelId = useId();
+  const mcqShuffleSwitchId = useId();
+  const mcqShuffleDescId = useId();
+  const feedbackSoundSwitchId = useId();
+  const feedbackSoundDescId = useId();
+  const ratingToastSwitchId = useId();
+  const ratingToastDescId = useId();
+  const reviewMilestonesSwitchId = useId();
+  const reviewMilestonesDescId = useId();
   const shortcutHintsSwitchId = useId();
   const shortcutHintsDescId = useId();
   const analyticsSwitchId = useId();
@@ -692,7 +714,10 @@ export const SettingsModal: React.FC = () => {
                   <span className="text-[13px] font-semibold">
                     {t('settingsThemeColorTitle')}
                   </span>
-                  <div className="inline-flex items-center gap-2 shrink-0">
+                  <div
+                    data-guide-anchor="settings.appearance.illustrations"
+                    className="inline-flex items-center gap-2 shrink-0 rounded-lg px-1.5 py-0.5 -mx-1.5"
+                  >
                     <label
                       htmlFor={illustrationsSwitchId}
                       className={`text-[12px] font-medium cursor-pointer select-none ${subText}`}
@@ -717,17 +742,16 @@ export const SettingsModal: React.FC = () => {
                 </div>
 
                 <div
+                  data-guide-anchor="settings.appearance.accent"
                   role="radiogroup"
                   aria-label={t('settingsThemeColorTitle')}
-                  className="grid grid-cols-4 gap-2"
+                  className="grid grid-cols-4 gap-2 rounded-xl"
                 >
                   {ACCENT_COLOR_LIST.map((a) => {
                     const active = accentColor === a.id;
                     const modeScale = isDark ? a.dark : a.light;
                     const shortLabel = t(`accentShort_${a.id}` as any);
-                    const fullLabel = t(`accentName_${a.id}` as any);
-                    const paperLabel = t(`accentAtmoPaper_${a.id}` as any);
-                    const tooltipText = `${fullLabel} · ${paperLabel}`;
+                    const tooltipText = t(`accentName_${a.id}` as any);
                     return (
                       <Tooltip key={a.id} variant="compact" content={tooltipText}>
                         <button
@@ -1142,39 +1166,6 @@ export const SettingsModal: React.FC = () => {
                 />
               </article>
 
-              {/* Study Countdowns & Exam Pacing */}
-              {(() => {
-                const allGoals = dashboard.studyGoals?.goals || [];
-                const activeGoalCount = allGoals.filter((g) => !g.archived).length;
-                const activePrimaryGoal = selectPrimaryStudyGoal(allGoals);
-                return (
-                  <article className={`rounded-xl border p-4 flex items-center justify-between gap-4 ${cardSurface}`}>
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="text-[13px] font-semibold settings-heading">
-                        {t('studyGoalSettingsCardTitle')}
-                      </div>
-                      <p className={`text-[11.5px] ${subText} leading-relaxed settings-helper-copy truncate`}>
-                        {activeGoalCount > 0 && activePrimaryGoal
-                          ? t('studyGoalSettingsCardActiveSub', {
-                              count: activeGoalCount,
-                              title: activePrimaryGoal.title,
-                            })
-                          : t('studyGoalSettingsCardEmptySub')}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAppState({ settingsOpen: false });
-                        appActions.openStudyGoalsModal();
-                      }}
-                      className="btn-secondary !h-8 !px-3 !rounded-lg !text-[12px] shrink-0"
-                    >
-                      {t('studyGoalManageBtn')}
-                    </button>
-                  </article>
-                );
-              })()}
             </div>
           )}
 
@@ -1186,7 +1177,10 @@ export const SettingsModal: React.FC = () => {
               </h3>
 
               {/* Answer Buttons Layout */}
-              <article className={`rounded-xl border px-4 py-3.5 ${cardSurface}`}>
+              <article
+                data-guide-anchor="settings.answer.buttons"
+                className={`rounded-xl border px-4 py-3.5 ${cardSurface}`}
+              >
                 <fieldset className="reviewer-width-fieldset">
                   <legend className="text-[13px] font-semibold p-0 mb-2.5 settings-heading">
                     {t('settingsAnswerButtonsTitle')}
@@ -1326,7 +1320,7 @@ export const SettingsModal: React.FC = () => {
                     </fieldset>
                   </div>
 
-                  <div className="pt-3.5">
+                  <div data-guide-anchor="settings.answer.dock" className="pt-3.5 rounded-xl">
                     <fieldset className="reviewer-width-fieldset space-y-2">
                       <legend className="text-[13px] font-semibold p-0 settings-heading">
                         {t('reviewDockPositionTitle')}
@@ -1373,19 +1367,146 @@ export const SettingsModal: React.FC = () => {
                   <div className={`pt-2 border-t ${isDark ? 'border-white/[0.06]' : 'border-[#E5E5EA]/70'} flex items-center justify-between gap-4`}>
                     <label
                       htmlFor={compatModeSwitchId}
-                      className="text-[12.5px] font-medium cursor-pointer min-w-0 flex-1"
+                      className="cursor-pointer min-w-0 flex-1 space-y-0.5"
                     >
-                      {t('compatMode')}
+                      <span className="block text-[12.5px] font-medium">
+                        {t('compatMode')}
+                      </span>
+                      <span className={`block text-[11px] leading-snug ${subText}`}>
+                        {t('compatModeSub')}
+                      </span>
                     </label>
                     <input
                       id={compatModeSwitchId}
                       type="checkbox"
                       checked={compatMode}
                       onChange={(e) => appActions.toggleCompatMode(e.target.checked)}
-                      {...(supportsNativeSwitch ? ({ switch: '' } as any) : {})}
-                      className={supportsNativeSwitch ? 'anki-switch anki-switch-sm' : 'anki-checkbox'}
+                      {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                      {...(supportsNativeSwitch
+                        ? {}
+                        : { role: 'switch', 'aria-checked': compatMode })}
+                      data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                      className="anki-switch shrink-0"
                     />
                   </div>
+                </div>
+              </article>
+
+              {/* Card Paper Surface Style */}
+              <article className={`rounded-xl border px-4 py-3.5 space-y-3 ${cardSurface}`}>
+                <div className="text-[13px] font-semibold settings-heading">
+                  {t('settingsCardPaperTitle')}
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label={t('settingsCardPaperTitle')}
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+                >
+                  {(
+                    [
+                      { id: 'clean', labelKey: 'cardPaperCleanLabel', descKey: 'cardPaperCleanDesc' },
+                      { id: 'note', labelKey: 'cardPaperNoteLabel', descKey: 'cardPaperNoteDesc' },
+                      { id: 'cotton', labelKey: 'cardPaperCottonLabel', descKey: 'cardPaperCottonDesc' },
+                      { id: 'grid', labelKey: 'cardPaperGridLabel', descKey: 'cardPaperGridDesc' },
+                    ] as Array<{ id: CardPaperStyle; labelKey: any; descKey: any }>
+                  ).map((item) => {
+                    if (!CARD_PAPER_STYLES.includes(item.id)) return null;
+                    const selected = cardPaperStyle === item.id;
+                    const pal = getCardPaperPalette(accentColor, isDark, item.id);
+                    const isTexturedPaper = item.id === 'note' || item.id === 'cotton';
+                    const topSurfaceStyle: React.CSSProperties =
+                      item.id === 'note'
+                        ? {
+                            backgroundColor: pal.topBg,
+                            borderColor: pal.topBorder,
+                            backgroundSize: '120px 120px',
+                            boxShadow: '0 2px 6px rgba(0,0,0,0.12)',
+                          }
+                        : item.id === 'cotton'
+                        ? {
+                            backgroundColor: pal.topBg,
+                            borderColor: pal.topBorder,
+                            backgroundSize: '110px 110px',
+                            boxShadow: '0 2px 6px rgba(0,0,0,0.12)',
+                          }
+                        : item.id === 'grid'
+                        ? {
+                            backgroundColor: pal.topBg,
+                            borderColor: pal.topBorder,
+                            backgroundImage: isDark
+                              ? 'radial-gradient(circle at 1px 1px, rgba(255,255,255,0.26) 0.85px, transparent 0)'
+                              : 'radial-gradient(circle at 1px 1px, rgba(124,110,90,0.34) 0.85px, transparent 0)',
+                            backgroundSize: '8px 8px',
+                            backgroundPosition: '4px 4px',
+                            boxShadow: '0 2px 6px rgba(0,0,0,0.12)',
+                          }
+                        : {
+                            backgroundColor: pal.topBg,
+                            borderColor: pal.topBorder,
+                            boxShadow: '0 2px 6px rgba(0,0,0,0.12)',
+                          };
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() =>
+                          appActions.updatePreferences({ cardPaperStyle: item.id })
+                        }
+                        style={
+                          selected
+                            ? {
+                                backgroundColor: currentScale.brandSoft,
+                                borderColor: currentScale.brand,
+                                boxShadow: '0 0 0 1px rgba(var(--brand-rgb), 0.22)',
+                              }
+                            : undefined
+                        }
+                        className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 text-center cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
+                          selected
+                            ? 'text-[var(--brand-text)]'
+                            : isDark
+                            ? 'border-[#303240] hover:border-white/25 bg-black/15 text-[var(--text-secondary)]'
+                            : 'border-[#E6E6EC] hover:border-black/20 bg-white hover:bg-[#FAFBFD] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        <div className="relative h-8 w-12">
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-md border"
+                            style={{
+                              backgroundColor: pal.underWarmBg,
+                              borderColor: pal.underWarmBorder,
+                              transform: 'translate(3px, 2px) rotate(5deg)',
+                            }}
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-md border"
+                            style={{
+                              backgroundColor: pal.underCoolBg,
+                              borderColor: pal.underCoolBorder,
+                              transform: 'translate(-2px, 1px) rotate(-4deg)',
+                            }}
+                          />
+                          <span
+                            aria-hidden="true"
+                            className={`absolute inset-0 rounded-md border ${
+                              isTexturedPaper ? pal.surfaceClass : ''
+                            }`}
+                            style={topSurfaceStyle}
+                          />
+                        </div>
+                        <span className="text-[11.5px] font-semibold leading-tight">
+                          {t(item.labelKey)}
+                        </span>
+                        <span className="text-[10px] leading-tight opacity-75">
+                          {t(item.descKey)}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </article>
 
@@ -1458,7 +1579,10 @@ export const SettingsModal: React.FC = () => {
               </article>
 
               {/* Toggle Switch Card: Trackpad Swipe Gestures + Left/Right Action Mapping */}
-              <article className={`rounded-xl border px-4 py-3.5 space-y-2.5 ${cardSurface}`}>
+              <article
+                data-guide-anchor="settings.answer.swipe"
+                className={`rounded-xl border px-4 py-3.5 space-y-2.5 ${cardSurface}`}
+              >
                 <div className="flex items-center justify-between gap-4">
                   <div className="space-y-0.5 min-w-0">
                     <label
@@ -1558,15 +1682,232 @@ export const SettingsModal: React.FC = () => {
                   );
                 })()}
               </article>
+
+              {/* Review Feedback: Sound Effects + Post-Rating Toast */}
+              <article className={`rounded-xl border px-4 py-3.5 space-y-2.5 ${cardSurface}`}>
+                <div className="text-[13px] font-semibold settings-heading">
+                  {t('settingsReviewFeedbackTitle')}
+                </div>
+
+                <div className={`divide-y ${isDark ? 'divide-white/[0.06]' : 'divide-[#E5E5EA]/70'}`}>
+                  <div className="py-2.5 first:pt-1 space-y-2.5">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="space-y-0.5 min-w-0">
+                        <label
+                          htmlFor={feedbackSoundSwitchId}
+                          className="block text-[13px] font-medium cursor-pointer"
+                        >
+                          {t('settingsReviewFeedbackSoundTitle')}
+                        </label>
+                        <p id={feedbackSoundDescId} className={`text-[11px] ${subText} leading-relaxed`}>
+                          {t('settingsReviewFeedbackSoundSub')}
+                        </p>
+                      </div>
+                      <input
+                        id={feedbackSoundSwitchId}
+                        type="checkbox"
+                        checked={reviewFeedbackSound}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          appActions.updatePreferences({ reviewFeedbackSound: next });
+                          if (next) {
+                            playMcqCorrectChime();
+                          }
+                        }}
+                        aria-describedby={feedbackSoundDescId}
+                        {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                        {...(supportsNativeSwitch
+                          ? {}
+                          : { role: 'switch', 'aria-checked': reviewFeedbackSound })}
+                        data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                        className="anki-switch shrink-0"
+                      />
+                    </div>
+                    <div
+                      className={`flex items-center gap-2.5 transition-opacity duration-150 ${
+                        reviewFeedbackSound ? '' : 'opacity-45'
+                      }`}
+                    >
+                      <span className={`text-[11px] ${subText} shrink-0`}>
+                        {t('reviewAudioVolumeLabel')}
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={reviewFeedbackSoundVolume}
+                        disabled={!reviewFeedbackSound}
+                        aria-label={`${t('settingsReviewFeedbackSoundTitle')} ${t('reviewAudioVolumeLabel')}`}
+                        aria-valuetext={`${reviewFeedbackSoundVolume}%`}
+                        style={{ '--vol-pct': `${reviewFeedbackSoundVolume}%` } as React.CSSProperties}
+                        onChange={(e) => appActions.setReviewFeedbackSoundVolume(Number(e.target.value))}
+                        onPointerUp={() => {
+                          if (reviewFeedbackSound && reviewFeedbackSoundVolume > 0) {
+                            playMcqCorrectChime();
+                          }
+                        }}
+                        className="reviewer-volume-slider"
+                      />
+                      <span className="text-[11px] font-medium tabular-nums text-[var(--text-secondary)] w-8 text-end shrink-0">
+                        {reviewFeedbackSoundVolume}%
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="py-2.5 last:pb-0 flex items-center justify-between gap-4">
+                    <div className="space-y-0.5 min-w-0">
+                      <label
+                        htmlFor={ratingToastSwitchId}
+                        className="block text-[13px] font-medium cursor-pointer"
+                      >
+                        {t('settingsReviewRatingToastTitle')}
+                      </label>
+                      <p id={ratingToastDescId} className={`text-[11px] ${subText} leading-relaxed`}>
+                        {t('settingsReviewRatingToastSub')}
+                      </p>
+                    </div>
+                    <input
+                      id={ratingToastSwitchId}
+                      type="checkbox"
+                      checked={showReviewRatingToast}
+                      onChange={(e) => {
+                        appActions.updatePreferences({ showReviewRatingToast: e.target.checked });
+                      }}
+                      aria-describedby={ratingToastDescId}
+                      {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                      {...(supportsNativeSwitch
+                        ? {}
+                        : { role: 'switch', 'aria-checked': showReviewRatingToast })}
+                      data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                      className="anki-switch shrink-0"
+                    />
+                  </div>
+
+                  <div className="py-2.5 last:pb-0 flex items-center justify-between gap-4">
+                    <div className="space-y-0.5 min-w-0">
+                      <label
+                        htmlFor={reviewMilestonesSwitchId}
+                        className="block text-[13px] font-medium cursor-pointer"
+                      >
+                        {t('settingsReviewMilestonesTitle')}
+                      </label>
+                      <p id={reviewMilestonesDescId} className={`text-[11px] ${subText} leading-relaxed`}>
+                        {t('settingsReviewMilestonesSub')}
+                      </p>
+                    </div>
+                    <input
+                      id={reviewMilestonesSwitchId}
+                      type="checkbox"
+                      checked={showReviewMilestones}
+                      onChange={(e) => {
+                        appActions.updatePreferences({ showReviewMilestones: e.target.checked });
+                      }}
+                      aria-describedby={reviewMilestonesDescId}
+                      {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                      {...(supportsNativeSwitch
+                        ? {}
+                        : { role: 'switch', 'aria-checked': showReviewMilestones })}
+                      data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                      className="anki-switch shrink-0"
+                    />
+                  </div>
+                </div>
+              </article>
+
+              {/* Choice Question Option Shuffling (Standalone MCQ Rule Card) */}
+              <article
+                data-guide-anchor="settings.answer.mcqShuffle"
+                className={`rounded-xl border px-4 py-3.5 flex items-center justify-between gap-4 ${cardSurface}`}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <label
+                    htmlFor={mcqShuffleSwitchId}
+                    className="block text-[13px] font-semibold cursor-pointer settings-heading"
+                  >
+                    {t('settingsMcqShuffleTitle')}
+                  </label>
+                  <p id={mcqShuffleDescId} className={`text-[11.5px] ${subText} leading-snug settings-helper-copy`}>
+                    {t('settingsMcqShuffleSub')}
+                  </p>
+                </div>
+                <input
+                  id={mcqShuffleSwitchId}
+                  type="checkbox"
+                  checked={mcqShuffleOptions}
+                  onChange={(e) => {
+                    appActions.updatePreferences({ mcqShuffleOptions: e.target.checked });
+                  }}
+                  aria-describedby={mcqShuffleDescId}
+                  {...({ switch: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                  {...(supportsNativeSwitch
+                    ? {}
+                    : { role: 'switch', 'aria-checked': mcqShuffleOptions })}
+                  data-switch-fallback={supportsNativeSwitch ? 'false' : 'true'}
+                  className="anki-switch shrink-0"
+                />
+              </article>
+
+              {/* Study Countdowns & Exam Pacing */}
+              {(() => {
+                const allGoals = dashboard.studyGoals?.goals || [];
+                const activeGoalCount = allGoals.filter((g) => !g.archived).length;
+                const activePrimaryGoal = selectPrimaryStudyGoal(allGoals);
+                return (
+                  <article className={`rounded-xl border p-4 flex items-center justify-between gap-4 ${cardSurface}`}>
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-[13px] font-semibold settings-heading">
+                        {t('studyGoalSettingsCardTitle')}
+                      </div>
+                      <p className={`text-[11.5px] ${subText} leading-relaxed settings-helper-copy truncate`}>
+                        {activeGoalCount > 0 && activePrimaryGoal
+                          ? t('studyGoalSettingsCardActiveSub', {
+                              count: activeGoalCount,
+                              title: activePrimaryGoal.title,
+                            })
+                          : t('studyGoalSettingsCardEmptySub')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAppState({ settingsOpen: false });
+                        appActions.openStudyGoalsModal();
+                      }}
+                      className="btn-secondary !h-8 !px-3 !rounded-lg !text-[12px] shrink-0"
+                    >
+                      {t('studyGoalManageBtn')}
+                    </button>
+                  </article>
+                );
+              })()}
             </div>
           )}
 
           {/* TAB 3: Keyboard Shortcuts */}
           {activeTab === 'shortcuts' && (
             <div className="space-y-4">
-              <h3 className="text-[17px] font-bold tracking-tight">
-                {t('settingsTabShortcuts')}
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-[17px] font-bold tracking-tight">
+                  {t('settingsTabShortcuts')}
+                </h3>
+                <button
+                  type="button"
+                  data-quick-guide-trigger="settings-shortcuts"
+                  onClick={() => {
+                    setAppState({ settingsOpen: false });
+                    appActions.openQuickGuide();
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
+                    isDark
+                      ? 'border-white/[0.12] bg-white/[0.04] text-[#ECECF2] hover:bg-white/[0.08] hover:border-white/[0.2]'
+                      : 'border-[#DCDCE2] bg-white text-[#1D1D1F] hover:border-[var(--brand-border)] hover:bg-[var(--brand-surface)] shadow-2xs'
+                  }`}
+                >
+                  <span>{t('quickGuideTitle')}</span>
+                  <Keycap>?</Keycap>
+                </button>
+              </div>
 
               {/* Toggle Switch Card: Show/Hide Shortcut Badges */}
               <article className={`rounded-xl border p-4 flex items-center justify-between gap-4 ${cardSurface}`}>
@@ -1625,7 +1966,21 @@ export const SettingsModal: React.FC = () => {
                       </div>
                       <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
                         <dt className={`${subText} truncate`}>{t('quickAddBtn')}</dt>
-                        <dd className="shrink-0"><Keycap>N</Keycap></dd>
+                        <dd className="shrink-0 flex items-center gap-1">
+                          <Keycap>A</Keycap>
+                          <span className="opacity-50">/</span>
+                          <Keycap>N</Keycap>
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('shortcutNavPagesLabel')}</dt>
+                        <dd className="shrink-0 flex items-center gap-1">
+                          <Keycap>B</Keycap>
+                          <span className="opacity-50">/</span>
+                          <Keycap>D</Keycap>
+                          <span className="opacity-50">/</span>
+                          <Keycap>T</Keycap>
+                        </dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
                         <dt className={`${subText} truncate`}>{t('syncNowAction')}</dt>
@@ -1645,6 +2000,12 @@ export const SettingsModal: React.FC = () => {
                         <dt className={`${subText} truncate`}>{t('sidebarToggleLabel')}</dt>
                         <dd className="shrink-0">
                           <Keycap>{formatShortcut('Cmd + \\', envInfo.platform)}</Keycap>
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('quickGuideTitle')}</dt>
+                        <dd className="shrink-0">
+                          <Keycap>?</Keycap>
                         </dd>
                       </div>
                     </dl>
@@ -1734,9 +2095,31 @@ export const SettingsModal: React.FC = () => {
                       </div>
                       <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
                         <dt className={`${subText} truncate`}>{t('cardInfoTitle')}</dt>
-                        <dd className="shrink-0">
+                        <dd className="shrink-0 flex items-center gap-1">
+                          <Keycap>I</Keycap>
+                          <span className="opacity-50">/</span>
                           <Keycap>{formatShortcut('Cmd + I', envInfo.platform)}</Keycap>
                         </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('shortcutBuryCardNoteLabel')}</dt>
+                        <dd className="shrink-0 flex items-center gap-1">
+                          <Keycap>-</Keycap>
+                          <span className="opacity-50">/</span>
+                          <Keycap>=</Keycap>
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('shortcutSuspendCardNoteLabel')}</dt>
+                        <dd className="shrink-0 flex items-center gap-1">
+                          <Keycap>@</Keycap>
+                          <span className="opacity-50">/</span>
+                          <Keycap>!</Keycap>
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
+                        <dt className={`${subText} truncate`}>{t('shortcutDeckOptionsLabel')}</dt>
+                        <dd className="shrink-0"><Keycap>O</Keycap></dd>
                       </div>
                       <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/[0.035] dark:bg-white/[0.04]">
                         <dt className={`${subText} truncate`}>{t('flagFilterLabel')}</dt>
@@ -1871,6 +2254,51 @@ export const SettingsModal: React.FC = () => {
                     </div>
                     <UploadIcon className="w-4 h-4 text-[var(--text-secondary)]" />
                   </button>
+                </div>
+              </article>
+
+              {/* Section 1.5: Interactive Choice Note Type Templates */}
+              <article
+                data-guide-anchor="settings.maintenance.initMcq"
+                className={`rounded-xl border p-4 ${cardSurface}`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold">
+                      {t('settingsInitMcqTemplatesBtn')}
+                    </div>
+                    <div className={`text-[11px] ${subText} mt-0.5 leading-relaxed`}>
+                      {t('settingsInitMcqTemplatesDesc')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={runningTool === 'init_mcq'}
+                    onClick={async () => {
+                      setRunningTool('init_mcq');
+                      try {
+                        const res = await appActions.ensureMcqNoteTypes();
+                        if (res?.success !== false) {
+                          setMcqReadyReport(t('mcqTemplatesReadyToast'));
+                        }
+                      } finally {
+                        setRunningTool(null);
+                      }
+                    }}
+                    className="btn-secondary !h-8 !px-3.5 !text-[12px] shrink-0"
+                  >
+                    {runningTool === 'init_mcq'
+                      ? t('processingText')
+                      : t('settingsInitMcqTemplatesBtn')}
+                  </button>
+                </div>
+                <div role="status" aria-live="polite" className="text-[11px] mt-1.5">
+                  {mcqReadyReport && (
+                    <span className="inline-flex items-center gap-1.5 text-[var(--status-success)] font-semibold">
+                      <CheckIcon className="w-3.5 h-3.5" strokeWidth={2.5} />
+                      <span>{mcqReadyReport}</span>
+                    </span>
+                  )}
                 </div>
               </article>
 
@@ -2066,7 +2494,10 @@ export const SettingsModal: React.FC = () => {
               </h3>
 
               {/* Switch Action Card (Neutral semantics: reversible & lossless) */}
-              <article className={`rounded-xl border p-5 flex items-center justify-between gap-4 ${cardSurface}`}>
+              <article
+                data-guide-anchor="settings.native.switch"
+                className={`rounded-xl border p-5 flex items-center justify-between gap-4 ${cardSurface}`}
+              >
                 <div className="min-w-0">
                   <div className="text-[14px] font-bold">{t('settingsSwitchNativeCardTitle')}</div>
                   <div className={`text-[12px] ${subText} mt-0.5`}>
@@ -2083,6 +2514,99 @@ export const SettingsModal: React.FC = () => {
                 >
                   {t('switchToNative')}
                 </button>
+              </article>
+
+              {/* Single-Point Native Dialog Tools */}
+              <article className={`rounded-xl border p-4 space-y-3 ${cardSurface}`}>
+                <div>
+                  <div className="text-[13px] font-semibold">{t('settingsNativeToolsTitle')}</div>
+                  <div className={`text-[11.5px] ${subText} mt-0.5`}>
+                    {t('settingsNativeToolsSub')}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {(
+                    [
+                      { target: 'preferences' as const, labelKey: 'openNativePrefsBtn' as const },
+                      { target: 'addons' as const, labelKey: 'openNativeAddonsBtn' as const },
+                      { target: 'notetypes' as const, labelKey: 'openNativeNotetypesBtn' as const },
+                      { target: 'browser' as const, labelKey: 'openNativeBrowserBtn' as const },
+                    ]
+                  ).map((tool) => (
+                    <button
+                      key={tool.target}
+                      type="button"
+                      onClick={() => {
+                        setAppState({ settingsOpen: false });
+                        void appActions.openNativeDialog(tool.target);
+                      }}
+                      className="group h-10 px-3 rounded-xl border border-[var(--border-subtle)] bg-transparent hover:bg-[var(--bg-subtle)] hover:border-[var(--brand-border)] text-[12px] font-medium text-[var(--text-primary)] flex items-center justify-between gap-2 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <svg
+                          className="w-3.5 h-3.5 text-[var(--text-secondary)] group-hover:text-[var(--brand-text)] transition-colors shrink-0"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          {tool.target === 'preferences' && (
+                            <>
+                              <path d="M4 21v-7" />
+                              <path d="M4 10V3" />
+                              <path d="M12 21v-9" />
+                              <path d="M12 8V3" />
+                              <path d="M20 21v-5" />
+                              <path d="M20 12V3" />
+                              <path d="M1 14h6" />
+                              <path d="M9 8h6" />
+                              <path d="M17 16h6" />
+                            </>
+                          )}
+                          {tool.target === 'addons' && (
+                            <>
+                              <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                              <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                              <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                              <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                            </>
+                          )}
+                          {tool.target === 'notetypes' && (
+                            <>
+                              <path d="m12 2 9 5-9 5-9-5 9-5Z" />
+                              <path d="m3 12 9 5 9-5" />
+                              <path d="m3 17 9 5 9-5" />
+                            </>
+                          )}
+                          {tool.target === 'browser' && (
+                            <>
+                              <rect x="3" y="4" width="18" height="16" rx="2" />
+                              <path d="M3 10h18" />
+                              <path d="M9 10v10" />
+                            </>
+                          )}
+                        </svg>
+                        <span className="truncate">{t(tool.labelKey)}</span>
+                      </span>
+                      <svg
+                        className="w-3 h-3 opacity-35 group-hover:opacity-100 group-hover:text-[var(--brand-text)] rtl:-scale-x-100 transition-[opacity,color] shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M7 17 17 7" />
+                        <path d="M7 7h10v10" />
+                      </svg>
+                    </button>
+                  ))}
+                </div>
               </article>
 
               {/* Concise Return Tip */}
@@ -2142,6 +2666,50 @@ export const SettingsModal: React.FC = () => {
                     <dd className="text-[13px] font-semibold mt-0.5 break-words">FSRS Ready</dd>
                   </div>
                 </dl>
+
+                <div className="pt-3.5 border-t border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold tracking-tight">{t('quickGuideTitle')}</div>
+                    <p className={`text-[12px] ${subText} mt-0.5 text-pretty`}>{t('quickGuideSettingsSub')}</p>
+                  </div>
+                  <button
+                    type="button"
+                    data-quick-guide-trigger="settings-about"
+                    onClick={() => {
+                      setAppState({ settingsOpen: false });
+                      appActions.openQuickGuide();
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
+                      isDark
+                        ? 'border-white/[0.12] bg-white/[0.04] text-[#ECECF2] hover:bg-white/[0.08] hover:border-white/[0.2]'
+                        : 'border-[#DCDCE2] bg-white text-[#1D1D1F] hover:border-[var(--brand-border)] hover:bg-[var(--brand-surface)] shadow-2xs'
+                    }`}
+                  >
+                    <span>{t('quickGuideOpenBtn')}</span>
+                  </button>
+                </div>
+
+                <div className="pt-3.5 border-t border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold tracking-tight">{t('onboardingReplayTitle')}</div>
+                    <p className={`text-[12px] ${subText} mt-0.5 text-pretty`}>{t('onboardingReplaySub')}</p>
+                  </div>
+                  <button
+                    type="button"
+                    data-onboarding-replay="settings-about"
+                    onClick={() => {
+                      setAppState({ settingsOpen: false });
+                      appActions.openOnboardingModal(true);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
+                      isDark
+                        ? 'border-white/[0.12] bg-white/[0.04] text-[#ECECF2] hover:bg-white/[0.08] hover:border-white/[0.2]'
+                        : 'border-[#DCDCE2] bg-white text-[#1D1D1F] hover:border-[var(--brand-border)] hover:bg-[var(--brand-surface)] shadow-2xs'
+                    }`}
+                  >
+                    <span>{t('onboardingReplayBtn')}</span>
+                  </button>
+                </div>
 
                 <div className="pt-3.5 border-t border-black/[0.05] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -2222,26 +2790,46 @@ export const SettingsModal: React.FC = () => {
                         </svg>
                       ),
                     },
-                    {
-                      key: 'aboutXiaohongshu' as const,
-                      url: XIAOHONGSHU_PROFILE_URL,
-                      variant: 'neutral' as const,
-                      icon: (
-                        <svg
-                          className="w-3.5 h-3.5 shrink-0 opacity-85"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
-                          <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
-                        </svg>
-                      ),
-                    },
+                    resolvedLang === 'zh-CN' || resolvedLang === 'zh-TW'
+                      ? {
+                          key: 'aboutXiaohongshu' as const,
+                          url: XIAOHONGSHU_PROFILE_URL,
+                          variant: 'neutral' as const,
+                          icon: (
+                            <svg
+                              className="w-3.5 h-3.5 shrink-0 opacity-85"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+                              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+                            </svg>
+                          ),
+                        }
+                      : {
+                          key: 'aboutFeedbackIssues' as const,
+                          url: GITHUB_ISSUES_URL,
+                          variant: 'neutral' as const,
+                          icon: (
+                            <svg
+                              className="w-3.5 h-3.5 shrink-0 opacity-85"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                            </svg>
+                          ),
+                        },
                     {
                       key: 'aboutGithub' as const,
                       url: GITHUB_REPO_URL,

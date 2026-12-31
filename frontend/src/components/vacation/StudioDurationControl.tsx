@@ -27,6 +27,7 @@ export interface StudioDurationControlProps {
   daysUnit: string;
   singleDayUnit?: string;
   onChange: (nextDays: number) => void;
+  disabled?: boolean;
 }
 
 /**
@@ -45,6 +46,7 @@ export const StudioDurationControl: React.FC<StudioDurationControlProps> = ({
   daysUnit,
   singleDayUnit,
   onChange,
+  disabled = false,
 }) => {
   const sliderId = useId();
   const clamped = Math.min(max, Math.max(min, value));
@@ -53,7 +55,12 @@ export const StudioDurationControl: React.FC<StudioDurationControlProps> = ({
     `${count} ${count === 1 && singleDayUnit ? singleDayUnit : daysUnit}`;
 
   return (
-    <div className="p-4 vacation-section-card flex flex-col gap-3.5">
+    <div
+      className={`p-4 vacation-section-card flex flex-col gap-3.5 transition-opacity ${
+        disabled ? 'opacity-60 pointer-events-none' : ''
+      }`}
+      aria-disabled={disabled || undefined}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label htmlFor={sliderId} className="text-[12.5px] font-semibold cursor-pointer">
           {heading}
@@ -64,7 +71,7 @@ export const StudioDurationControl: React.FC<StudioDurationControlProps> = ({
       </div>
 
       {/* Preset Quick Chips */}
-      <fieldset className="vacation-duration-fieldset">
+      <fieldset className="vacation-duration-fieldset" disabled={disabled}>
         <legend className="sr-only">{presetLegend}</legend>
         <div className={presetsGridClassName}>
           {presets.map((d) => {
@@ -73,6 +80,7 @@ export const StudioDurationControl: React.FC<StudioDurationControlProps> = ({
               <button
                 key={d}
                 type="button"
+                disabled={disabled}
                 aria-pressed={active}
                 onClick={() => onChange(d)}
                 className="vacation-preset-btn"
@@ -94,6 +102,7 @@ export const StudioDurationControl: React.FC<StudioDurationControlProps> = ({
           max={max}
           step={1}
           value={clamped}
+          disabled={disabled}
           aria-valuetext={formatDayCount(clamped)}
           onChange={(e) => onChange(Number.parseInt(e.target.value, 10))}
           style={

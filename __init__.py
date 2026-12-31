@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .bridge.compat import collect_health, format_health_summary
 from .bridge.day_rollover import read_day_timing, refresh_scheduler_if_needed
+from .bridge.native_editor import NativeEditorController
 from .bridge.profile_config import (
     read_profile_scoped_config,
     resolve_profile_key,
@@ -49,17 +50,17 @@ _NATIVE_UI_STRINGS: Dict[str, Tuple[str, str, str]] = {
     "zh-CN": (
         "切换 Anki Studio / 原生界面",
         "进入 Anki Studio",
-        "点击立即返回 Anki Studio 现代工作区",
+        "返回 Anki Studio",
     ),
     "zh-TW": (
         "切換 Anki Studio / 原生介面",
         "進入 Anki Studio",
-        "點擊立即返回 Anki Studio 現代工作區",
+        "返回 Anki Studio",
     ),
     "en": (
         "Switch Anki Studio / Native UI",
         "Enter Anki Studio",
-        "Click to return to Anki Studio workspace",
+        "Return to Anki Studio",
     ),
     "ja": (
         "Anki Studio / ネイティブ画面を切り替え",
@@ -477,10 +478,17 @@ class AnkiModernHost:
         self._config_lock = threading.RLock()
         self.webview: Optional[Any] = None
         self.is_modern_visible: bool = False
+        self._pending_theme_sync: bool = False
+        self._bulk_op_depth: int = 0
         self._webview_profile_key: Optional[str] = None
         self._webview_needs_profile_reset: bool = False
         self._sync_error_in_flight: Optional[str] = None
+        self._sync_in_progress: bool = False
+        self._startup_sync_seen: bool = False
+        self._startup_sync_ok: bool = False
+        self._startup_sync_finished_at_ms: int = 0
         self._orig_min_size: Optional[Any] = None
+        self._orig_on_prefs: Optional[Any] = None
         self._rollover_shot_timer: Optional[Any] = None
         self._rollover_guard_timer: Optional[Any] = None
         self._app_state_signal_connected: bool = False
@@ -495,11 +503,20 @@ class AnkiModernHost:
         # Populated once by `refresh_patch_health()` at the end of `initialize()`;
         # exposed to the frontend through `action_get_patch_health`.
         self.patch_health: Dict[str, Any] = {}
+        self._native_editor = NativeEditorController(
+            mw_getter=self._get_active_mw,
+            on_closed=self._on_native_editor_closed,
+            on_note_saved=self._on_native_editor_note_saved,
+        )
         self.router = BridgeRouter(
             toggle_native_callback=self.toggle_modern_ui,
             config_getter=self.get_config,
             config_writer=self.write_config,
             health_getter=lambda: self.patch_health,
+            open_native_editor_callback=self.open_native_note_editor,
+            open_native_dialog_callback=self.open_native_dialog,
+            sync_state_getter=self.get_startup_sync_state,
+            vacation_progress_callback=self.emit_vacation_progress,
         )
 
     @staticmethod
@@ -595,16 +612,43 @@ class AnkiModernHost:
                 raw_writer=self._write_raw_config,
             )
 
+    def _sync_webview_background_color(self, theme_override: Optional[str] = None) -> None:
+        """Keep QWebEnginePage background synced with active theme to prevent white/dark resize flashes on Windows."""
+        webview = getattr(self, "webview", None)
+        if webview is None or not hasattr(webview, "page"):
+            return
+        try:
+            page = webview.page()
+            if page is None or not hasattr(page, "setBackgroundColor"):
+                return
+            from aqt.qt import QColor
+            raw_theme = str(
+                theme_override if theme_override is not None else (self.get_config() or {}).get("theme") or "auto"
+            ).strip().lower()
+            if raw_theme in ("dark", "oled"):
+                is_dark_bg = True
+            elif raw_theme == "light":
+                is_dark_bg = False
+            else:
+                is_dark_bg = self._detect_host_dark_mode()
+            bg_hex = "#131418" if is_dark_bg else "#F4F4F6"
+            page.setBackgroundColor(QColor(bg_hex))
+        except Exception:
+            pass
+
     def write_config(self, new_cfg: Dict[str, Any]) -> Dict[str, Any]:
         with self._config_lock:
             mw = self._get_active_mw()
             raw_cfg = self._read_raw_config()
-            return write_profile_scoped_config(
+            saved = write_profile_scoped_config(
                 raw_cfg,
                 new_cfg,
                 mw=mw,
                 raw_writer=self._write_raw_config,
             )
+        if isinstance(new_cfg, dict) and "theme" in new_cfg:
+            self._sync_webview_background_color(theme_override=str(new_cfg.get("theme") or "auto"))
+        return saved
 
     def _resolve_host_language(self) -> str:
         """Resolve the active UI language via DeckService (config preference or Anki locale)."""
@@ -645,6 +689,18 @@ class AnkiModernHost:
             pass
         return False
 
+    @classmethod
+    def _detect_host_dark_mode(cls) -> bool:
+        """Detect active dark/night appearance preferring Anki's theme_manager so auto theme matches native Anki."""
+        try:
+            from aqt.theme import theme_manager
+
+            if theme_manager is not None and hasattr(theme_manager, "night_mode"):
+                return bool(theme_manager.night_mode)
+        except Exception:
+            pass
+        return cls._detect_system_dark_mode()
+
     def initialize(self) -> None:
         try:
             from aqt import gui_hooks, mw
@@ -682,6 +738,8 @@ class AnkiModernHost:
             gui_hooks.focus_did_change.append(self._on_focus_did_change)
         if hasattr(gui_hooks, "profile_will_close"):
             gui_hooks.profile_will_close.append(self._on_profile_will_close)
+        if hasattr(gui_hooks, "theme_did_change"):
+            gui_hooks.theme_did_change.append(self._on_theme_did_change)
         self._ensure_rollover_watchers()
         self._schedule_next_rollover_shot()
 
@@ -757,6 +815,7 @@ class AnkiModernHost:
                     pass
             if hasattr(mw, "onPrefs") and not getattr(mw, "_anki_modern_prefs_patched", False):
                 orig_on_prefs = mw.onPrefs
+                self._orig_on_prefs = orig_on_prefs
                 modern_on_prefs = _make_modern_on_prefs(orig_on_prefs, host)
 
                 mw.onPrefs = modern_on_prefs
@@ -1016,13 +1075,77 @@ class AnkiModernHost:
         except Exception:
             pass
 
+    def emit_vacation_progress(self, payload: Dict[str, Any]) -> None:
+        """Pushes live vacation/rescue progress to the SPA and briefly pumps paint events without re-entering user input."""
+        self._emit_js_event("anki:vacation-progress", payload)
+        self._bulk_op_depth += 1
+        try:
+            from aqt.qt import QCoreApplication, QEventLoop
+
+            app = QCoreApplication.instance()
+            if app is not None:
+                flag_scope = getattr(QEventLoop, "ProcessEventsFlag", QEventLoop)
+                exclude_input = getattr(flag_scope, "ExcludeUserInputEvents", None)
+                if exclude_input is not None:
+                    app.processEvents(exclude_input, 32)
+        except Exception:
+            pass
+        finally:
+            self._bulk_op_depth = max(0, self._bulk_op_depth - 1)
+
+    def get_startup_sync_state(self) -> Dict[str, Any]:
+        """Reports Anki's startup auto-sync status so the SPA can coordinate a single seamless sync transition."""
+        auto_sync_expected = False
+        collection_ready = False
+        mw = self._get_active_mw()
+        if mw is not None:
+            collection_ready = getattr(mw, "col", None) is not None
+            try:
+                can_auto_sync_fn = getattr(mw, "can_auto_sync", None)
+                if callable(can_auto_sync_fn) and bool(can_auto_sync_fn()):
+                    auto_sync_expected = True
+                else:
+                    pm = getattr(mw, "pm", None)
+                    if pm is not None:
+                        sync_auth_fn = getattr(pm, "sync_auth", None)
+                        has_sync_auth = bool(sync_auth_fn()) if callable(sync_auth_fn) else False
+                        if has_sync_auth:
+                            auto_sync_enabled_fn = getattr(pm, "auto_syncing_enabled", None)
+                            auto_sync_fn = getattr(pm, "auto_sync", None)
+                            if callable(auto_sync_enabled_fn):
+                                auto_sync_expected = bool(auto_sync_enabled_fn())
+                            elif callable(auto_sync_fn):
+                                auto_sync_expected = bool(auto_sync_fn())
+                            else:
+                                profile_dict = getattr(pm, "profile", None)
+                                if isinstance(profile_dict, dict):
+                                    auto_sync_expected = bool(profile_dict.get("autoSync", True))
+                                else:
+                                    auto_sync_expected = True
+            except Exception:
+                pass
+        return {
+            "inProgress": bool(self._sync_in_progress),
+            "autoSyncExpected": bool(auto_sync_expected),
+            "collectionReady": bool(collection_ready),
+            "completed": bool(self._startup_sync_seen and not self._sync_in_progress),
+            "completedOk": bool(
+                self._startup_sync_seen and not self._sync_in_progress and self._startup_sync_ok
+            ),
+            "completedAt": int(self._startup_sync_finished_at_ms or 0),
+        }
+
     def _on_sync_will_start(self) -> None:
         """Triggered when AnkiWeb cloud sync initiates (including auto-sync on startup)."""
         self._sync_error_in_flight = None
+        self._sync_in_progress = True
+        self._startup_sync_seen = True
         self._emit_js_event("anki:sync-started", {"syncing": True})
 
     def _on_sync_did_finish(self) -> None:
         """Triggered when AnkiWeb cloud sync genuinely finishes."""
+        self._sync_in_progress = False
+        self._startup_sync_seen = True
         mw = None
         try:
             from aqt import mw
@@ -1035,6 +1158,7 @@ class AnkiModernHost:
         sync_err = self._sync_error_in_flight
         self._sync_error_in_flight = None
         if sync_err:
+            self._startup_sync_ok = False
             self._emit_js_event("anki:sync-finished", {"synced": False, "error": sync_err})
             return
 
@@ -1044,21 +1168,31 @@ class AnkiModernHost:
         col = getattr(mw, "col", None) if mw is not None else None
         ls_ts = DeckService._get_last_sync_timestamp(col) if col is not None else None
         if ls_ts is not None and ls_ts <= 0:
+            self._startup_sync_ok = False
             self._emit_js_event("anki:sync-finished", {"synced": False, "syncedAt": 0})
             return
 
         synced_at_ms = int(_time.time() * 1000)
+        self._startup_sync_ok = True
+        self._startup_sync_finished_at_ms = synced_at_ms
         if ls_ts is not None and ls_ts > 0:
+            def _persist_sync_checked_ts(ts_ms: int = synced_at_ms) -> None:
+                try:
+                    profile_key = DeckService.resolve_profile_sync_key(mw)
+                    cfg = self.get_config() or {}
+                    checked_map = cfg.get("last_sync_checked_map")
+                    next_map = dict(checked_map) if isinstance(checked_map, dict) else {}
+                    prev_ts = int(next_map.get(profile_key, 0) or 0)
+                    next_map[profile_key] = max(prev_ts, ts_ms)
+                    self.write_config({"last_sync_checked_map": next_map})
+                except Exception as e:
+                    print(f"[Anki Studio] Failed to persist last_sync_checked_map: {e}")
+
             try:
-                profile_key = DeckService.resolve_profile_sync_key(mw)
-                cfg = self.get_config() or {}
-                checked_map = cfg.get("last_sync_checked_map")
-                next_map = dict(checked_map) if isinstance(checked_map, dict) else {}
-                prev_ts = int(next_map.get(profile_key, 0) or 0)
-                next_map[profile_key] = max(prev_ts, synced_at_ms)
-                self.write_config({"last_sync_checked_map": next_map})
-            except Exception as e:
-                print(f"[Anki Studio] Failed to persist last_sync_checked_map: {e}")
+                from aqt.qt import QTimer
+                QTimer.singleShot(300, _persist_sync_checked_ts)
+            except Exception:
+                _persist_sync_checked_ts()
 
         self._emit_js_event("anki:sync-finished", {"synced": True, "syncedAt": synced_at_ms})
         self._emit_js_event("anki:collection-updated", {"source": "sync"})
@@ -1068,8 +1202,98 @@ class AnkiModernHost:
         """Triggered when background operations mutate collection."""
         if handler is self.webview:
             return
+        if self._native_editor.is_open:
+            # Closing the native single-card editor emits a surgical `anki:native-editor-closed`
+            # payload; defer full collection refresh so active review queues never hitch mid-edit.
+            return
         self._emit_js_event("anki:collection-updated", {"source": "operation"})
         self._check_day_rollover(source="operation", force_reschedule=True)
+
+    def open_native_note_editor(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens a standalone native Anki Editor dialog for the target card/note."""
+        payload = data if isinstance(data, dict) else {}
+        return self._native_editor.open_note(
+            card_id=payload.get("cardId"),
+            note_id=payload.get("noteId"),
+            queued_sibling_card_ids=payload.get("queuedSiblingCardIds"),
+            lang=self._resolve_host_language(),
+        )
+
+    def open_native_dialog(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens a single-point native Anki dialog without leaving Anki Studio."""
+        from .bridge.native_dialogs import open_native_dialog as _open_native_dialog
+
+        payload = data if isinstance(data, dict) else {}
+        target = str(payload.get("target") or "").strip().lower()
+        return _open_native_dialog(
+            self._get_active_mw(),
+            target,
+            data=payload,
+            search_service=self.router.search_service,
+            orig_on_prefs=self._orig_on_prefs,
+        )
+
+    def _emit_native_editor_refresh(
+        self,
+        card_id: int,
+        note_id: int,
+        queued_sibling_card_ids: List[str],
+        *,
+        grab_focus: bool,
+    ) -> None:
+        if self._webview_needs_profile_reset:
+            return
+        mw = self._get_active_mw()
+        if mw is None or getattr(mw, "col", None) is None:
+            return
+        if self.is_modern_visible:
+            try:
+                refresh_payload = self.router.build_card_refresh_payload(
+                    card_id=card_id,
+                    note_id=note_id,
+                    queued_sibling_card_ids=queued_sibling_card_ids,
+                    lang=self._resolve_host_language(),
+                )
+                self._emit_js_event("anki:native-editor-closed", refresh_payload)
+            except Exception:
+                self._emit_js_event(
+                    "anki:native-editor-closed",
+                    {"cardId": str(card_id or ""), "noteId": str(note_id or "")},
+                )
+            if grab_focus:
+                try:
+                    from aqt.qt import QTimer
+                    QTimer.singleShot(0, lambda: self._sync_webview_geometry_and_focus(grab_focus=True))
+                except Exception:
+                    self._sync_webview_geometry_and_focus(grab_focus=True)
+
+    def _on_native_editor_note_saved(
+        self,
+        card_id: int,
+        note_id: int,
+        queued_sibling_card_ids: List[str],
+    ) -> None:
+        """Refreshes a prior note in place when switching notes inside an open Native Editor."""
+        self._emit_native_editor_refresh(
+            card_id,
+            note_id,
+            queued_sibling_card_ids,
+            grab_focus=False,
+        )
+
+    def _on_native_editor_closed(
+        self,
+        card_id: int,
+        note_id: int,
+        queued_sibling_card_ids: List[str],
+    ) -> None:
+        """Refreshes the edited card in place and restores keyboard focus to Anki Studio."""
+        self._emit_native_editor_refresh(
+            card_id,
+            note_id,
+            queued_sibling_card_ids,
+            grab_focus=True,
+        )
 
     def _hide_native_webviews(self, mw: Any) -> None:
         """Hides Anki's native toolbar, main webview, and bottom webview so they never overlap or steal input."""
@@ -1124,10 +1348,13 @@ class AnkiModernHost:
             if target is None:
                 target = self.webview.parent() or mw
             self._sync_webview_rect(self.webview, target)
-            self.webview.show()
+            already_visible = bool(hasattr(self.webview, "isVisible") and self.webview.isVisible())
+            if not already_visible:
+                self.webview.show()
             self.webview.raise_()
-            self._attach_wheel_phase_filter(self.webview)
-            if grab_focus:
+            if self._wheel_phase_filter is None or self.webview not in self._wheel_filter_targets:
+                self._attach_wheel_phase_filter(self.webview)
+            if grab_focus and not (hasattr(self.webview, "hasFocus") and self.webview.hasFocus()):
                 self.webview.setFocus()
         except Exception:
             pass
@@ -1173,10 +1400,31 @@ class AnkiModernHost:
             except Exception:
                 pass
 
-    def _schedule_next_rollover_shot(self) -> None:
+    def _is_collection_busy(self, *, ignore_progress: bool = False) -> bool:
+        """True while a background Anki task (sync or periodic backup) may hold the Rust collection mutex."""
+        if getattr(self, "_sync_in_progress", False):
+            return True
+        if ignore_progress:
+            return False
+        mw = self._get_active_mw()
+        progress = getattr(mw, "progress", None) if mw is not None else None
+        busy_fn = getattr(progress, "busy", None) if progress is not None else None
+        if callable(busy_fn):
+            try:
+                if busy_fn() is True:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _schedule_next_rollover_shot(self, *, ignore_progress: bool = False) -> None:
         """Arm the single-shot timer for `day_cutoff + 2s` (clamped for 32-bit Qt)."""
         timer = self._rollover_shot_timer
         if timer is None:
+            return
+        if getattr(self, "_bulk_op_depth", 0) > 0 or self._is_collection_busy(
+            ignore_progress=ignore_progress
+        ):
             return
         col = None
         try:
@@ -1203,6 +1451,11 @@ class AnkiModernHost:
 
     def _check_day_rollover(self, source: str = "timer", force_reschedule: bool = False) -> bool:
         """Refresh overdue scheduler cutoff, evaluate day rollover, and notify webview."""
+        ignore_progress = source == "sync"
+        if getattr(self, "_bulk_op_depth", 0) > 0 or self._is_collection_busy(
+            ignore_progress=ignore_progress
+        ):
+            return False
         col = None
         try:
             from aqt import mw
@@ -1217,7 +1470,7 @@ class AnkiModernHost:
         res = self.router.day_tracker.evaluate(timing)
         changed = bool(res.get("changed"))
         if changed or force_reschedule:
-            self._schedule_next_rollover_shot()
+            self._schedule_next_rollover_shot(ignore_progress=ignore_progress)
         if changed and self.is_modern_visible:
             self._emit_js_event(
                 "anki:day-changed",
@@ -1261,8 +1514,23 @@ class AnkiModernHost:
             pass
         self._check_day_rollover(source="app_active")
 
+    def _on_theme_did_change(self, *args: Any) -> None:
+        """Pushes Anki/OS light-dark changes to the SPA immediately (works around QtWebEngine 6.12 stale matchMedia)."""
+        self._sync_webview_background_color()
+        is_dark = self._detect_host_dark_mode()
+        if self.webview is not None and self.is_modern_visible:
+            self._pending_theme_sync = False
+            self._emit_js_event("anki:theme-changed", {"isDark": is_dark})
+        elif self.webview is not None:
+            self._pending_theme_sync = True
+
     def _on_profile_will_close(self, *args: Any) -> None:
         self._webview_needs_profile_reset = True
+        self._sync_in_progress = False
+        self._startup_sync_seen = False
+        self._startup_sync_ok = False
+        self._startup_sync_finished_at_ms = 0
+        self._native_editor.close_if_open(force=True)
         if self._rollover_shot_timer is not None:
             try:
                 self._rollover_shot_timer.stop()
@@ -1282,7 +1550,13 @@ class AnkiModernHost:
             try:
                 from aqt import mw
                 self._hide_native_webviews(mw)
-                self._sync_webview_geometry_and_focus(grab_focus=True)
+                should_grab = True
+                try:
+                    if hasattr(mw, "isActiveWindow") and callable(mw.isActiveWindow):
+                        should_grab = bool(mw.isActiveWindow())
+                except Exception:
+                    should_grab = True
+                self._sync_webview_geometry_and_focus(grab_focus=should_grab)
             except Exception:
                 pass
             if not self._webview_needs_profile_reset:
@@ -1486,21 +1760,7 @@ class AnkiModernHost:
                 )
             except Exception:
                 pass
-            try:
-                from aqt.qt import QColor
-                cfg = self.get_config()
-                raw_theme = str(cfg.get("theme") or "auto").strip().lower()
-                if raw_theme in ("dark", "oled"):
-                    is_dark_bg = True
-                elif raw_theme == "light":
-                    is_dark_bg = False
-                else:
-                    is_dark_bg = self._detect_system_dark_mode()
-                bg_hex = "#131418" if is_dark_bg else "#F4F4F6"
-                if hasattr(page, "setBackgroundColor"):
-                    page.setBackgroundColor(QColor(bg_hex))
-            except Exception:
-                pass
+            self._sync_webview_background_color()
 
         try:
             self.webview.set_bridge_command(self._on_bridge_direct_cmd, self)
@@ -1511,11 +1771,34 @@ class AnkiModernHost:
         debug_mode = bool(cfg.get("debug_mode", False)) or os.environ.get("ANKI_MODERN_DEBUG") == "1"
         dev_url = cfg.get("dev_server_url", "http://localhost:5173")
         index_file = WEB_DIST_DIR / "index.html"
+        seeded_onboarding = ""
+        try:
+            seeded_onboarding = self.router._ensure_onboarding_seeded(cfg)
+        except Exception:
+            seeded_onboarding = ""
+        boot_onboarding = seeded_onboarding == "pending"
+        boot_accent = str(cfg.get("accent_color") or "indigo").strip().lower()
+        if boot_accent not in ("indigo", "emerald", "cyan", "rose", "amber", "teal", "violet", "slate"):
+            boot_accent = "indigo"
+        boot_theme = str(cfg.get("theme") or "auto").strip().lower()
+        if boot_theme == "oled":
+            boot_theme = "dark"
+        elif boot_theme not in ("auto", "light", "dark"):
+            boot_theme = "auto"
+        boot_night = "1" if self._detect_host_dark_mode() else "0"
+        query_parts = [f"accent={boot_accent}", f"theme={boot_theme}", f"night={boot_night}"]
+        if boot_onboarding:
+            query_parts.insert(0, "onboarding=1")
+        boot_query = "&".join(query_parts)
 
         if debug_mode and os.environ.get("ANKI_MODERN_DEV_SERVER") == "1":
-            self.webview.load_url(QUrl(dev_url))
+            target_url = QUrl(dev_url)
+            target_url.setQuery(boot_query)
+            self.webview.load_url(target_url)
         elif index_file.exists():
-            self.webview.load_url(QUrl.fromLocalFile(str(index_file)))
+            target_url = QUrl.fromLocalFile(str(index_file))
+            target_url.setQuery(boot_query)
+            self.webview.load_url(target_url)
         else:
             self.webview.setHtml(
                 "<html><body style='background:#0A0A0D;color:#fff;font-family:sans-serif;padding:40px'>"
@@ -1819,9 +2102,11 @@ class AnkiModernHost:
         prev_webview = self.webview
         web = self._ensure_webview()
         curr_profile_key = resolve_profile_key(mw)
+        prev_profile_key = self._webview_profile_key
         reused_webview = prev_webview is not None and prev_webview is web
         profile_switched = reused_webview and (
-            self._webview_needs_profile_reset or curr_profile_key != self._webview_profile_key
+            self._webview_needs_profile_reset
+            or (bool(prev_profile_key) and curr_profile_key != prev_profile_key)
         )
         self._webview_profile_key = curr_profile_key
         self._webview_needs_profile_reset = False
@@ -1836,6 +2121,10 @@ class AnkiModernHost:
 
         try:
             self.is_modern_visible = True
+            try:
+                setattr(mw, "_anki_modern_os_visible", True)
+            except Exception:
+                pass
             self._sync_webview_geometry_and_focus(grab_focus=True)
 
             # Dismiss any stray native tooltip and ensure late-imported modules are patched
@@ -1856,6 +2145,10 @@ class AnkiModernHost:
             except Exception:
                 pass
 
+            self._sync_webview_background_color()
+            if reused_webview and self._pending_theme_sync:
+                self._pending_theme_sync = False
+                self._emit_js_event("anki:theme-changed", {"isDark": self._detect_host_dark_mode()})
             self._ensure_rollover_watchers()
             self._check_day_rollover(source="show_modern_ui", force_reschedule=True)
             if profile_switched:
@@ -1923,6 +2216,10 @@ class AnkiModernHost:
                 pass
 
         self.is_modern_visible = False
+        try:
+            setattr(mw, "_anki_modern_os_visible", False)
+        except Exception:
+            pass
         try:
             mw.reset()
         except Exception:

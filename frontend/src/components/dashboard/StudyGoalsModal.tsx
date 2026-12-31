@@ -21,6 +21,7 @@ import {
   diffIsoDays,
   ensureSoleActiveGoalPinned,
   formatGoalDateShort,
+  getGoalBehindAdjustableDecks,
   getGoalCapsuleTone,
   hasGoalPacingWarning,
   isStudyGoalPinRequired,
@@ -206,6 +207,7 @@ export const StudyGoalsModal: React.FC = () => {
 
   const [saving, setSaving] = useState<boolean>(false);
   const [applyingDeckId, setApplyingDeckId] = useState<string | null>(null);
+  const [applyingGoalId, setApplyingGoalId] = useState<string | null>(null);
   const [confirmPresetDeckId, setConfirmPresetDeckId] = useState<string | null>(null);
   const [confirmDeleteGoalId, setConfirmDeleteGoalId] = useState<string | null>(null);
 
@@ -947,7 +949,7 @@ export const StudyGoalsModal: React.FC = () => {
   };
 
   const handleApplyDeckLimit = async (deckId: string, newPerDay: number) => {
-    if (applyingDeckId || saving) return;
+    if (applyingDeckId || applyingGoalId || saving) return;
     setApplyingDeckId(deckId);
     try {
       const ok = await appActions.applyStudyGoalDeckLimit(deckId, newPerDay);
@@ -956,6 +958,22 @@ export const StudyGoalsModal: React.FC = () => {
       }
     } finally {
       setApplyingDeckId(null);
+    }
+  };
+
+  const handleApplyGoalSuggestedLimits = async (goal: StudyGoalItem) => {
+    const behindDecks = getGoalBehindAdjustableDecks(goal);
+    if (behindDecks.length === 0 || applyingGoalId || applyingDeckId || saving) return;
+    setApplyingGoalId(goal.id);
+    try {
+      const ok = await appActions.applyStudyGoalSuggestedLimits(
+        behindDecks.map((d) => ({ deckId: d.deckId, newPerDay: d.suggestedNewPerDay }))
+      );
+      if (ok) {
+        setConfirmPresetDeckId(null);
+      }
+    } finally {
+      setApplyingGoalId(null);
     }
   };
 
@@ -1024,10 +1042,27 @@ export const StudyGoalsModal: React.FC = () => {
       }
     }
 
+    const behindDecks = getGoalBehindAdjustableDecks(goal);
+    const isApplyingGoal = applyingGoalId === goal.id;
+
     return (
-      <div className={`rounded-xl border px-3.5 py-2.5 space-y-1 ${toneClass}`}>
-        <div className="text-[12.5px] font-semibold leading-snug">{message}</div>
-        {estLine && <div className="text-[11.5px] opacity-85 tabular-nums">{estLine}</div>}
+      <div
+        className={`rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 ${toneClass}`}
+      >
+        <div className="space-y-1 min-w-0 flex-1">
+          <div className="text-[12.5px] font-semibold leading-snug">{message}</div>
+          {estLine && <div className="text-[11.5px] opacity-85 tabular-nums">{estLine}</div>}
+        </div>
+        {behindDecks.length > 0 && (
+          <button
+            type="button"
+            disabled={isApplyingGoal || Boolean(applyingDeckId) || saving}
+            onClick={() => void handleApplyGoalSuggestedLimits(goal)}
+            className="h-7.5 px-3 rounded-lg bg-[var(--brand)] text-white hover:opacity-90 text-[11.5px] font-semibold shrink-0 cursor-pointer transition-opacity disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+          >
+            {t('studyGoalApplyAllSuggestedBtn')}
+          </button>
+        )}
       </div>
     );
   };
@@ -1439,6 +1474,7 @@ export const StudyGoalsModal: React.FC = () => {
                   <input
                     ref={nameInputRef}
                     id={nameInputId}
+                    data-guide-anchor="goals.formInput"
                     name="goal_title"
                     type="text"
                     maxLength={MAX_STUDY_GOAL_TITLE_LEN}
@@ -2166,42 +2202,149 @@ export const StudyGoalsModal: React.FC = () => {
           </form>
         ) : (
           <div className="flex-1 overflow-y-auto modal-contain-scroll p-5 space-y-4">
-              {/* Multi-Goal Switcher Pills */}
-              {overviewGoals.length >= 2 && (
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {overviewGoals.map((goal) => {
-                    const active = goal.id === selectedGoal?.id;
-                    const isPrimary = goal.id === primaryGoal?.id;
-                    return (
-                      <button
-                        key={goal.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedGoalId(goal.id);
-                          setConfirmDeleteGoalId(null);
-                          setConfirmPresetDeckId(null);
-                        }}
-                        className={`h-7 px-2.5 rounded-full border text-[11.5px] inline-flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1 ${
-                          active
-                            ? 'bg-[var(--brand-soft)] border-[var(--brand-border)] text-[var(--brand-text)] font-semibold'
-                            : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--brand-border)]'
-                        }`}
-                      >
-                        {isPrimary && (
-                          <span
-                            aria-hidden="true"
-                            className="w-1.5 h-1.5 rounded-full bg-[var(--brand)] shrink-0"
-                          />
-                        )}
-                        <span className="max-w-[140px] truncate">{goal.title}</span>
-                        <span className="opacity-70 tabular-nums shrink-0">
-                          {formatCountdownBadgeText(goal)}
+              {/* Multi-Goal Comparison Overview List */}
+              {overviewGoals.length >= 2 && (() => {
+                const warningCount = overviewGoals.filter((g) => hasGoalPacingWarning(g)).length;
+                return (
+                  <section className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap px-0.5">
+                      <h3 className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                        {t('studyGoalMultiOverviewTitle', { n: overviewGoals.length })}
+                      </h3>
+                      {warningCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full border border-[var(--status-warning)]/30 bg-[var(--status-warning-soft)] text-[var(--status-warning-text)] text-[10.5px] font-semibold tabular-nums">
+                          {t('studyGoalMultiWarningCount', { n: warningCount })}
                         </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                      )}
+                    </div>
+                    <div role="list" className="space-y-2">
+                      {overviewGoals.map((goal) => {
+                        const active = goal.id === selectedGoal?.id;
+                        const isPrimary = goal.id === primaryGoal?.id;
+                        const behindDecks = getGoalBehindAdjustableDecks(goal);
+                        const goalWarn = hasGoalPacingWarning(goal);
+                        const isApplyingGoal = applyingGoalId === goal.id;
+                        return (
+                          <div
+                            key={goal.id}
+                            role="listitem"
+                            className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2.5 transition-colors ${
+                              active
+                                ? 'border-[var(--brand-border)] bg-[var(--brand-soft)]/45'
+                                : 'bg-[var(--bg-card)] border-[var(--border-subtle)] hover:border-[var(--brand-border)]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => {
+                                setSelectedGoalId(goal.id);
+                                setConfirmDeleteGoalId(null);
+                                setConfirmPresetDeckId(null);
+                              }}
+                              className="min-w-0 flex-1 text-start space-y-1.5 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                {isPrimary && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-1.5 h-1.5 rounded-full bg-[var(--brand)] shrink-0"
+                                  />
+                                )}
+                                <span className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">
+                                  {goal.title}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 text-[10.5px] font-medium text-[var(--text-secondary)] tabular-nums shrink-0">
+                                  {formatCountdownBadgeText(goal)}
+                                </span>
+                              </div>
+                              {goal.pacing.hasBoundDecks ? (
+                                <div className="flex items-center gap-2 flex-wrap text-[11px] text-[var(--text-secondary)] tabular-nums">
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-16 h-1.5 rounded-full bg-[var(--dashboard-track)] overflow-hidden shrink-0"
+                                  >
+                                    <span
+                                      className="block h-full rounded-full"
+                                      style={{
+                                        width: `${Math.max(
+                                          goal.pacing.studiedPct,
+                                          goal.pacing.studiedCount > 0 ? 4 : 0
+                                        )}%`,
+                                        backgroundColor:
+                                          goal.pacing.status === 'completed'
+                                            ? 'var(--status-success)'
+                                            : 'var(--brand)',
+                                      }}
+                                    />
+                                  </span>
+                                  <span>{goal.pacing.studiedPct}%</span>
+                                  <span aria-hidden="true" className="opacity-45">
+                                    ·
+                                  </span>
+                                  <span>
+                                    {t('studyGoalPacingUnseenCount', {
+                                      n: goal.pacing.unseenNew.toLocaleString(),
+                                    })}
+                                  </span>
+                                  {goal.daysLeft > 0 && goal.pacing.unseenNew > 0 && (
+                                    <>
+                                      <span aria-hidden="true" className="opacity-45">
+                                        ·
+                                      </span>
+                                      <span>
+                                        {t('studyGoalDeckCurrentRate', {
+                                          n: goal.pacing.currentNewPerDayTotal,
+                                        })}
+                                      </span>
+                                      {goalWarn && (
+                                        <span className="font-semibold text-[var(--status-warning-text)]">
+                                          →{' '}
+                                          {t('studyGoalDeckSuggestedRate', {
+                                            n: goal.pacing.suggestedNewPerDayTotal,
+                                          })}
+                                        </span>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="text-[11px] text-[var(--text-muted)]">
+                                  {t('studyGoalRowStatusUnbound')}
+                                </div>
+                              )}
+                            </button>
+
+                            <div className="shrink-0 flex items-center">
+                              {behindDecks.length > 0 ? (
+                                <button
+                                  type="button"
+                                  disabled={isApplyingGoal || Boolean(applyingDeckId) || saving}
+                                  onClick={() => {
+                                    setSelectedGoalId(goal.id);
+                                    void handleApplyGoalSuggestedLimits(goal);
+                                  }}
+                                  className="h-7 px-2.5 rounded-lg bg-[var(--brand-soft)] border border-[var(--brand-border)] text-[var(--brand-text)] hover:bg-[var(--brand-soft-strong)] text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-45 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1"
+                                >
+                                  {t('studyGoalQuickAdoptBtn')}
+                                </button>
+                              ) : goal.pacing.status === 'completed' ? (
+                                <span className="px-2 py-0.5 rounded-full bg-[var(--status-success-soft)] text-[var(--status-success-text)] text-[10.5px] font-semibold whitespace-nowrap">
+                                  {t('studyGoalRowStatusCompleted')}
+                                </span>
+                              ) : goal.pacing.status === 'on_track' ? (
+                                <span className="px-2 py-0.5 rounded-full bg-[var(--status-success-soft)] text-[var(--status-success-text)] text-[10.5px] font-semibold whitespace-nowrap">
+                                  {t('studyGoalRowStatusOnTrack')}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })()}
 
               {/* Active / Selected Goal Overview Card */}
               {selectedGoal ? (

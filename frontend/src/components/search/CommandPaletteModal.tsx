@@ -18,6 +18,7 @@ import {
 } from '../../stores/useAppStore';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { getDeckColorByHash, renderMathAndRichHtml } from '../../utils/mathRenderer';
+import { matchQuickGuideQuery } from '../../utils/quickGuide';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
 
 /**
@@ -150,6 +151,10 @@ export const CommandPaletteModal: React.FC = () => {
   const effectiveTotalCount = Math.max(renderTotalCount, displayedResults.length);
   const activeCard = displayedResults[renderSelectedIndex] || displayedResults[0] || null;
   const activeCardId = activeCard?.id ? String(activeCard.id) : '';
+  const matchedGuide = useMemo(
+    () => (hasQuery ? matchQuickGuideQuery(renderQuery) : null),
+    [hasQuery, renderQuery]
+  );
 
   useEffect(() => {
     if (!cmdKOpen || !activeCardId || !compatMode || !isAnkiNativeEnv()) {
@@ -467,6 +472,7 @@ export const CommandPaletteModal: React.FC = () => {
             </svg>
             <input
               ref={searchInputRef}
+              data-guide-anchor="cmdk.input"
               type="text"
               value={renderQuery}
               onChange={(e) => appActions.searchCmdKDebounced(e.target.value)}
@@ -539,8 +545,8 @@ export const CommandPaletteModal: React.FC = () => {
                   }`}
                 />
                 <div
-                  className={`relative w-22 h-15 rounded-xl border shadow-md backdrop-blur-md flex flex-col justify-between p-2.5 z-10 border-[var(--brand-border)] ${
-                    isDark ? 'bg-[#1C1D26]/95' : 'bg-white/95'
+                  className={`relative w-22 h-15 rounded-xl border shadow-md flex flex-col justify-between p-2.5 z-10 border-[var(--brand-border)] ${
+                    isDark ? 'bg-[#1C1D26]' : 'bg-white'
                   }`}
                 >
                   <div className="flex items-center justify-between">
@@ -585,6 +591,22 @@ export const CommandPaletteModal: React.FC = () => {
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              data-quick-guide-trigger="cmdk-empty"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setAppState({ cmdKOpen: false });
+                appActions.openQuickGuide();
+              }}
+              className="mt-5 inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#8E8E93] hover:text-[var(--brand-text)] transition-colors cursor-pointer"
+            >
+              <span>{t('quickGuideCmdKEmptyLink')}</span>
+              <kbd className="px-1 py-0.5 rounded border border-black/[0.08] dark:border-white/[0.12] font-mono text-[10px]">
+                ?
+              </kbd>
+            </button>
           </div>
         ) : displayedResults.length === 0 && renderSearching ? (
           /* Calm Searching State — avoids flashing a false "No results" screen while IPC is in flight */
@@ -623,7 +645,24 @@ export const CommandPaletteModal: React.FC = () => {
             <p className="text-[12px] text-[#8E8E93] mt-1.5 max-w-[340px] leading-relaxed text-pretty">
               {t('cmdKNoResultsSub')}
             </p>
-            <div className="flex items-center gap-2.5 mt-4">
+            <div className="flex items-center gap-2.5 mt-4 flex-wrap justify-center">
+              {matchedGuide && (
+                <button
+                  type="button"
+                  data-quick-guide-trigger="cmdk-match"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setAppState({ cmdKOpen: false });
+                    appActions.openQuickGuide({
+                      tab: matchedGuide.category,
+                      highlightItemId: matchedGuide.itemId,
+                    });
+                  }}
+                  className="btn-primary !h-8 !px-4 !text-[12px]"
+                >
+                  {t('quickGuideCmdKMatchBtn', { feature: t(matchedGuide.item.titleKey) })}
+                </button>
+              )}
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
@@ -631,7 +670,7 @@ export const CommandPaletteModal: React.FC = () => {
                   appActions.searchCmdKDebounced('');
                   searchInputRef.current?.focus();
                 }}
-                className="btn-primary !h-8 !px-4 !text-[12px]"
+                className={matchedGuide ? 'btn-secondary !h-8 !px-3.5 !text-[12px]' : 'btn-primary !h-8 !px-4 !text-[12px]'}
               >
                 {t('clearSearchBtn')}
               </button>
@@ -661,6 +700,26 @@ export const CommandPaletteModal: React.FC = () => {
               }`}
             >
               <div className="space-y-1">
+                {matchedGuide && (
+                  <button
+                    type="button"
+                    data-quick-guide-trigger="cmdk-match"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setAppState({ cmdKOpen: false });
+                      appActions.openQuickGuide({
+                        tab: matchedGuide.category,
+                        highlightItemId: matchedGuide.itemId,
+                      });
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand-text)] text-start flex items-center justify-between gap-2 text-[12px] font-semibold cursor-pointer hover:opacity-90 transition-opacity"
+                  >
+                    <span className="truncate">
+                      {t('quickGuideCmdKMatchBtn', { feature: t(matchedGuide.item.titleKey) })}
+                    </span>
+                    <span className="text-[10.5px] opacity-80 shrink-0">?</span>
+                  </button>
+                )}
                 {displayedResults.map((item, idx) => {
                   const isSelected = idx === renderSelectedIndex;
                   const deckDot = getDeckColorByHash(item.deckId || item.deckName);

@@ -42,6 +42,7 @@ PROFILE_SCOPED_KEYS: frozenset[str] = frozenset({
     "custom_avatar",
     "last_sync_checked_map",
     "study_goals",
+    "study_goal_hint_seen",
 })
 
 ADDON_ROOT = Path(__file__).resolve().parent.parent

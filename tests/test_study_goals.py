@@ -358,3 +358,182 @@ class StudyGoalsUnitTests(unittest.TestCase):
         if default_cfg_path.exists():
             loaded = json.loads(default_cfg_path.read_text(encoding="utf-8"))
             self.assertNotIn("study_goals", loaded)
+            self.assertNotIn("study_goal_hint_seen", loaded)
+
+    def test_study_goal_discovery_hint_lifecycle_and_profile_isolation(self):
+        self.assertIn("study_goal_hint_seen", PROFILE_SCOPED_KEYS)
+        self.assertIn("study_goal_hint_seen", build_ankiaddon.PRIVATE_CONFIG_KEYS)
+
+        col = _FakeCol(datetime.datetime(2026, 11, 24, 4, 0, 0))
+        self.addCleanup(col.close)
+
+        raw_store = {"theme": "auto"}
+        active_mw = SimpleNamespace(
+            pm=SimpleNamespace(name="ProfileA", profiles=lambda: ["ProfileA", "ProfileB"]),
+            col=col,
+        )
+
+        def write_raw(next_data):
+            raw_store.clear()
+            raw_store.update(copy.deepcopy(next_data))
+
+        router = BridgeRouter(
+            col_getter=lambda: col,
+            mw_getter=lambda: active_mw,
+            config_getter=lambda: read_profile_scoped_config(raw_store, mw=active_mw),
+            config_writer=lambda patch: write_profile_scoped_config(
+                raw_store, patch, mw=active_mw, raw_writer=write_raw
+            ),
+        )
+
+        # 1. Fresh ProfileA with zero goals -> studyGoalHintSeen is False
+        dash_a = router.action_get_dashboard({"language": "zh-CN"})
+        self.assertFalse(dash_a["preferences"]["studyGoalHintSeen"])
+        prefs_a = router.action_get_preferences({})
+        self.assertFalse(prefs_a["studyGoalHintSeen"])
+
+        # 2. Marking seen on ProfileA persists per-profile and does not leak to ProfileB
+        save_pref = router.action_save_preferences({"studyGoalHintSeen": True})
+        self.assertTrue(save_pref["saved"])
+        self.assertTrue(save_pref["preferences"]["studyGoalHintSeen"])
+        self.assertTrue(router.action_get_dashboard({})["preferences"]["studyGoalHintSeen"])
+
+        active_mw.pm.name = "ProfileB"
+        self.assertFalse(router.action_get_dashboard({})["preferences"]["studyGoalHintSeen"])
+
+        # 3. ProfileB with an archived goal automatically resolves studyGoalHintSeen to True
+        raw_b = read_profile_scoped_config(raw_store, mw=active_mw)
+        raw_b["study_goals"] = [
+            {
+                "id": "archived_g",
+                "title": "旧考试",
+                "targetDate": "2026-01-01",
+                "archived": True,
+            }
+        ]
+        self.assertTrue(DeckService._resolve_study_goal_hint_seen(raw_b))
+
+        # 4. Saving study goals via router permanently sets study_goal_hint_seen=True
+        router.action_save_study_goals({
+            "goals": [
+                {"id": "b_goal", "title": "省考", "targetDate": "2026-12-20", "deckIds": ["10"]}
+            ]
+        })
+        self.assertTrue(router.action_get_preferences({})["studyGoalHintSeen"])
+        # Even if user later deletes all goals, hint remains permanently seen
+        router.action_save_study_goals({"goals": []})
+        self.assertTrue(router.action_get_preferences({})["studyGoalHintSeen"])
+
+    def test_completed_bound_decks_do_not_inflate_suggested_new_per_day_total(self) -> None:
+        col = _FakeCol(datetime.datetime(2026, 12, 11, 4, 0, 0))
+        col._configs[1]["new"]["perDay"] = 100
+        col._configs[2]["new"]["perDay"] = 100
+
+        # Deck 10 ("A"): 200 active cards, 0 unseen (completed)
+        # Deck 20 ("C"): 100 active cards, 13 unseen
+        rows = [(1000 + i, 10, 2, 2, 10, 21) for i in range(200)]
+        rows += [(2000 + i, 20, 0, 0, i, 0) for i in range(13)]
+        rows += [(3000 + i, 20, 2, 2, 10, 21) for i in range(87)]
+        col.conn.executemany(
+            "INSERT INTO cards (id, did, queue, type, due, ivl) VALUES (?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        col.conn.commit()
+
+        cfg = {
+            "study_goals": [
+                {
+                    "id": "final_exam",
+                    "title": "期末考试",
+                    "targetDate": "2027-01-14",
+                    "deckIds": ["10", "20"],
+                    "bufferDays": 7,
+                    "pinned": True,
+                    "archived": False,
+                },
+            ]
+        }
+        decks_list = [
+            {"id": "10", "name": "A", "fullName": "A", "options": {"newPerDay": 100, "presetId": "1", "presetName": "SharedPreset"}},
+            {"id": "20", "name": "C", "fullName": "C", "options": {"newPerDay": 100, "presetId": "2", "presetName": "ExclusiveC"}},
+        ]
+        svc = DeckService(lambda: col, config_getter=lambda: cfg)
+        snap = svc.build_study_goals_snapshot(
+            col=col,
+            cfg=cfg,
+            decks_list=decks_list,
+            day_boundary={"logicalDate": "2026-12-10"},
+            is_vacation_active=False,
+        )
+        p_final = snap["goals"][0]["pacing"]
+        self.assertEqual(p_final["unseenNew"], 13)
+        # 35 days - 7 buffer = 28 study days; ceil(13 / 28) = 1 (completed deck 10 contributes 0, not 100!)
+        self.assertEqual(p_final["suggestedNewPerDayTotal"], 1)
+        self.assertEqual(p_final["currentNewPerDayTotal"], 100)
+        self.assertEqual(p_final["status"], "on_track")
+        for d in p_final["decks"]:
+            if d["unseenNew"] == 0:
+                self.assertEqual(d["suggestedNewPerDay"], 0)
+
+        # Mixed behind case: Deck 10 completed (100/day), Deck 20 behind (cap=1/day, 13 unseen over 5 days -> sug=3)
+        col._configs[2]["new"]["perDay"] = 1
+        decks_list[1]["options"]["newPerDay"] = 1
+        cfg["study_goals"][0]["targetDate"] = "2026-12-15"
+        cfg["study_goals"][0]["bufferDays"] = 0
+        snap_behind = svc.build_study_goals_snapshot(
+            col=col,
+            cfg=cfg,
+            decks_list=decks_list,
+            day_boundary={"logicalDate": "2026-12-10"},
+            is_vacation_active=False,
+        )
+        p_behind = snap_behind["goals"][0]["pacing"]
+        self.assertEqual(p_behind["status"], "behind")
+        self.assertEqual(p_behind["suggestedNewPerDayTotal"], 3)
+        self.assertEqual(p_behind["currentNewPerDayTotal"], 1)
+
+    def test_dashboard_upcoming_review_peak_detection_and_suppression(self):
+        cutoff_dt = datetime.datetime(2026, 12, 10, 4, 0, 0)
+        col = _FakeCol(cutoff_dt)
+        self.addCleanup(col.close)
+
+        cfg = {}
+        svc = DeckService(lambda: col, config_getter=lambda: cfg)
+
+        # 1. Flat/low upcoming workload -> upcomingPeak is None (Silence = Healthy)
+        for i in range(1, 8):
+            for j in range(5):
+                col.conn.execute(
+                    "INSERT INTO cards (id, did, queue, type, due, ivl) VALUES (?, 10, 2, 2, ?, 30)",
+                    (i * 100 + j, 100 + i),
+                )
+        col.conn.commit()
+        dash_calm = svc.get_dashboard({"language": "zh-CN"})
+        self.assertIsNone(dash_calm.get("upcomingPeak"))
+
+        # 2. Add two tied spike days at +3 and +5 (60 extra cards each -> total 65 on +3 and +5)
+        #    avg7d = (5*5 + 65*2)/7 ≈ 22.1, baseline = max(22.1, dl, 15) ≈ 22.1, 65 >= 22.1 * 1.6 (35.4)
+        for offset, base_id in ((3, 3000), (5, 5000)):
+            for j in range(60):
+                col.conn.execute(
+                    "INSERT INTO cards (id, did, queue, type, due, ivl) VALUES (?, 10, 2, 2, ?, 40)",
+                    (base_id + j, 100 + offset),
+                )
+        col.conn.commit()
+
+        dash_spike = svc.get_dashboard({"language": "zh-CN"})
+        peak = dash_spike.get("upcomingPeak")
+        self.assertIsNotNone(peak)
+        self.assertEqual(peak["dayOffset"], 3)
+        self.assertEqual(peak["count"], 65)
+        self.assertEqual(peak["targetDate"], (datetime.date.fromisoformat(dash_spike["dayBoundary"]["logicalDate"]) + datetime.timedelta(days=3)).isoformat())
+
+        # 3. Active vacation suppresses upcoming peak whisper
+        cfg["vacation_state"] = {
+            "active": True,
+            "start_date": "2026-12-09",
+            "end_date": "2026-12-20",
+            "days": 12,
+        }
+        dash_vac = svc.get_dashboard({"language": "zh-CN"})
+        self.assertIsNone(dash_vac.get("upcomingPeak"))

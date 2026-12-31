@@ -227,6 +227,55 @@ export function hasGoalPacingWarning(goal: Pick<StudyGoalItem, 'pacing'>): boole
 }
 
 /**
+ * Returns bound decks with unseen new cards whose suggested daily rate is strictly higher
+ * than the current limit. Goal-level one-click adopt only raises behind decks so it never
+ * silently throttles decks the user intentionally studies faster.
+ */
+export function getGoalBehindAdjustableDecks(goal: StudyGoalItem): StudyGoalDeckPacing[] {
+  if (goal.daysLeft <= 0 || !goal.pacing?.hasBoundDecks) return [];
+  return goal.pacing.decks.filter(
+    (d) => d.unseenNew > 0 && d.suggestedNewPerDay > d.currentNewPerDay
+  );
+}
+
+export interface ActiveStudyGoalsSummary {
+  overviewGoals: StudyGoalItem[];
+  activeGoals: StudyGoalItem[];
+  primary: StudyGoalItem | null;
+  secondaryGoals: StudyGoalItem[];
+  warningGoals: StudyGoalItem[];
+  totalActiveCount: number;
+  extraCount: number;
+  hasAnyWarning: boolean;
+}
+
+export function summarizeActiveStudyGoals(
+  goals: StudyGoalItem[] | undefined | null
+): ActiveStudyGoalsSummary {
+  const { primaryGoal, overviewGoals } = partitionStudyGoals(goals);
+  const warningGoals = overviewGoals.filter((g) => hasGoalPacingWarning(g));
+  const secondaryGoals = overviewGoals
+    .filter((g) => g.id !== primaryGoal?.id)
+    .sort((a, b) => {
+      const aWarn = hasGoalPacingWarning(a);
+      const bWarn = hasGoalPacingWarning(b);
+      if (aWarn !== bWarn) return aWarn ? -1 : 1;
+      return 0;
+    });
+
+  return {
+    overviewGoals,
+    activeGoals: overviewGoals,
+    primary: primaryGoal,
+    secondaryGoals,
+    warningGoals,
+    totalActiveCount: overviewGoals.length,
+    extraCount: Math.max(0, overviewGoals.length - 1),
+    hasAnyWarning: warningGoals.length > 0,
+  };
+}
+
+/**
  * Computes descendant-deduplicated minimal deck IDs matching backend `_dedupe_bound_root_decks`.
  */
 export function dedupeSelectedDeckIds(deckIds: string[], decks: DeckItem[]): string[] {
@@ -373,6 +422,7 @@ export function computeOfflineStudyGoalsSnapshot(
 
         if (unseenNew === 0) {
           status = 'completed';
+          suggestedNewPerDay = 0;
         } else if (daysLeft <= 0) {
           status = 'passed';
           projectedShortfall = unseenNew;
@@ -414,15 +464,18 @@ export function computeOfflineStudyGoalsSnapshot(
     const unseenNew = deckPacings.reduce((s, d) => s + d.unseenNew, 0);
     const studiedCount = deckPacings.reduce((s, d) => s + d.studiedCount, 0);
     const studiedPct = activeTotal > 0 ? Math.round((studiedCount / activeTotal) * 100) : 0;
-    const currentNewPerDayTotal = deckPacings.reduce((s, d) => s + d.currentNewPerDay, 0);
+    const incompletePacings = deckPacings.filter((d) => d.unseenNew > 0);
+    const currentNewPerDayTotal = (
+      incompletePacings.length > 0 ? incompletePacings : deckPacings
+    ).reduce((s, d) => s + d.currentNewPerDay, 0);
     const projectedShortfall = deckPacings.reduce((s, d) => s + d.projectedShortfall, 0);
     const suggestedNewPerDayTotal =
       projectedShortfall > 0
-        ? deckPacings.reduce(
+        ? incompletePacings.reduce(
             (s, d) => s + Math.max(d.currentNewPerDay, d.suggestedNewPerDay),
             0
           )
-        : deckPacings.reduce((s, d) => s + d.suggestedNewPerDay, 0);
+        : incompletePacings.reduce((s, d) => s + d.suggestedNewPerDay, 0);
 
     let estimatedFinishDate: string | null = null;
     let aggDaysNeeded: number | null = unseenNew === 0 ? 0 : null;

@@ -7,7 +7,7 @@ import {
   LibrarySortOption,
 } from '../../bridge/pycmd';
 import { translate } from '../../i18n/translations';
-import { CheckIcon, ChevronDownIcon, CloseIcon, SpinnerIcon } from '../common/Icons';
+import { CheckIcon, ChevronDownIcon, CloseIcon, CustomStudyIcon, SpinnerIcon } from '../common/Icons';
 import {
   appActions,
   AppState,
@@ -32,6 +32,11 @@ import { Tooltip } from '../common/Tooltip';
 import { getClosestFromTarget, isTypingTarget } from '../../utils/domTarget';
 import { buildLibraryCustomStudyContext } from '../../utils/libraryCustomStudy';
 import { computeLibrarySelectionState } from '../../utils/librarySelection';
+import {
+  extractSearchHighlightTerms,
+  highlightHtmlSearchTerms,
+  highlightPlainTextSegments,
+} from '../../utils/searchHighlight';
 import { resolveThemeMode } from '../../utils/themeTokens';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 
@@ -209,6 +214,8 @@ export const LibraryView: React.FC = () => {
     icuModalOpen,
     customStudyModalOpen,
     supportPromptModalOpen,
+    whatsNewModalOpen,
+    onboardingModalOpen,
     studyGoalsModalOpen,
     decks,
     theme,
@@ -377,10 +384,33 @@ export const LibraryView: React.FC = () => {
     : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[#1D1D1F]';
 
   const popoverSurface = isDark
-    ? 'bg-[#1E1F28]/95 border-[#323444] text-white'
-    : 'bg-white/95 border-[#E5E5EA] text-[#1D1D1F]';
+    ? 'bg-[#1E1F28] border-[#323444] text-white'
+    : 'bg-white border-[#E5E5EA] text-[#1D1D1F]';
 
   const subText = 'text-[#636366] dark:text-[#8E8E93]';
+
+  const highlightTerms = useMemo(
+    () => extractSearchHighlightTerms(librarySearchQuery),
+    [librarySearchQuery]
+  );
+
+  const renderHighlightedText = useCallback(
+    (text: string): React.ReactNode => {
+      if (highlightTerms.length === 0 || !text) return text;
+      const segments = highlightPlainTextSegments(text, highlightTerms);
+      if (segments.length === 1 && !segments[0].match) return text;
+      return segments.map((seg, idx) =>
+        seg.match ? (
+          <mark key={idx} className="library-search-mark">
+            {seg.text}
+          </mark>
+        ) : (
+          <React.Fragment key={idx}>{seg.text}</React.Fragment>
+        )
+      );
+    },
+    [highlightTerms]
+  );
 
   // Prefer authoritative collection-wide facet counts from backend search_cards;
   // fall back to in-memory libraryCards only in non-native preview mode.
@@ -587,8 +617,13 @@ export const LibraryView: React.FC = () => {
     () => libraryCards.filter((c) => selectedIdSet.has(c.id)),
     [libraryCards, selectedIdSet]
   );
+  const anySelectedSuspended = selectedObjects.some((c) => c.suspended);
+  const anySelectedUnsuspended = selectedObjects.some((c) => !c.suspended);
   const allSelectedSuspended =
-    selectedObjects.length > 0 && selectedObjects.every((c) => c.suspended);
+    selectedObjects.length > 0 && !libraryAllFilteredSelected && !anySelectedUnsuspended;
+  const isMixedSuspendSelection =
+    selectedCardIds.length > 0 &&
+    (libraryAllFilteredSelected || (anySelectedSuspended && anySelectedUnsuspended));
   const allSelectedBuried =
     selectedObjects.length > 0 && selectedObjects.every((c) => c.buried || c.status === 'buried');
 
@@ -644,6 +679,8 @@ export const LibraryView: React.FC = () => {
         icuModalOpen ||
         customStudyModalOpen ||
         supportPromptModalOpen ||
+        whatsNewModalOpen ||
+        onboardingModalOpen ||
         studyGoalsModalOpen ||
         Boolean(document.querySelector('dialog[open]'));
       if (hasGlobalOverlay) return;
@@ -670,6 +707,22 @@ export const LibraryView: React.FC = () => {
         } else if (selectionState.canSelectAllMatching && !librarySelectingAllMatching) {
           void handleSelectAllMatching();
         }
+        return;
+      }
+
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'j' &&
+        selectedCardIds.length > 0 &&
+        activeBatchModal === 'none' &&
+        !typing &&
+        !isSyncPending
+      ) {
+        e.preventDefault();
+        closeBatchMorePopover();
+        appActions.executeBatchAction(allSelectedSuspended ? 'unsuspend' : 'suspend');
         return;
       }
 
@@ -733,6 +786,8 @@ export const LibraryView: React.FC = () => {
     icuModalOpen,
     customStudyModalOpen,
     supportPromptModalOpen,
+    whatsNewModalOpen,
+    onboardingModalOpen,
     studyGoalsModalOpen,
     librarySelectionMode,
     activeBatchModal,
@@ -753,6 +808,7 @@ export const LibraryView: React.FC = () => {
     batchMoreOpen,
     closeBatchMorePopover,
     selectedCardIds.length,
+    allSelectedSuspended,
     resolvedLang,
   ]);
 
@@ -812,6 +868,7 @@ export const LibraryView: React.FC = () => {
     selectedCardIds.length,
     allSelectedBuried,
     allSelectedSuspended,
+    isMixedSuspendSelection,
     selectionState.allVisibleSelected,
     selectionState.canSelectAllMatching,
     librarySelectingAllMatching,
@@ -1003,22 +1060,62 @@ export const LibraryView: React.FC = () => {
         <header
           onMouseDown={startWindowDrag}
           onDoubleClick={handleWindowDoubleClick}
-          className="flex items-center justify-between select-none cursor-default"
+          className="flex items-center justify-between gap-4 select-none cursor-default"
         >
-          <div>
+          <div className="min-w-0">
             <h1 className="text-[22px] font-bold tracking-tight">{t('libraryTitle')}</h1>
-            <p className={`text-[12px] ${subText} mt-0.5`}>
-              {t('librarySub', {
-                total: libraryTotalCount.toLocaleString(),
-                decks: decks.length,
-              })}
-              {librarySearching ? t('searchingDb') : ''}
-            </p>
+            <div className={`flex items-center flex-wrap gap-x-2 gap-y-0.5 mt-0.5 text-[12px] ${subText}`}>
+              <p>
+                {t('librarySub', {
+                  total: libraryTotalCount.toLocaleString(),
+                  decks: decks.length,
+                })}
+                {librarySearching ? t('searchingDb') : ''}
+              </p>
+              {isAnkiNativeEnv() && (
+                <>
+                  <span aria-hidden="true" className="opacity-35">·</span>
+                  <Tooltip variant="compact" content={t('openNativeBrowserTip')} shortcut="Shift+B" side="bottom">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={() =>
+                        void appActions.openNativeDialog('browser', {
+                          query: librarySearchQuery,
+                          status: filterStatus,
+                          tag: filterTag,
+                          deckId: filterDeckId,
+                          flag: filterFlag,
+                        })
+                      }
+                      aria-label={t('openNativeBrowserBtn')}
+                      className="group inline-flex items-center gap-1 px-1.5 py-0.5 -mx-1.5 rounded-md text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--brand-text)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                    >
+                      <span className="whitespace-nowrap">{t('openNativeBrowserBtn')}</span>
+                      <svg
+                        className="w-3 h-3 opacity-60 group-hover:opacity-100 rtl:-scale-x-100 transition-opacity shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M7 17 17 7" />
+                        <path d="M7 7h10v10" />
+                      </svg>
+                    </button>
+                  </Tooltip>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="flex items-center flex-wrap gap-2.5">
+          <div className="flex items-center gap-2.5 shrink-0">
             <div
-              className={`min-h-9 w-[240px] px-3.5 rounded-xl border flex items-center gap-2 text-[12px] focus-within:border-[var(--brand)] ${cardSurface}`}
+              onMouseDown={(e) => e.stopPropagation()}
+              className={`min-h-9 w-[260px] px-3.5 rounded-xl border flex items-center gap-2 text-[12px] focus-within:border-[var(--brand)] ${cardSurface}`}
             >
               <svg
                 className="w-3.5 h-3.5 text-[#8E8E93] shrink-0"
@@ -1047,6 +1144,7 @@ export const LibraryView: React.FC = () => {
               type="button"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => appActions.setLibrarySelectionMode(!librarySelectionMode)}
+              data-guide-anchor="library.multiSelectBtn"
               aria-pressed={librarySelectionMode}
               className={`min-h-9 py-1.5 px-3.5 rounded-xl border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
                 librarySelectionMode
@@ -1069,58 +1167,6 @@ export const LibraryView: React.FC = () => {
               </svg>
               <span>{librarySelectionMode ? t('multiSelectDone') : t('multiSelectMode')}</span>
             </button>
-
-            <div
-              role="group"
-              aria-label={t('navLibrary')}
-              className={`h-9 p-1 rounded-xl border flex items-center gap-1 ${
-                isDark ? 'bg-[#15161C] border-[#2A2C36]' : 'bg-[#F4F4F6] border-[#E5E5EA]'
-              }`}
-            >
-              <Tooltip variant="compact" content={t('galleryViewBtn')} side="bottom">
-                <button
-                  type="button"
-                  onClick={() => setAppState({ libraryViewMode: 'gallery' })}
-                  className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1 ${
-                    libraryViewMode === 'gallery'
-                      ? isDark
-                        ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] shadow-xs'
-                        : 'bg-white text-[var(--brand-text)] shadow-xs'
-                      : 'text-[#8E8E93] hover:text-[var(--brand-text)]'
-                  }`}
-                  aria-label={t('galleryViewBtn')}
-                  aria-pressed={libraryViewMode === 'gallery'}
-                >
-                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-                    <rect x="3" y="3" width="7" height="7" rx="1" />
-                    <rect x="14" y="3" width="7" height="7" rx="1" />
-                    <rect x="14" y="14" width="7" height="7" rx="1" />
-                    <rect x="3" y="14" width="7" height="7" rx="1" />
-                  </svg>
-                </button>
-              </Tooltip>
-              <Tooltip variant="compact" content={t('tableViewBtn')} side="bottom">
-                <button
-                  type="button"
-                  onClick={() => setAppState({ libraryViewMode: 'table' })}
-                  className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1 ${
-                    libraryViewMode === 'table'
-                      ? isDark
-                        ? 'bg-[var(--brand-soft)] text-[var(--brand-text)] shadow-xs'
-                        : 'bg-white text-[var(--brand-text)] shadow-xs'
-                      : 'text-[#8E8E93] hover:text-[var(--brand-text)]'
-                  }`}
-                  aria-label={t('tableViewBtn')}
-                  aria-pressed={libraryViewMode === 'table'}
-                >
-                  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <line x1="4" y1="6" x2="20" y2="6" />
-                    <line x1="4" y1="12" x2="20" y2="12" />
-                    <line x1="4" y1="18" x2="20" y2="18" />
-                  </svg>
-                </button>
-              </Tooltip>
-            </div>
           </div>
         </header>
 
@@ -1202,7 +1248,7 @@ export const LibraryView: React.FC = () => {
 
               {statusDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[232px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2 space-y-0.5 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[232px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2 space-y-0.5 ${popoverSurface}`}
                 >
                   {hasNonStatusFilter && (
                     <div className="px-2.5 py-1.5 mb-1 rounded-xl bg-black/[0.04] dark:bg-white/[0.05] flex items-center justify-between gap-2 text-[10.5px]">
@@ -1305,7 +1351,7 @@ export const LibraryView: React.FC = () => {
 
               {diffDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[190px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2 space-y-0.5 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[190px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2 space-y-0.5 ${popoverSurface}`}
                 >
                   {(
                     [
@@ -1406,7 +1452,7 @@ export const LibraryView: React.FC = () => {
 
               {flagDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[225px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2 space-y-0.5 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[225px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2 space-y-0.5 ${popoverSurface}`}
                 >
                   <button
                     type="button"
@@ -1520,7 +1566,7 @@ export const LibraryView: React.FC = () => {
 
               {tagDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[260px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2.5 space-y-2 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[260px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2.5 space-y-2 ${popoverSurface}`}
                 >
                   {/* Search filter input inside dropdown */}
                   <div
@@ -1651,7 +1697,7 @@ export const LibraryView: React.FC = () => {
 
               {deckDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[260px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2.5 space-y-2 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-start absolute start-0 top-10 z-40 w-[260px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2.5 space-y-2 ${popoverSurface}`}
                 >
                   <div
                     className={`h-8 px-2.5 rounded-xl border flex items-center gap-2 text-[12px] ${
@@ -1770,7 +1816,7 @@ export const LibraryView: React.FC = () => {
               排序不参与「缩小结果集」，它是与筛选交叉的另一个维度（不改变"看哪些"，只改变"看什么顺序"），
               所以脱离筛选胶囊组：靠右对齐、以极细竖线与筛选区分隔，并用无边框 Ghost 按钮（筛选是带边框胶囊）
               + 弱化小字标签「排序」/ 强化当前值 的排印差异，让层级关系一眼可读。 */}
-          <div className="flex items-center gap-2.5 ms-auto">
+          <div className="flex items-center gap-2 ms-auto">
             {hasNarrowingFilter && (
               <span className={`text-[12px] tabular-nums ${subText}`}>
                 {t('matchedCountText', { n: totalMatchedCount.toLocaleString() })}
@@ -1782,19 +1828,7 @@ export const LibraryView: React.FC = () => {
                 onClick={handleOpenCustomStudyFromLibrary}
                 className="h-7 px-2.5 rounded-full border border-[var(--brand-border)] bg-[var(--brand-soft)]/65 text-[var(--brand-text)] hover:bg-[var(--brand-soft)] text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
               >
-                <svg
-                  className="w-3 h-3 shrink-0"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <circle cx="12" cy="12" r="10" />
-                  <circle cx="12" cy="12" r="4" />
-                </svg>
+                <CustomStudyIcon className="w-3.5 h-3.5" strokeWidth={2.1} />
                 <span>{t('customStudyEntryBtn')}</span>
               </button>
             )}
@@ -1804,7 +1838,7 @@ export const LibraryView: React.FC = () => {
             {hasNarrowingFilter && (
               <span
                 aria-hidden="true"
-                className={`hidden sm:block w-px h-4 ${isDark ? 'bg-white/[0.12]' : 'bg-black/[0.08]'}`}
+                className="hidden sm:block w-px h-3.5 bg-[var(--border-subtle)]"
               />
             )}
 
@@ -1819,16 +1853,13 @@ export const LibraryView: React.FC = () => {
                   setTagDropdownOpen(false);
                   setDeckDropdownOpen(false);
                 }}
+                aria-label={`${t('sortFilterLabel')}: ${sortLabels[librarySortBy]}`}
                 aria-haspopup="menu"
                 aria-expanded={sortDropdownOpen}
-                className={`h-8 ps-2 pe-2.5 rounded-lg text-[12px] flex items-center gap-1.5 cursor-pointer transition-colors ${
+                className={`h-8 ps-2 pe-2.5 rounded-lg text-[12px] flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2 ${
                   sortDropdownOpen
-                    ? isDark
-                      ? 'bg-white/[0.07]'
-                      : 'bg-black/[0.05]'
-                    : isDark
-                    ? 'hover:bg-white/[0.05]'
-                    : 'hover:bg-black/[0.035]'
+                    ? 'bg-[var(--bg-subtle)]'
+                    : 'hover:bg-[var(--bg-subtle)]'
                 }`}
               >
                 <svg
@@ -1850,14 +1881,8 @@ export const LibraryView: React.FC = () => {
                   <path d="m21 8-4-4-4 4" />
                   <path d="M17 4v16" />
                 </svg>
-                <span className="text-[11.5px] text-[var(--text-muted)] tracking-tight">
-                  {t('sortFilterLabel')}
-                </span>
-                <span aria-hidden="true" className="text-[var(--text-muted)] opacity-40 leading-none">
-                  ·
-                </span>
                 <span
-                  className={`font-medium tracking-tight transition-colors ${
+                  className={`font-medium tracking-tight whitespace-nowrap transition-colors ${
                     librarySortBy !== DEFAULT_LIBRARY_SORT
                       ? 'text-[var(--brand-text)]'
                       : 'text-[var(--text-primary)]'
@@ -1881,7 +1906,7 @@ export const LibraryView: React.FC = () => {
 
               {sortDropdownOpen && (
                 <div
-                  className={`animate-flyout-enter flyout-origin-end absolute end-0 top-10 z-40 w-[230px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-xl p-2 space-y-0.5 ${popoverSurface}`}
+                  className={`animate-flyout-enter flyout-origin-end absolute end-0 top-10 z-40 w-[230px] rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.18)] p-2 space-y-0.5 ${popoverSurface}`}
                 >
                   {LIBRARY_SORT_OPTIONS.map((optKey) => {
                     const isSelected = librarySortBy === optKey;
@@ -1908,6 +1933,54 @@ export const LibraryView: React.FC = () => {
                   })}
                 </div>
               )}
+            </div>
+
+            <span aria-hidden="true" className="w-px h-3.5 bg-[var(--border-subtle)]" />
+
+            <div
+              role="group"
+              aria-label={t('navLibrary')}
+              className="h-8 p-0.5 rounded-lg flex items-center gap-0.5 bg-[var(--bg-subtle)]"
+            >
+              <Tooltip variant="compact" content={t('galleryViewBtn')} side="bottom">
+                <button
+                  type="button"
+                  onClick={() => setAppState({ libraryViewMode: 'gallery' })}
+                  className={`w-7 h-7 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1 ${
+                    libraryViewMode === 'gallery'
+                      ? 'bg-[var(--bg-card)] text-[var(--brand-text)] shadow-2xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                  aria-label={t('galleryViewBtn')}
+                  aria-pressed={libraryViewMode === 'gallery'}
+                >
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="7" rx="1" />
+                    <rect x="14" y="3" width="7" height="7" rx="1" />
+                    <rect x="14" y="14" width="7" height="7" rx="1" />
+                    <rect x="3" y="14" width="7" height="7" rx="1" />
+                  </svg>
+                </button>
+              </Tooltip>
+              <Tooltip variant="compact" content={t('tableViewBtn')} side="bottom">
+                <button
+                  type="button"
+                  onClick={() => setAppState({ libraryViewMode: 'table' })}
+                  className={`w-7 h-7 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1 ${
+                    libraryViewMode === 'table'
+                      ? 'bg-[var(--bg-card)] text-[var(--brand-text)] shadow-2xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                  aria-label={t('tableViewBtn')}
+                  aria-pressed={libraryViewMode === 'table'}
+                >
+                  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="4" y1="6" x2="20" y2="6" />
+                    <line x1="4" y1="12" x2="20" y2="12" />
+                    <line x1="4" y1="18" x2="20" y2="18" />
+                  </svg>
+                </button>
+              </Tooltip>
             </div>
           </div>
         </div>
@@ -2104,6 +2177,14 @@ export const LibraryView: React.FC = () => {
                 const frontPreviewHtml = formatCardPreviewHtml(card.frontHtml || card.front);
                 const backPreviewHtml = formatCardPreviewHtml(card.backHtml || card.back);
                 const hasBackPreview = backPreviewHtml.trim().length > 0;
+                const highlightedFrontHtml =
+                  highlightTerms.length > 0
+                    ? highlightHtmlSearchTerms(frontPreviewHtml, highlightTerms)
+                    : frontPreviewHtml;
+                const highlightedBackHtml =
+                  highlightTerms.length > 0 && hasBackPreview
+                    ? highlightHtmlSearchTerms(backPreviewHtml, highlightTerms)
+                    : backPreviewHtml;
                 const faceSurface = `rounded-2xl border transition-[background-color,border-color,box-shadow] duration-200 ${
                   isSelected
                     ? 'bg-[var(--brand-surface)] border-[var(--brand)] ring-2 ring-[var(--brand)]/35 shadow-md'
@@ -2121,17 +2202,17 @@ export const LibraryView: React.FC = () => {
                 return (
                   <article
                     key={card.id}
-                    onClick={() => {
+                    onClick={(e) => {
                       if (window.getSelection()?.toString().trim()) return;
-                      if (librarySelectionMode) {
+                      if (librarySelectionMode || e.metaKey || e.ctrlKey) {
                         appActions.toggleCardSelection(card.id);
+                        return;
                       }
+                      appActions.openCardEditor(card);
                     }}
                     onMouseLeave={() => setCardMenuId(null)}
                     style={{ animationDelay: `${Math.min(cardIndex % LIBRARY_VISIBLE_STEP, 8) * 24}ms` }}
-                    className={`library-card library-card-enter group relative transition-transform duration-200 select-none ${
-                      librarySelectionMode ? 'cursor-pointer' : 'cursor-default'
-                    } ${
+                    className={`library-card library-card-enter group relative transition-transform duration-200 select-none cursor-pointer ${
                       isSelected ? 'library-card--selected' : ''
                     } ${librarySelectionMode ? 'library-card--no-flip' : ''} ${
                       hasFrontMedia ? 'library-card--media' : ''
@@ -2154,7 +2235,7 @@ export const LibraryView: React.FC = () => {
                                     className="library-card-deck-dot"
                                     style={{ backgroundColor: topBarColor }}
                                   />
-                                  <span className="truncate">{card.deckName}</span>
+                                  <span className="truncate">{renderHighlightedText(card.deckName)}</span>
                                 </span>
                               </Tooltip>
 
@@ -2209,7 +2290,7 @@ export const LibraryView: React.FC = () => {
                               )}
                             </div>
 
-                            {librarySelectionMode && (
+                            {librarySelectionMode ? (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -2243,6 +2324,34 @@ export const LibraryView: React.FC = () => {
                                   )}
                                 </span>
                               </button>
+                            ) : (
+                              <Tooltip variant="compact" content={t('editCardTitle')} side="top">
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => e.preventDefault()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    appActions.openCardEditor(card);
+                                  }}
+                                  aria-label={t('editCardTitle')}
+                                  className="library-card-quick-edit"
+                                >
+                                  <svg
+                                    width="13"
+                                    height="13"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    aria-hidden="true"
+                                  >
+                                    <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z" />
+                                    <path d="m13.5 6.5 4 4" />
+                                  </svg>
+                                </button>
+                              </Tooltip>
                             )}
                           </header>
 
@@ -2256,7 +2365,7 @@ export const LibraryView: React.FC = () => {
                               <h3
                                 className="library-card-title text-[#1D1D1F] dark:text-[#F2F3F7] select-text cursor-text"
                                 dangerouslySetInnerHTML={{
-                                  __html: frontPreviewHtml,
+                                  __html: highlightedFrontHtml,
                                 }}
                               />
                             </Tooltip>
@@ -2320,11 +2429,18 @@ export const LibraryView: React.FC = () => {
                                       stroke={masteryColor}
                                       strokeDasharray="37.7"
                                       strokeDashoffset={
-                                        37.7 * (1 - Math.min(100, Math.max(0, card.mastery)) / 100)
+                                        37.7 *
+                                        (1 -
+                                          (Number.isFinite(card.mastery)
+                                            ? Math.min(100, Math.max(0, card.mastery))
+                                            : 0) /
+                                            100)
                                       }
                                     />
                                   </svg>
-                                  <span className="num">{card.mastery}%</span>
+                                  <span className="num">
+                                    {Number.isFinite(card.mastery) ? Math.round(card.mastery) : 0}%
+                                  </span>
                                 </span>
                               </Tooltip>
                             </div>
@@ -2339,7 +2455,7 @@ export const LibraryView: React.FC = () => {
                             <div
                               className="library-card-answer select-text cursor-text"
                               dangerouslySetInnerHTML={{
-                                __html: backPreviewHtml,
+                                __html: highlightedBackHtml,
                               }}
                             />
                           ) : (
@@ -2365,7 +2481,7 @@ export const LibraryView: React.FC = () => {
                                     }}
                                     className="library-card-tag"
                                   >
-                                    #{tg}
+                                    #{renderHighlightedText(tg)}
                                   </button>
                                 </Tooltip>
                               ))}
@@ -2724,9 +2840,12 @@ export const LibraryView: React.FC = () => {
                                 tabIndex={0}
                                 className="library-table-preview select-text cursor-text flex-1 min-w-0 rounded focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
                                 dangerouslySetInnerHTML={{
-                                  __html: formatCardPreviewHtml(card.frontHtml || card.front, {
-                                    singleLine: true,
-                                  }),
+                                  __html: highlightHtmlSearchTerms(
+                                    formatCardPreviewHtml(card.frontHtml || card.front, {
+                                      singleLine: true,
+                                    }),
+                                    highlightTerms
+                                  ),
                                 }}
                               />
                             </Tooltip>
@@ -2754,9 +2873,12 @@ export const LibraryView: React.FC = () => {
                           <div
                             className="library-table-preview select-text cursor-text"
                             dangerouslySetInnerHTML={{
-                              __html: formatCardPreviewHtml(card.backHtml || card.back, {
-                                singleLine: true,
-                              }),
+                              __html: highlightHtmlSearchTerms(
+                                formatCardPreviewHtml(card.backHtml || card.back, {
+                                  singleLine: true,
+                                }),
+                                highlightTerms
+                              ),
                             }}
                           />
                         </td>
@@ -2771,7 +2893,7 @@ export const LibraryView: React.FC = () => {
                               className="flex items-center gap-1.5 min-w-0 max-w-full rounded focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
                             >
                               <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: topBarColor }} />
-                              <span className="truncate">{card.deckName}</span>
+                              <span className="truncate">{renderHighlightedText(card.deckName)}</span>
                             </span>
                           </Tooltip>
                         </td>
@@ -2794,7 +2916,7 @@ export const LibraryView: React.FC = () => {
                             )}
                             {card.tags.slice(0, 2).map((tItem) => (
                               <span key={tItem} className="px-1.5 py-0.5 rounded-md bg-[var(--brand-soft)] text-[var(--brand-text)]">
-                                #{tItem}
+                                #{renderHighlightedText(tItem)}
                               </span>
                             ))}
                             {card.tags.length > 2 && (
@@ -3320,6 +3442,31 @@ export const LibraryView: React.FC = () => {
                 >
                   {t('batchUnbury')}
                 </button>
+              ) : isMixedSuspendSelection ? (
+                <>
+                  <button
+                    type="button"
+                    data-batch-toolbar-item="true"
+                    onClick={() => {
+                      closeBatchMorePopover();
+                      appActions.executeBatchAction('unsuspend');
+                    }}
+                    className="library-batch-action font-medium transition-colors"
+                  >
+                    {t('batchUnsuspend')}
+                  </button>
+                  <button
+                    type="button"
+                    data-batch-toolbar-item="true"
+                    onClick={() => {
+                      closeBatchMorePopover();
+                      appActions.executeBatchAction('suspend');
+                    }}
+                    className="library-batch-action font-medium transition-colors"
+                  >
+                    {t('batchSuspend')}
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
@@ -3454,7 +3601,7 @@ export const LibraryView: React.FC = () => {
             ref={batchMorePopoverRef}
             id={batchMorePopoverId}
             popover="auto"
-            className={`library-batch-more-popover min-w-[176px] p-1.5 rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.2)] backdrop-blur-xl space-y-0.5 ${popoverSurface}`}
+            className={`library-batch-more-popover min-w-[176px] p-1.5 rounded-2xl border shadow-[0_16px_40px_rgba(0,0,0,0.2)] space-y-0.5 ${popoverSurface}`}
           >
             {!allSelectedBuried && !allSelectedSuspended && (
               <button

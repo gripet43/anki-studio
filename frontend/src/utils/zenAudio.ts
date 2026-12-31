@@ -37,6 +37,9 @@ let sharedBus: SpatialBus | null = null;
 let activeAmbience: ActiveAmbienceGraph | null = null;
 let isDucked = false;
 let unduckTimer: ReturnType<typeof setTimeout> | null = null;
+/** Overall ambient soundscape output scale (50% of previous level for quieter background listening). */
+const AMBIENCE_OUTPUT_SCALE = 0.5;
+
 let sfxVolume = 0.5;
 let ambienceVolume = 0.5;
 
@@ -67,7 +70,7 @@ export function setZenAmbienceVolume(volume: number): void {
     const now = sharedCtx.currentTime;
     try {
       sharedAmbienceGain.gain.cancelScheduledValues(now);
-      sharedAmbienceGain.gain.setTargetAtTime(clamped, now, 0.03);
+      sharedAmbienceGain.gain.setTargetAtTime(clamped * AMBIENCE_OUTPUT_SCALE, now, 0.03);
     } catch {}
   }
 }
@@ -158,7 +161,7 @@ function getSfxGain(ctx: AudioContext): GainNode {
 function getAmbienceGain(ctx: AudioContext): GainNode {
   if (sharedAmbienceGain) return sharedAmbienceGain;
   const node = ctx.createGain();
-  node.gain.setValueAtTime(ambienceVolume, ctx.currentTime);
+  node.gain.setValueAtTime(ambienceVolume * AMBIENCE_OUTPUT_SCALE, ctx.currentTime);
   node.connect(ctx.destination);
   sharedAmbienceGain = node;
   return node;
@@ -806,9 +809,9 @@ function buildAmbienceGraph(
 
         osc.connect(dropGain);
         dropGain.connect(sceneGain);
-        // Whisper of eaves reflection
+        // Whisper of eaves reflection (scaled consistently with ambient headroom)
         const dropWet = sharedCtx.createGain();
-        dropWet.gain.setValueAtTime(0.28, t);
+        dropWet.gain.setValueAtTime(0.28 * AMBIENCE_OUTPUT_SCALE * ambienceVolume, t);
         dropGain.connect(dropWet);
         dropWet.connect(bus.reverb);
 

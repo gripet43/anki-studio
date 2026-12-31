@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { DashboardTipLine } from './DashboardTipLine';
 import { HoverCard } from '../common/HoverCard';
-import { ZenModeIcon } from '../common/Icons';
+import { CloseIcon, CustomStudyIcon, ZenModeIcon } from '../common/Icons';
 import {
   ChartTooltipContent,
   ChartTooltipPortal,
@@ -21,9 +21,16 @@ import {
   getGoalCapsuleTone,
   hasGoalPacingWarning,
   resolveLocalLogicalDate,
-  selectPrimaryStudyGoal,
+  summarizeActiveStudyGoals,
 } from '../../utils/studyGoals';
+import {
+  readDismissedDashboardPeakDate,
+  shouldShowDashboardUpcomingPeak,
+  snapAheadPresetDays,
+  writeDismissedDashboardPeakDate,
+} from '../../utils/statsInsights';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
+import { localizeVacationReason } from '../../utils/vacationReason';
 import { handleWindowDoubleClick, startWindowDrag } from '../../utils/windowDrag';
 import {
   EmptyStateIllustration,
@@ -78,6 +85,7 @@ export const DashboardView: React.FC = () => {
   const {
     isInitialSyncing,
     syncJustFinished,
+    syncRevealCards,
     dashboard,
     decks,
     showAllDashboardDecks,
@@ -88,6 +96,8 @@ export const DashboardView: React.FC = () => {
     resolvedLang,
     showShortcutHints,
     showIllustrations,
+    studyGoalHintSeen,
+    onboardingModalOpen,
   } = useAppStore();
 
   const isSyncPending = isInitialSyncing || syncing;
@@ -277,10 +287,23 @@ export const DashboardView: React.FC = () => {
   const studyGoalsList = dashboard.studyGoals?.goals || [];
   const studyGoalLogicalDate =
     dashboard.studyGoals?.logicalDate || resolveLocalLogicalDate(null);
-  const primaryStudyGoal = useMemo(
-    () => selectPrimaryStudyGoal(studyGoalsList),
+  const goalSummary = useMemo(
+    () => summarizeActiveStudyGoals(studyGoalsList),
     [studyGoalsList]
   );
+  const primaryStudyGoal = goalSummary.primary;
+  const [goalHoverOpen, setGoalHoverOpen] = useState(false);
+  const openGoalFromHover = (goalId: string) => {
+    setGoalHoverOpen(false);
+    appActions.openStudyGoalsModal(goalId, 'overview');
+  };
+  const profileKey = dashboard.profileName || dashboard.userName || 'default';
+  const [dismissedPeakDate, setDismissedPeakDate] = useState<string | null>(() =>
+    readDismissedDashboardPeakDate(profileKey)
+  );
+  useEffect(() => {
+    setDismissedPeakDate(readDismissedDashboardPeakDate(profileKey));
+  }, [profileKey]);
   const dueReviewParts = useMemo(
     () => t('dueReviewPill', { n: '__N__' }).split('__N__'),
     [resolvedLang]
@@ -291,8 +314,17 @@ export const DashboardView: React.FC = () => {
   );
 
   const isVacationActive = Boolean(dashboard.vacation?.isActive);
-  const vacDays = Math.max(1, dashboard.vacation?.days || 1);
-  const vacRemaining = Math.max(1, dashboard.vacation?.remainingDays || 1);
+  const showUpcomingPeakWhisper = shouldShowDashboardUpcomingPeak({
+    peak: dashboard.upcomingPeak,
+    isSyncPending,
+    isVacationActive,
+    hasAvalanche: Boolean(dashboard.backlog?.hasAvalanche),
+    dismissedTargetDate: dismissedPeakDate,
+  });
+  const rawVacDays = Number(dashboard.vacation?.days);
+  const rawVacRemaining = Number(dashboard.vacation?.remainingDays);
+  const vacDays = Math.max(1, Number.isFinite(rawVacDays) ? rawVacDays : 1);
+  const vacRemaining = Math.max(1, Number.isFinite(rawVacRemaining) ? rawVacRemaining : 1);
   const vacPct = Math.min(1, Math.max(0.12, vacRemaining / vacDays));
   const vacDashoffset = circumference * (1 - vacPct);
 
@@ -342,23 +374,7 @@ export const DashboardView: React.FC = () => {
         onClick={() => appActions.openCustomStudyModal('mistakes')}
         className={`btn-secondary hero-icon-btn bg-[var(--bg-card)]/90 text-[var(--text-secondary)] hover:text-[var(--brand-text)] shadow-2xs ${extraClass}`}
       >
-        <svg
-          className="w-4 h-4 shrink-0"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.85"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <line x1="4" y1="6" x2="20" y2="6" />
-          <circle cx="9" cy="6" r="2" />
-          <line x1="4" y1="12" x2="20" y2="12" />
-          <circle cx="15" cy="12" r="2" />
-          <line x1="4" y1="18" x2="20" y2="18" />
-          <circle cx="10" cy="18" r="2" />
-        </svg>
+        <CustomStudyIcon className="w-4 h-4" strokeWidth={1.9} />
       </button>
     </Tooltip>
   );
@@ -427,91 +443,239 @@ export const DashboardView: React.FC = () => {
                           .filter(Boolean)
                       : null;
 
+                    const countdownBadgeClass =
+                      goalTone === 'urgent'
+                        ? 'bg-[var(--status-warning-soft)] text-[var(--status-warning-text)]'
+                        : goalTone === 'passed'
+                        ? 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                        : 'bg-[var(--brand-soft)] text-[var(--brand-text)]';
+                    const isPrimaryHealthy =
+                      pacing.hasBoundDecks &&
+                      !goalWarn &&
+                      (pacing.status === 'completed' || pacing.status === 'on_track');
+                    const statusStripClass = goalWarn
+                      ? 'bg-[var(--status-warning-soft)] text-[var(--status-warning-text)]'
+                      : isPrimaryHealthy
+                      ? 'bg-[var(--status-success-soft)]/70 text-[var(--status-success-text)]'
+                      : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]';
+
                     return (
                       <>
                         <span aria-hidden="true" className="dashboard-date-divider" />
                         <HoverCard
-                          size="md"
+                          size="lg"
                           side="bottom"
                           align="start"
                           offset={8}
+                          role="region"
+                          toggleOnClick={false}
+                          open={goalHoverOpen}
+                          onOpenChange={setGoalHoverOpen}
                           ariaLabel={primaryStudyGoal.title}
+                          className="!p-0 overflow-hidden !rounded-2xl"
                           content={
-                            <div className="space-y-2.5 text-[11.5px]">
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                  <div className="font-semibold text-[var(--text-primary)] break-words leading-snug">
-                                    {primaryStudyGoal.title}
+                            <div className="text-[11.5px]">
+                              {/* Zone 1: Primary Goal Spotlight */}
+                              <div className="px-3.5 pt-3.5 pb-3 space-y-2.5">
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate leading-snug">
+                                      {primaryStudyGoal.title}
+                                    </div>
+                                    <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] tabular-nums">
+                                      <svg
+                                        className="w-[11px] h-[11px] shrink-0 opacity-80"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        aria-hidden="true"
+                                      >
+                                        <rect x="3" y="4" width="18" height="18" rx="2.5" />
+                                        <line x1="16" y1="2" x2="16" y2="6" />
+                                        <line x1="8" y1="2" x2="8" y2="6" />
+                                        <line x1="3" y1="10" x2="21" y2="10" />
+                                      </svg>
+                                      <span>
+                                        {formatGoalDateShort(
+                                          primaryStudyGoal.targetDate,
+                                          resolvedLang,
+                                          studyGoalLogicalDate
+                                        )}
+                                      </span>
+                                    </div>
                                   </div>
-                                  <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
-                                    {t('studyGoalHoverTargetDate')}:{' '}
-                                    {formatGoalDateShort(
-                                      primaryStudyGoal.targetDate,
-                                      resolvedLang,
-                                      studyGoalLogicalDate
-                                    )}
-                                  </div>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold tabular-nums shrink-0 ${countdownBadgeClass}`}
+                                  >
+                                    {countdownText}
+                                  </span>
                                 </div>
-                                <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold tabular-nums bg-[var(--brand-soft)] text-[var(--brand-text)] shrink-0">
-                                  {countdownText}
-                                </span>
+
+                                {pacing.hasBoundDecks && (
+                                  <div className="space-y-1.5">
+                                    <div className="w-full h-1.5 rounded-full bg-[var(--dashboard-track)] overflow-hidden">
+                                      <div
+                                        className="h-full rounded-full"
+                                        style={{
+                                          width: `${Math.max(
+                                            pacing.studiedPct,
+                                            pacing.studiedCount > 0 ? 4 : 0
+                                          )}%`,
+                                          backgroundColor:
+                                            pacing.status === 'completed'
+                                              ? 'var(--status-success)'
+                                              : 'var(--brand)',
+                                        }}
+                                      />
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                                      <span className="text-[var(--text-secondary)]">
+                                        {t('studyGoalHoverProgress')}{' '}
+                                        <strong className="font-semibold text-[var(--text-primary)]">
+                                          {pacing.studiedPct}%
+                                        </strong>
+                                      </span>
+                                      <span className="text-[var(--text-secondary)]">
+                                        {t('studyGoalHoverUnseenNew')}{' '}
+                                        <strong className="font-semibold text-[var(--text-primary)]">
+                                          {pacing.unseenNew.toLocaleString()}
+                                        </strong>
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+
+                                <div
+                                  className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium leading-snug space-y-0.5 ${statusStripClass}`}
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    {goalWarn ? (
+                                      <span
+                                        aria-hidden="true"
+                                        className="w-1.5 h-1.5 rounded-full bg-[var(--status-warning)] shrink-0"
+                                      />
+                                    ) : isPrimaryHealthy ? (
+                                      <svg
+                                        className="w-3 h-3 shrink-0"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2.5"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        aria-hidden="true"
+                                      >
+                                        <polyline points="20 6 9 17 4 12" />
+                                      </svg>
+                                    ) : null}
+                                    <span className="min-w-0">{verdictText}</span>
+                                  </div>
+                                  {pacing.hasBoundDecks &&
+                                    pacing.unseenNew > 0 &&
+                                    pacing.estimatedFinishDate && (
+                                      <div className="text-[10.5px] opacity-80 tabular-nums ps-[12px]">
+                                        {t('studyGoalHoverEstFinish')}{' '}
+                                        {formatGoalDateShort(
+                                          pacing.estimatedFinishDate,
+                                          resolvedLang,
+                                          studyGoalLogicalDate
+                                        )}
+                                      </div>
+                                    )}
+                                </div>
                               </div>
 
-                              {pacing.hasBoundDecks && (
-                                <div className="space-y-1.5 pt-1.5 border-t border-[var(--border-subtle)]">
-                                  <div className="w-full h-1.5 rounded-full bg-[var(--dashboard-track)] overflow-hidden">
-                                    <div
-                                      className="h-full rounded-full"
-                                      style={{
-                                        width: `${Math.max(
-                                          pacing.studiedPct,
-                                          pacing.studiedCount > 0 ? 4 : 0
-                                        )}%`,
-                                        backgroundColor:
-                                          pacing.status === 'completed'
-                                            ? 'var(--status-success)'
-                                            : 'var(--brand)',
-                                      }}
-                                    />
-                                  </div>
-                                  <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
-                                    <span className="text-[var(--text-secondary)]">
-                                      {t('studyGoalHoverProgress')}{' '}
-                                      <strong className="text-[var(--text-primary)]">
-                                        {pacing.studiedPct}%
-                                      </strong>
-                                    </span>
-                                    <span className="text-[var(--text-secondary)]">
-                                      {t('studyGoalHoverUnseenNew')}{' '}
-                                      <strong className="text-[var(--text-primary)]">
-                                        {pacing.unseenNew.toLocaleString()}
-                                      </strong>
-                                    </span>
-                                  </div>
-                                  {pacing.unseenNew > 0 && pacing.estimatedFinishDate && (
-                                    <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                                      {t('studyGoalHoverEstFinish')}:{' '}
-                                      {formatGoalDateShort(
-                                        pacing.estimatedFinishDate,
-                                        resolvedLang,
-                                        studyGoalLogicalDate
-                                      )}
+                              {/* Zone 2: Secondary Active Goals Tray */}
+                              {goalSummary.secondaryGoals.length > 0 && (
+                                <div className="bg-[var(--bg-subtle)]/55 border-t border-[var(--border-subtle)]/80 px-2 py-2 space-y-0.5">
+                                  {goalSummary.secondaryGoals.slice(0, 3).map((sg) => {
+                                    const sgWarn = hasGoalPacingWarning(sg);
+                                    const sgHealthy =
+                                      sg.pacing.hasBoundDecks &&
+                                      !sgWarn &&
+                                      (sg.pacing.status === 'completed' ||
+                                        sg.pacing.status === 'on_track');
+                                    const sgCountdown =
+                                      sg.isToday || sg.daysLeft === 0
+                                        ? t('studyGoalTodayShort')
+                                        : sg.isPassed || sg.daysLeft < 0
+                                        ? t('studyGoalPassedShort')
+                                        : t('studyGoalDaysLeftShort', { n: sg.daysLeft });
+                                    return (
+                                      <button
+                                        key={sg.id}
+                                        type="button"
+                                        onClick={() => openGoalFromHover(sg.id)}
+                                        className="w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2.5 text-start cursor-pointer hover:bg-black/[0.045] dark:hover:bg-white/[0.06] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1"
+                                      >
+                                        <span className="flex items-center gap-2 min-w-0">
+                                          <span
+                                            aria-hidden="true"
+                                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                              sgWarn
+                                                ? 'bg-[var(--status-warning)]'
+                                                : sgHealthy
+                                                ? 'bg-[var(--status-success)]'
+                                                : 'bg-[var(--text-muted)]/45'
+                                            }`}
+                                          />
+                                          <span className="min-w-0 truncate text-[12px] font-medium text-[var(--text-primary)]">
+                                            {sg.title}
+                                          </span>
+                                        </span>
+                                        <span className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                                          <span className="text-[11px] text-[var(--text-muted)]">
+                                            {sgCountdown}
+                                          </span>
+                                          {sg.pacing.hasBoundDecks &&
+                                            (sgWarn ? (
+                                              <span className="px-1.5 py-0.5 rounded-md bg-[var(--status-warning-soft)] text-[var(--status-warning-text)] text-[10.5px] font-semibold">
+                                                {t('studyGoalDeckSuggestedRate', {
+                                                  n: sg.pacing.suggestedNewPerDayTotal,
+                                                })}
+                                              </span>
+                                            ) : (
+                                              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                                                {sg.pacing.studiedPct}%
+                                              </span>
+                                            ))}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                  {goalSummary.secondaryGoals.length > 3 && (
+                                    <div className="px-2 pt-0.5 text-[10.5px] text-[var(--text-muted)] tabular-nums">
+                                      +{goalSummary.secondaryGoals.length - 3}
                                     </div>
                                   )}
                                 </div>
                               )}
 
-                              <div
-                                className={`text-[11px] font-medium leading-snug ${
-                                  goalWarn
-                                    ? 'text-[var(--status-warning-text)]'
-                                    : pacing.status === 'completed' || pacing.status === 'on_track'
-                                    ? 'text-[var(--status-success-text)]'
-                                    : 'text-[var(--text-secondary)]'
-                                }`}
-                              >
-                                {verdictText}
-                              </div>
+                              {/* Zone 3: Interactive Action Footer */}
+                              {goalSummary.totalActiveCount >= 2 && (
+                                <button
+                                  type="button"
+                                  onClick={() => openGoalFromHover(primaryStudyGoal.id)}
+                                  className="w-full border-t border-[var(--border-subtle)]/80 px-3.5 py-2 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--brand-text)] hover:bg-[var(--brand-soft)]/35 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-[-2px]"
+                                >
+                                  <span>{t('studyGoalHoverClickManageMulti')}</span>
+                                  <svg
+                                    className="w-3 h-3 shrink-0 rtl:scale-x-[-1]"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2.2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    aria-hidden="true"
+                                  >
+                                    <path d="m9 18 6-6-6-6" />
+                                  </svg>
+                                </button>
+                              )}
                             </div>
                           }
                         >
@@ -520,9 +684,7 @@ export const DashboardView: React.FC = () => {
                             data-tone={goalTone}
                             tabIndex={isSyncPending || syncJustFinished ? -1 : undefined}
                             onMouseDown={(e) => e.stopPropagation()}
-                            onClick={() =>
-                              appActions.openStudyGoalsModal(primaryStudyGoal.id, 'overview')
-                            }
+                            onClick={() => openGoalFromHover(primaryStudyGoal.id)}
                             className="dashboard-goal-pill"
                           >
                             {headerParts ? (
@@ -558,32 +720,61 @@ export const DashboardView: React.FC = () => {
                                 </span>
                               </>
                             )}
-                            {goalWarn && (
+                            {goalSummary.totalActiveCount >= 2 && (
+                              <span className="dashboard-goal-pill-count tabular-nums shrink-0">
+                                {t('studyGoalHeaderMultiCount', {
+                                  n: goalSummary.totalActiveCount,
+                                })}
+                              </span>
+                            )}
+                            {goalSummary.hasAnyWarning && (
                               <>
                                 {' '}
                                 <span
                                   aria-hidden="true"
                                   className="ms-1.5 w-1.5 h-1.5 rounded-full bg-[var(--status-warning)] shrink-0"
                                 />
-                                <span className="sr-only">{verdictText}</span>
+                                <span className="sr-only">
+                                  {goalWarn
+                                    ? verdictText
+                                    : t('studyGoalMultiWarningCount', {
+                                        n: goalSummary.warningGoals.length,
+                                      })}
+                                </span>
                               </>
                             )}
                           </button>
                         </HoverCard>
                       </>
                     );
-                  })() : (
-                    <button
-                      type="button"
-                      tabIndex={isSyncPending || syncJustFinished ? -1 : undefined}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={() => appActions.openStudyGoalsModal(null, 'create')}
-                      aria-label={t('studyGoalAddTriggerAria')}
-                      className="dashboard-goal-empty-trigger"
-                    >
-                      {t('studyGoalAddInlineBtn')}
-                    </button>
-                  )
+                  })() : (() => {
+                    const showStudyGoalDiscoveryDot =
+                      !studyGoalHintSeen &&
+                      studyGoalsList.length === 0 &&
+                      !isSyncPending &&
+                      !syncJustFinished &&
+                      !isVacationActive &&
+                      !onboardingModalOpen;
+                    return (
+                      <button
+                        type="button"
+                        tabIndex={isSyncPending || syncJustFinished ? -1 : undefined}
+                        data-discovery={showStudyGoalDiscoveryDot ? 'true' : undefined}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          appActions.openStudyGoalsModal(null, 'create');
+                        }}
+                        aria-label={t('studyGoalAddTriggerAria')}
+                        className="dashboard-goal-empty-trigger"
+                      >
+                        <span>{t('studyGoalAddInlineBtn')}</span>
+                        {showStudyGoalDiscoveryDot && (
+                          <span aria-hidden="true" className="dashboard-goal-discovery-dot" />
+                        )}
+                      </button>
+                    );
+                  })()
                 )}
               </div>
 
@@ -591,7 +782,7 @@ export const DashboardView: React.FC = () => {
                 <div className="col-start-1 row-start-1 flex items-center gap-2 min-w-0">
                   <span className="w-2 h-2 rounded-full bg-[var(--status-warning)] motion-safe:animate-ping shrink-0" />
                   <span className="text-[12px] font-medium text-[var(--status-warning)] tracking-tight truncate">
-                    {syncing ? t('syncingAnkiWebAria') : t('loadingLocalCollection')}
+                    {t('syncingAnkiWebAria')}
                   </span>
                 </div>
               ) : syncJustFinished ? (
@@ -606,11 +797,14 @@ export const DashboardView: React.FC = () => {
               ) : null}
             </div>
           </div>
-          <GreetingVignette
-            accentColor={accentColor}
-            isDark={isDark}
-            allDone={!isInitialSyncing && totalPending === 0 && dashboard.todayStats.completed > 0}
-          />
+          {!(isVacationActive && !peekNormalDashboard) && (
+            <GreetingVignette
+              accentColor={accentColor}
+              isDark={isDark}
+              syncing={isSyncPending}
+              allDone={!isInitialSyncing && totalPending === 0 && dashboard.todayStats.completed > 0}
+            />
+          )}
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 shrink-0 ms-auto">
@@ -637,7 +831,7 @@ export const DashboardView: React.FC = () => {
                 <circle cx="11" cy="11" r="8" />
                 <line x1="21" y1="21" x2="16.65" y2="16.65" />
               </svg>
-              <span className="truncate">{t('cmdPaletteAriaLabel').replace(/^全局/, '')}</span>
+              <span className="truncate">{t('dashboardSearchTriggerLabel')}</span>
             </span>
           </button>
         </div>
@@ -898,7 +1092,7 @@ export const DashboardView: React.FC = () => {
                 ? 'border-[var(--brand-border)] shadow-md ring-1 ring-[var(--brand)]/20'
                 : isVacationActive
                 ? 'border-[var(--status-success)]/25 ring-1 ring-[var(--status-success)]/15'
-                : syncJustFinished
+                : syncRevealCards
                 ? 'animate-sync-border-flash ring-1 ring-[var(--status-success)]/30'
                 : ''
             }`}
@@ -925,9 +1119,7 @@ export const DashboardView: React.FC = () => {
                   repositionKey={`${isSyncPending}-${isVacationActive}-${completed}-${totalWorkload}-${vacRemaining}`}
                   content={
                     isSyncPending
-                      ? syncing
-                        ? t('syncingAnkiWebAria')
-                        : t('loadingLocalCollection')
+                      ? t('syncingAnkiWebAria')
                       : isVacationActive
                       ? `${t('vacationActiveBadge')} · ${vacRemaining}/${vacDays} ${t('daysUnit')}`
                       : t('todayProgressTooltip', {
@@ -1051,7 +1243,7 @@ export const DashboardView: React.FC = () => {
                         dir="ltr"
                         className={`inline-flex items-baseline justify-center tabular-nums translate-x-[2px] ${
                           progressPct >= 100 ? 'text-[var(--status-success)]' : 'text-[var(--text-primary)]'
-                        } ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}
+                        } ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}
                       >
                         <span className="dashboard-progress-ring-value text-[26px] font-extrabold leading-none tracking-[-0.03em]">
                           {animatedProgressPct}
@@ -1079,7 +1271,7 @@ export const DashboardView: React.FC = () => {
                       </span>
                       {dashboard.vacation?.reason && (
                         <span className={`text-[12px] font-medium ${subText}`}>
-                          · {dashboard.vacation.reason}
+                          · {localizeVacationReason(dashboard.vacation.reason, t)}
                         </span>
                       )}
                     </div>
@@ -1098,7 +1290,7 @@ export const DashboardView: React.FC = () => {
                       {isSyncPending ? (
                         <div className="h-8 w-52 rounded-lg animate-skeleton-shimmer" />
                       ) : totalPending > 0 ? (
-                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
+                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
                           <span className="text-[27px] sm:text-[29px] font-extrabold tracking-tight leading-none whitespace-nowrap">
                             {t('remainingCards', { n: totalPending })}
                           </span>
@@ -1107,7 +1299,7 @@ export const DashboardView: React.FC = () => {
                           </span>
                         </div>
                       ) : completed > 0 ? (
-                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
+                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
                           <span className="text-[18px] sm:text-[20px] font-bold tracking-tight text-[var(--status-success)] flex items-center gap-2 whitespace-nowrap">
                             <svg className="w-5 h-5 text-[var(--status-success)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                               <circle cx="12" cy="12" r="10" />
@@ -1120,7 +1312,7 @@ export const DashboardView: React.FC = () => {
                           </span>
                         </div>
                       ) : (
-                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
+                        <div className={`flex items-baseline gap-2.5 flex-wrap ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
                           <span className="text-[18px] sm:text-[20px] font-bold tracking-tight whitespace-nowrap">
                             {t('noDueTodayTitle')}
                           </span>
@@ -1136,7 +1328,7 @@ export const DashboardView: React.FC = () => {
                         <div className="h-5 w-16 rounded animate-skeleton-shimmer" />
                       </div>
                     ) : (
-                      <div className={`flex items-center gap-2.5 flex-wrap mt-3 text-[13px] ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
+                      <div className={`flex items-center gap-2.5 flex-wrap mt-3 text-[13px] ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}>
                         <button
                           type="button"
                           onClick={() => {
@@ -1265,7 +1457,7 @@ export const DashboardView: React.FC = () => {
                       type="button"
                       onClick={() => appActions.startReview('all')}
                       className={`btn-primary hero-study-cta !h-10 !px-5 !rounded-xl !text-[13px] font-semibold flex items-center gap-2 whitespace-nowrap ${
-                        syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''
+                        syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''
                       }`}
                     >
                       <svg className="hero-study-cta-icon w-3 h-3 fill-current shrink-0 rtl:scale-x-[-1]" viewBox="0 0 24 24" aria-hidden="true">
@@ -1289,13 +1481,13 @@ export const DashboardView: React.FC = () => {
                       </svg>
                       <span>{t('studyTomorrow')}</span>
                     </button>
-                    {renderZenModeIconBtn(syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : '')}
-                    {renderCustomStudyIconBtn(syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : '')}
+                    {renderZenModeIconBtn(syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : '')}
+                    {renderCustomStudyIconBtn(syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : '')}
                     <button
                       type="button"
                       onClick={() => setAppState({ activeTab: 'library' })}
                       className={`btn-secondary !h-10 !px-5 !rounded-xl !text-[13px] bg-[var(--bg-card)]/90 whitespace-nowrap ${
-                        syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''
+                        syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''
                       }`}
                     >
                       {t('browseAllLibraryBtn')}
@@ -1307,7 +1499,7 @@ export const DashboardView: React.FC = () => {
 
             {/* Zone 4: Right Streak Details over Flame Backdrop (Hover/focus whole block for streak rules) */}
             <div
-              className={`relative shrink-0 pt-4 lg:pt-0 lg:ps-4 border-t lg:border-t-0 dashboard-divider flex flex-row lg:flex-col items-center lg:items-end justify-between lg:justify-center text-start lg:text-end min-w-[116px] ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''}`}
+              className={`relative shrink-0 pt-4 lg:pt-0 lg:ps-4 border-t lg:border-t-0 dashboard-divider flex flex-row lg:flex-col items-center lg:items-end justify-between lg:justify-center text-start lg:text-end min-w-[116px] ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''}`}
             >
               <HoverCard
                 size="md"
@@ -1358,6 +1550,85 @@ export const DashboardView: React.FC = () => {
               </HoverCard>
             </div>
           </section>
+
+          {/* Quiet Upcoming Review Peak Whisper — Silence = Healthy (renders only on real future spikes) */}
+          {showUpcomingPeakWhisper && dashboard.upcomingPeak && (() => {
+            const peak = dashboard.upcomingPeak;
+            return (
+              <aside
+                aria-label={t('dashboardPeakWhisperAria')}
+                className="dashboard-peak-whisper -mt-3 rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
+              >
+                <div className="flex items-center gap-2 min-w-0 text-[12.5px] leading-snug">
+                  <svg
+                    className="w-3.5 h-3.5 text-[var(--status-warning-text)] shrink-0"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.1"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 17l4.5-4.5 4 4L18 9l3 3" />
+                    <path d="M21 12V7h-5" />
+                  </svg>
+                  <span className="text-[var(--text-primary)] tabular-nums">
+                    {t('dashboardPeakWhisperText', {
+                      days: peak.dayOffset,
+                      date: formatGoalDateShort(
+                        peak.targetDate,
+                        resolvedLang,
+                        studyGoalLogicalDate
+                      ),
+                      count: peak.count.toLocaleString(),
+                    })}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0 ms-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      appActions.trackFeature('upcoming_peak_action');
+                      appActions.openCustomStudyModal(
+                        'ahead',
+                        undefined,
+                        undefined,
+                        snapAheadPresetDays(peak.dayOffset)
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand-text)] hover:bg-[var(--brand-soft-strong)] text-[11.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                  >
+                    {t('statsActionSmoothAhead')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      appActions.trackFeature('upcoming_peak_action');
+                      appActions.openStatsForecast();
+                    }}
+                    className="h-7 px-2 rounded-lg text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.07] cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                  >
+                    {t('dashboardPeakViewForecastBtn')}
+                  </button>
+                  <Tooltip variant="compact" content={t('dashboardPeakDismissTooltip')}>
+                    <button
+                      type="button"
+                      aria-label={t('dashboardPeakDismissTooltip')}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        writeDismissedDashboardPeakDate(profileKey, peak.targetDate);
+                        setDismissedPeakDate(peak.targetDate);
+                      }}
+                      className="w-6 h-6 rounded-md flex items-center justify-center shrink-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-1"
+                    >
+                      <CloseIcon className="w-3 h-3" />
+                    </button>
+                  </Tooltip>
+                </div>
+              </aside>
+            );
+          })()}
 
           {/* Deck Cards Grid */}
           <section className="space-y-4">
@@ -1473,7 +1744,7 @@ export const DashboardView: React.FC = () => {
                         '--deck-border': deckScale.brandBorder,
                       } as React.CSSProperties}
                       className={`deck-card group relative flex flex-col rounded-2xl border px-6 py-5.5 transition-[transform,border-color,box-shadow] duration-[var(--dur-base)] ease-[var(--ease-out)] focus-within:border-[var(--deck-border)] ${deckHasWork ? 'cursor-pointer hover:-translate-y-0.5 hover:border-[var(--deck-border)]' : 'cursor-default'} ${cardSurface} ${
-                        syncJustFinished ? 'animate-sync-reveal delay-stagger-2' : ''
+                        syncRevealCards ? 'animate-sync-reveal delay-stagger-2' : ''
                       }`}
                     >
                       {/* Identity + mastery hero stat */}
@@ -1533,7 +1804,7 @@ export const DashboardView: React.FC = () => {
                             onClick={(e) => {
                               e.stopPropagation();
                             }}
-                            className="group/mastery -m-1 shrink-0 cursor-pointer rounded-lg p-1 pt-1.5 text-right outline-none focus-visible:ring-2 focus-visible:ring-[var(--deck-border)]"
+                            className="group/mastery -m-1 shrink-0 cursor-pointer rounded-lg p-1 pt-1.5 text-end outline-none focus-visible:ring-2 focus-visible:ring-[var(--deck-border)]"
                           >
                             <div className="text-[19px] font-bold leading-none tabular-nums tracking-tight transition-colors duration-[var(--dur-fast)] group-hover/mastery:text-[var(--deck-brand)]">
                               {deck.mastery}
@@ -1662,7 +1933,7 @@ export const DashboardView: React.FC = () => {
             {/* Left: Heatmap */}
             <div
               className={`col-span-12 xl:col-span-7 rounded-2xl border p-6 sm:p-7 flex flex-col justify-between relative ${cardSurface} ${
-                syncJustFinished ? 'animate-sync-reveal delay-stagger-3' : ''
+                syncRevealCards ? 'animate-sync-reveal delay-stagger-3' : ''
               }`}
             >
               {isSyncPending ? (
@@ -1679,19 +1950,23 @@ export const DashboardView: React.FC = () => {
                     </div>
                   </div>
                   <div className="dashboard-heatmap-viewport my-3">
-                    <div className="dashboard-heatmap-content">
+                    <div className="dashboard-heatmap-content relative overflow-hidden rounded-lg">
                       <div dir="ltr" className="flex items-center justify-between gap-1.5">
                         {Array.from({ length: 26 }).map((_, colIdx) => (
                           <div key={colIdx} className="flex flex-col gap-[7px]">
                             {Array.from({ length: 7 }).map((__, rowIdx) => (
                               <div
                                 key={rowIdx}
-                                className="dashboard-heatmap-cell w-[11px] h-[11px] sm:w-[12px] sm:h-[12px] animate-skeleton-shimmer opacity-40"
+                                className="dashboard-heatmap-cell w-[11px] h-[11px] sm:w-[12px] sm:h-[12px] bg-black/[0.045] dark:bg-white/[0.06]"
                               />
                             ))}
                           </div>
                         ))}
                       </div>
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 animate-skeleton-shimmer !bg-transparent opacity-60"
+                      />
                     </div>
                   </div>
                   <div
@@ -1904,7 +2179,7 @@ export const DashboardView: React.FC = () => {
             {/* Right: Weekly Rhythm Bar Chart */}
             <div
               className={`col-span-12 xl:col-span-5 rounded-2xl border p-6 sm:p-7 flex flex-col justify-between relative ${cardSurface} ${
-                syncJustFinished ? 'animate-sync-reveal delay-stagger-3' : ''
+                syncRevealCards ? 'animate-sync-reveal delay-stagger-3' : ''
               }`}
             >
               {isSyncPending ? (
@@ -2139,16 +2414,32 @@ export const DashboardView: React.FC = () => {
                   {/* Balanced 2-row metric footer matching Left Heatmap card height */}
                   <div className="dashboard-divider pt-4 border-t flex items-center gap-7 sm:gap-9 flex-wrap">
                     <div>
-                      <div className="text-[15.5px] font-bold tabular-nums whitespace-nowrap">
-                        {formatSecondsUnit(dashboard.weeklyRhythm.avgSecondsPerCard)}
+                      <div
+                        className={`text-[15.5px] font-bold tabular-nums whitespace-nowrap ${
+                          dashboard.weeklyRhythm.avgSecondsPerCard > 0
+                            ? ''
+                            : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {dashboard.weeklyRhythm.avgSecondsPerCard > 0
+                          ? formatSecondsUnit(dashboard.weeklyRhythm.avgSecondsPerCard)
+                          : '—'}
                       </div>
                       <div className={`text-[11px] mt-0.5 whitespace-nowrap ${subText}`}>
                         {t('weeklyRhythmAvgPaceLabel')}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[15.5px] font-bold tabular-nums whitespace-nowrap">
-                        {formatStudyMinutes(dashboard.weeklyRhythm.longestSessionMinutes, resolvedLang)}
+                      <div
+                        className={`text-[15.5px] font-bold tabular-nums whitespace-nowrap ${
+                          dashboard.weeklyRhythm.longestSessionMinutes > 0
+                            ? ''
+                            : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {dashboard.weeklyRhythm.longestSessionMinutes > 0
+                          ? formatStudyMinutes(dashboard.weeklyRhythm.longestSessionMinutes, resolvedLang)
+                          : '—'}
                       </div>
                       <div className={`text-[11px] mt-0.5 whitespace-nowrap ${subText}`}>
                         {t('weeklyRhythmLongestLabel')}

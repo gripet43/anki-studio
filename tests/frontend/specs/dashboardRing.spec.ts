@@ -464,3 +464,43 @@ test('dashboard greeting subtitle keeps date-row stacked in flow during sync so 
     });
   }
 });
+
+test('weekly rhythm footer shows em-dash placeholders when current week has zero reviews', () => {
+  const prev = getAppState();
+  try {
+    setAppState({
+      isLoading: false,
+      isInitialSyncing: false,
+      syncing: false,
+      resolvedLang: 'zh-CN',
+      dashboard: {
+        ...prev.dashboard,
+        weeklyRhythm: {
+          avgSecondsPerCard: 0,
+          longestSessionMinutes: 0,
+          days: [
+            { label: '一', date: '2026-12-28', count: 0, minutes: 0, isToday: true },
+            { label: '二', date: '2026-12-29', count: 0, minutes: 0, isToday: false },
+          ],
+        },
+      },
+    });
+    const htmlZh = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(htmlZh.includes('—'), 'Zero weekly rhythm metrics must render em-dash placeholder');
+    ok(!htmlZh.includes('>0秒<'), 'Zero avgSecondsPerCard must not render 0秒');
+    ok(!htmlZh.includes('>0 分钟<'), 'Zero longestSessionMinutes must not render 0 分钟');
+
+    setAppState({ resolvedLang: 'en' });
+    const htmlEn = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(htmlEn.includes('—'), 'English zero weekly rhythm metrics must render em-dash placeholder');
+    ok(!htmlEn.includes('>0s<'), 'English zero avgSecondsPerCard must not render 0s');
+  } finally {
+    setAppState({
+      isLoading: prev.isLoading,
+      isInitialSyncing: prev.isInitialSyncing,
+      syncing: prev.syncing,
+      resolvedLang: prev.resolvedLang,
+      dashboard: prev.dashboard,
+    });
+  }
+});

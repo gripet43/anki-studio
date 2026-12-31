@@ -427,6 +427,70 @@ test('Sidebar toggles cleanly between expanded (240px) and collapsed icon rail (
   }
 });
 
+test('Sidebar renders shimmer skeleton instead of defaultUser while initial sync is loading', () => {
+  const prev = getAppState();
+  const defaultUserLabel = translate('zh-CN', 'defaultUser');
+  const openSettingsLabel = translate('zh-CN', 'openSettingsTooltip');
+  try {
+    // 1. Expanded loading state
+    setAppState({
+      resolvedLang: 'zh-CN',
+      sidebarCollapsed: false,
+      isInitialSyncing: true,
+      customAvatar: { kind: 'initial' },
+      dashboard: {
+        ...prev.dashboard,
+        userName: '',
+      },
+    });
+    const loadingExpandedHtml = renderSafe(React.createElement(Sidebar));
+    ok(loadingExpandedHtml.includes('data-profile-skeleton="avatar"'), 'loading sidebar renders avatar skeleton');
+    ok(loadingExpandedHtml.includes('data-profile-skeleton="name"'), 'expanded loading sidebar renders name skeleton');
+    ok(loadingExpandedHtml.includes('aria-busy="true"'), 'loading profile button marks aria-busy=true');
+    ok(
+      loadingExpandedHtml.includes(`aria-label="${openSettingsLabel}"`),
+      'loading profile button preserves accessible aria-label'
+    );
+    ok(!loadingExpandedHtml.includes(defaultUserLabel), 'loading sidebar must not flash defaultUser label');
+    ok(!loadingExpandedHtml.includes('data-avatar-kind="initial"'), 'loading sidebar must not flash initial avatar');
+
+    // 2. Collapsed loading state
+    setAppState({ sidebarCollapsed: true });
+    const loadingCollapsedHtml = renderSafe(React.createElement(Sidebar));
+    ok(loadingCollapsedHtml.includes('data-profile-skeleton="avatar"'), 'collapsed loading sidebar renders avatar skeleton');
+    ok(!loadingCollapsedHtml.includes('data-profile-skeleton="name"'), 'collapsed loading sidebar omits name skeleton');
+    ok(!loadingCollapsedHtml.includes(defaultUserLabel), 'collapsed loading sidebar must not flash defaultUser label');
+
+    // 3. Hydrated empty fallback (never stuck on infinite skeleton)
+    setAppState({ sidebarCollapsed: false, isInitialSyncing: false });
+    const emptyHydratedHtml = renderSafe(React.createElement(Sidebar));
+    ok(!emptyHydratedHtml.includes('data-profile-skeleton'), 'hydrated empty state exits skeleton');
+    ok(emptyHydratedHtml.includes(defaultUserLabel), 'hydrated empty state falls back to defaultUser');
+
+    // 4. Hydrated real user
+    setAppState({
+      isInitialSyncing: false,
+      customAvatar: { kind: 'preset', presetId: 'owl' },
+      dashboard: {
+        ...prev.dashboard,
+        userName: '张耀',
+      },
+    });
+    const loadedHtml = renderSafe(React.createElement(Sidebar));
+    ok(!loadedHtml.includes('data-profile-skeleton'), 'hydrated real user omits skeleton');
+    ok(loadedHtml.includes('张耀'), 'hydrated real user displays userName');
+    ok(loadedHtml.includes('data-avatar-preset="owl"'), 'hydrated real user displays preset avatar');
+  } finally {
+    setAppState({
+      isInitialSyncing: prev.isInitialSyncing,
+      sidebarCollapsed: prev.sidebarCollapsed,
+      resolvedLang: prev.resolvedLang,
+      customAvatar: prev.customAvatar,
+      dashboard: prev.dashboard,
+    });
+  }
+});
+
 section('avatar · interactive file dialog never trips 8s bridge timeout');
 
 test('callAnki disables 8000ms timer for pick_avatar_image while keeping default timeout for normal actions', () => {

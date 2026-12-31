@@ -9,11 +9,13 @@ import {
 import {
   buildSandboxSrcDoc,
   computeSandboxVhPx,
+  hasTypeAnsInput,
   normalizeSandboxHttpBaseUrl,
   sanitizeSandboxPreloadScripts,
   stabilizeSandboxInlineStyles,
   stabilizeSandboxViewportUnits,
 } from '../../../frontend/src/components/reviewer/SandboxCardFrame';
+import { parseBootNightParam } from '../../../frontend/src/utils/themeTokens';
 
 section('SandboxCardFrame — relative script resolution & on-demand preload');
 
@@ -828,4 +830,261 @@ test('renderLatexForSandboxWithMeta and renderMathAndRichHtml preserve HTML tag 
   assert.ok(richRes.includes('data-raw="\\(y\\)"'), 'data-raw attribute must stay intact in rich HTML');
   assert.ok(richRes.includes('title="$not_math$"'), 'title attribute must stay intact in rich HTML');
   assert.ok(richRes.includes('class="katex"'), 'visible math expressions must still render in rich HTML');
+});
+
+test('buildSandboxSrcDoc supports warm in-place anki-sandbox-card transitions, enforces body auto-height, and circuit-breaks A<->B height ping-pong', () => {
+  const doc = buildSandboxSrcDoc({
+    cardId: 'warm-card-1',
+    cardOrd: 1,
+    initialBody: '<div id="c1">Card 1</div>',
+    cssText: '.card { color: black; }',
+    isDark: false,
+    initialZoom: 1,
+    frameId: 'warm-frame-1',
+  });
+
+  assert.match(
+    doc,
+    /body\s*\{[^}]*height:\s*auto\s*!important;[^}]*min-height:\s*0\s*!important;/s,
+    'body style must reset height and min-height so 100% template rules cannot create a feedback loop'
+  );
+  assert.ok(doc.includes('<style id="anki-cloze-css">'), 'cloze fallback stylesheet must have an updatable id');
+
+  const scripts = Array.from(doc.matchAll(/<script>([\s\S]*?)<\/script>/g)).map((m) => m[1]);
+  const mainScript = scripts.find((s) => s.includes('function reportHeight('));
+  assert.ok(mainScript, 'must find main sandbox runtime script');
+
+  const posted: Array<Record<string, unknown>> = [];
+  const winListeners: Record<string, Array<(ev: any) => void>> = {};
+  const docListeners: Record<string, Array<(ev: any) => void>> = {};
+  let roCallback: (() => void) | null = null;
+  let simInnerHeight = 400;
+  let simQaHeight = 396;
+  let simNow = 1000;
+
+  const modelCssEl = { textContent: '.card { color: black; }' };
+  const clozeCssEl = { textContent: '' };
+  const qaEl = {
+    innerHTML: '<div id="c1">Card 1</div>',
+    style: { zoom: '1' },
+    get scrollHeight() {
+      return simQaHeight;
+    },
+    get offsetHeight() {
+      return simQaHeight;
+    },
+    getBoundingClientRect: () => ({ height: simQaHeight }),
+    querySelectorAll: () => [],
+  };
+  const bodyEl = {
+    className: 'card card1',
+    scrollTop: 12,
+    get scrollHeight() {
+      return simQaHeight;
+    },
+    get offsetHeight() {
+      return simQaHeight;
+    },
+    querySelectorAll: () => [],
+  };
+  const docEl = {
+    scrollTop: 8,
+    style: { setProperty: () => {} },
+    get scrollHeight() {
+      return simQaHeight;
+    },
+  };
+
+  class FakeDate {
+    static now() {
+      return simNow;
+    }
+  }
+
+  const ctx = vm.createContext({
+    window: {
+      get innerHeight() {
+        return simInnerHeight;
+      },
+      addEventListener: (ev: string, fn: (e: any) => void) => {
+        (winListeners[ev] = winListeners[ev] || []).push(fn);
+      },
+      getComputedStyle: () => ({
+        marginTop: '0',
+        marginBottom: '0',
+        paddingTop: '0',
+        paddingBottom: '0',
+        borderTopWidth: '0',
+        borderBottomWidth: '0',
+      }),
+    },
+    document: {
+      body: bodyEl,
+      documentElement: docEl,
+      getElementById: (id: string) => {
+        if (id === 'qa') return qaEl;
+        if (id === 'anki-model-css') return modelCssEl;
+        if (id === 'anki-cloze-css') return clozeCssEl;
+        return null;
+      },
+      addEventListener: (ev: string, fn: (e: any) => void) => {
+        (docListeners[ev] = docListeners[ev] || []).push(fn);
+      },
+      querySelectorAll: () => [],
+    },
+    ResizeObserver: class {
+      constructor(cb: () => void) {
+        roCallback = cb;
+      }
+      observe() {}
+    },
+    parent: {
+      postMessage: (msg: Record<string, unknown>) => {
+        posted.push(msg);
+      },
+    },
+    setTimeout: () => 0,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Date: FakeDate,
+    parseFloat,
+    isFinite,
+  });
+
+  vm.runInContext(mainScript, ctx);
+  (docListeners.DOMContentLoaded || []).forEach((fn) => fn({}));
+  assert.ok(roCallback, 'ResizeObserver must register callback');
+
+  // Step 1: Verify A <-> B ping-pong oscillation locks to max(A, B) after 3 reversals within 600ms
+  posted.length = 0;
+  simNow = 2000;
+  simQaHeight = 414; // +18 -> 418
+  roCallback!();
+  simNow = 2020;
+  simQaHeight = 396; // -18 -> 400 (reversal 1)
+  roCallback!();
+  simNow = 2040;
+  simQaHeight = 414; // +18 -> 418 (reversal 2)
+  roCallback!();
+  simNow = 2060;
+  simQaHeight = 396; // -18 -> would be 400 (reversal 3 -> circuit-broken, stays 418!)
+  roCallback!();
+  simNow = 2080;
+  simQaHeight = 414;
+  roCallback!();
+  simNow = 2100;
+  simQaHeight = 396;
+  roCallback!();
+
+  assert.deepEqual(
+    posted.map((m) => m.height),
+    [418, 400, 418],
+    'A <-> B height ping-pong must lock at max height 418 after 3 reversals'
+  );
+
+  // Step 2: Verify warm anki-sandbox-card resets lock and updates activeCardId, CSS, bodyClass, and #qa in-place
+  posted.length = 0;
+  simQaHeight = 310;
+  (winListeners.message || []).forEach((fn) =>
+    fn({
+      data: {
+        type: 'anki-sandbox-card',
+        prevCardId: 'warm-card-1',
+        cardId: 'warm-card-2',
+        frameId: 'warm-frame-1',
+        isFlipped: false,
+        scale: 1.15,
+        bodyClass: 'card card2 nightMode night_mode',
+        cssText: '.card { color: white; }',
+        clozeFallbackCss: '.cloze { font-weight: 700; }',
+        html: '<div id="c2">Card 2</div>',
+      },
+    })
+  );
+
+  assert.equal(qaEl.innerHTML, '<div id="c2">Card 2</div>');
+  assert.equal(bodyEl.className, 'card card2 nightMode night_mode');
+  assert.equal(modelCssEl.textContent, '.card { color: white; }');
+  assert.equal(clozeCssEl.textContent, '.cloze { font-weight: 700; }');
+  assert.equal(qaEl.style.zoom, '1.15');
+  assert.equal(bodyEl.scrollTop, 0);
+  assert.equal(docEl.scrollTop, 0);
+  assert.ok(
+    posted.some((m) => m.type === 'anki-sandbox-height' && m.cardId === 'warm-card-2' && m.height === 314),
+    'warm card handoff must emit new height tagged with new cardId'
+  );
+});
+
+test('buildSandboxSrcDoc declares matching color-scheme meta and :root property to prevent opaque white iframe backdrop (GitHub #16)', () => {
+  const darkDoc = buildSandboxSrcDoc({
+    cardId: 'cs-dark',
+    initialBody: '<div>Question</div>',
+    cssText: '.card { font-size: 20px; }',
+    isDark: true,
+    initialZoom: 1,
+  });
+  assert.ok(
+    darkDoc.includes('<meta name="color-scheme" content="dark" />'),
+    'dark sandbox iframe must declare <meta name="color-scheme" content="dark" />'
+  );
+  assert.match(
+    darkDoc,
+    /:root\s*\{[^}]*color-scheme:\s*dark;/s,
+    'dark sandbox iframe :root must declare color-scheme: dark'
+  );
+
+  const lightDoc = buildSandboxSrcDoc({
+    cardId: 'cs-light',
+    initialBody: '<div>Question</div>',
+    cssText: '.card { font-size: 20px; }',
+    isDark: false,
+    initialZoom: 1,
+  });
+  assert.ok(
+    lightDoc.includes('<meta name="color-scheme" content="light" />'),
+    'light sandbox iframe must declare <meta name="color-scheme" content="light" />'
+  );
+  assert.match(
+    lightDoc,
+    /:root\s*\{[^}]*color-scheme:\s*light;/s,
+    'light sandbox iframe :root must declare color-scheme: light'
+  );
+});
+
+test('parseBootNightParam extracts initial host night state from boot URL query (GitHub #15)', () => {
+  assert.equal(parseBootNightParam('?accent=indigo&theme=auto&night=1'), true);
+  assert.equal(parseBootNightParam('?accent=indigo&theme=auto&night=0'), false);
+  assert.equal(parseBootNightParam('?night=1'), true);
+  assert.equal(parseBootNightParam('?accent=indigo&theme=auto'), null);
+  assert.equal(parseBootNightParam(''), null);
+});
+
+test('type-in-the-answer (#typeans) detection and review auto-focus hook (GitHub #18)', () => {
+  assert.equal(hasTypeAnsInput('<div>Q</div><input id="typeans" type="text">'), true);
+  assert.equal(hasTypeAnsInput("<input type='text' id='typeans' />"), true);
+  assert.equal(hasTypeAnsInput('<div>No input here</div>'), false);
+  assert.equal(hasTypeAnsInput('<code id="typeans">not an input</code>'), false);
+  assert.equal(hasTypeAnsInput(''), false);
+
+  const reviewDoc = buildSandboxSrcDoc({
+    cardId: 'typeans-1',
+    initialBody: '<div>Spell it</div><input id="typeans" type="text" />',
+    cssText: '.card {}',
+    isDark: false,
+    initialZoom: 1,
+    initialIsFlipped: false,
+    isPreview: false,
+  });
+  assert.ok(
+    reviewDoc.includes('function focusTypeAnsInput()'),
+    'sandbox iframe must include focusTypeAnsInput helper'
+  );
+  assert.ok(
+    reviewDoc.includes("data.type === 'anki-sandbox-focus-typeans'"),
+    'sandbox iframe must handle anki-sandbox-focus-typeans message from parent'
+  );
 });

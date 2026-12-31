@@ -77,6 +77,7 @@ function makeLibraryCard(
     difficultyLevel: 'medium',
     stability: 4,
     intervalDays: 4,
+    mastery: 50,
     reps: 2,
     lapses: 0,
     suspended: false,
@@ -192,7 +193,7 @@ test('CustomStudyModal SSR renders unified Library selection card, All limit, an
     });
     const stdHtml = renderToStaticMarkup(React.createElement(CustomStudyModal));
     doesNotMatch(stdHtml, /卡片库已选卡片/);
-    ok(stdHtml.includes('想自由挑选指定卡片学习？'), 'standard modal should surface Pick-in-Library discoverability strip');
+    ok(stdHtml.includes('从卡片库挑卡学习'), 'standard modal should surface Pick-in-Library discoverability strip');
     ok(stdHtml.includes('去卡片库挑选'), 'standard modal relay should say Pick in Library when nothing is selected');
 
     // When Library already has checked cards, relay strip adapts to "Use Selected (N)"

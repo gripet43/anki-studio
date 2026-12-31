@@ -43,7 +43,7 @@ export const LEARNING_TIPS: LearningTip[] = [
     id: 'vacation-mode-before-break',
     category: { zh: '功能提示', en: 'Studio Tips' },
     text: {
-      zh: '出门或忙不过来前开「休假模式」，顺延排期还能保住连续打卡。',
+      zh: '出门或忙不过来前开「休假模式」，推迟排期还能保住连续打卡。',
       en: 'Leaving town or swamped? Turn on Vacation Mode to shift due dates and keep your streak.',
     },
   },
@@ -139,7 +139,7 @@ export const LEARNING_TIPS: LearningTip[] = [
     id: 'edit-cards-in-review',
     category: { zh: '卡片迭代', en: 'Card Care' },
     text: {
-      zh: '复习时觉得题干别扭或太长，顺手改掉它，好卡片都是刷出来的。',
+      zh: '复习时觉得题干生硬或太长，当场修改，好卡片都是不断改出来的。',
       en: 'Spot an awkward card during review? Fix it on the spot — good cards evolve over time.',
     },
   },
@@ -184,6 +184,14 @@ export const LEARNING_TIPS: LearningTip[] = [
     },
   },
   {
+    id: 'batch-suspend-decks-and-library',
+    category: { zh: '功能提示', en: 'Studio Tips' },
+    text: {
+      zh: '牌组管理页悬浮或卡片库多选都能批量暂停与恢复，不必切回原生界面。',
+      en: 'Batch suspend or unsuspend whole decks in Decks or multi-selected cards in Library without leaving Studio.',
+    },
+  },
+  {
     id: 'example-sentence-context',
     category: { zh: '制卡原则', en: 'Card Making' },
     text: {
@@ -203,7 +211,7 @@ export const LEARNING_TIPS: LearningTip[] = [
     id: 'smart-wide-stage',
     category: { zh: '功能提示', en: 'Studio Tips' },
     text: {
-      zh: '长笔记和思维导图不用硬塞窄框，答题时「智能宽屏」会自动展宽舞台。',
+      zh: '长笔记和思维导图不必挤在窄框里，答题时「智能宽屏」会自动展宽舞台。',
       en: 'No need to squeeze wide notes or mind maps — Smart Auto widens the stage when needed.',
     },
   },
@@ -213,6 +221,14 @@ export const LEARNING_TIPS: LearningTip[] = [
     text: {
       zh: '用标签按场景或科目归类，通常比建几十层子牌组更好整理。',
       en: 'Group by topic or source with tags — it stays cleaner than nesting dozens of subdecks.',
+    },
+  },
+  {
+    id: 'review-scratchpad-canvas',
+    category: { zh: '功能提示', en: 'Studio Tips' },
+    text: {
+      zh: '复习时需要推导或默写生词，点顶栏画笔打开草稿纸，写完即关不打断节奏。',
+      en: 'Need to sketch a formula or spell a word? Open the transparent Scratchpad from the reviewer toolbar.',
     },
   },
   {
@@ -256,6 +272,14 @@ export const LEARNING_TIPS: LearningTip[] = [
     },
   },
   {
+    id: 'mcq-interactive-cards',
+    category: { zh: '功能提示', en: 'Studio Tips' },
+    text: {
+      zh: '新建卡片可选单选或多选模板，共享题库里的多选题也会自动识别并支持勾选作答。',
+      en: 'Create interactive Single or Multiple Choice cards — shared decks with multiple answers are auto-detected too.',
+    },
+  },
+  {
     id: 'cloze-first',
     category: { zh: '制卡原则', en: 'Card Making' },
     text: {
@@ -275,7 +299,7 @@ export const LEARNING_TIPS: LearningTip[] = [
     id: 'library-for-lapses-and-tags',
     category: { zh: '功能提示', en: 'Studio Tips' },
     text: {
-      zh: '在卡片库按失误最多或熟记度最低排序，能最快揪出最该改写的卡。',
+      zh: '在卡片库按失误最多或熟记度最低排序，能最快找出最该改写的卡。',
       en: 'Sort by Most Lapses or Lowest Mastery in Card Library to spot cards worth rewriting.',
     },
   },
@@ -309,6 +333,14 @@ export const LEARNING_TIPS: LearningTip[] = [
     text: {
       zh: '照抄原句记住的是句子，用自己的话复述才是理解。',
       en: 'Copying a sentence remembers the words — saying it in your own words remembers the idea.',
+    },
+  },
+  {
+    id: 'theme-and-illustrations-sync',
+    category: { zh: '功能提示', en: 'Studio Tips' },
+    text: {
+      zh: '在外观设置切换主题配色时，伴读小猫插画会随配色联动，也可按需关闭。',
+      en: 'Switch accent themes in Appearance — companion cat illustrations adapt automatically or can be toggled off.',
     },
   },
   {

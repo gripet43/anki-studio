@@ -18,16 +18,28 @@
  *   9. Unified `SettingsModal.tsx` + 3-Layer Native Return Safety Net (`top_toolbar_did_init_links`, `anki-modern-os-return-btn`)
  */
 
+import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ADDON_ROOT = path.resolve(__dirname, '..');
 const WEB_JS = path.resolve(ADDON_ROOT, 'web/assets/index.js');
 const WEB_CSS = path.resolve(ADDON_ROOT, 'web/assets/index.css');
-const ANKIADDON_FILE = path.resolve(ADDON_ROOT, 'anki_modern_os.ankiaddon');
+const MANIFEST_JSON = JSON.parse(
+  fs.readFileSync(path.resolve(ADDON_ROOT, 'manifest.json'), 'utf-8')
+);
+const ADDON_VERSION = String(MANIFEST_JSON.human_version || MANIFEST_JSON.version || '')
+  .trim()
+  .replace(/^v/, '');
+const ANKIADDON_FILENAME = ADDON_VERSION
+  ? `anki_modern_os-v${ADDON_VERSION}.ankiaddon`
+  : 'anki_modern_os.ankiaddon';
+const ANKIADDON_FILE = path.resolve(ADDON_ROOT, ANKIADDON_FILENAME);
 
 /**
  * 按 LF 读取文本文件。
@@ -166,10 +178,10 @@ assert(
 // Item #10: Keyboard shortcut badges configurable & placeholders streamlined
 assert(
   storeSrc.includes('showShortcutHints') &&
-    (translationsSrc.includes("searchPlaceholder: '搜索...'") ||
-      translationsSrc.includes('searchPlaceholder: "搜索..."')) &&
-    (translationsSrc.includes("searchLibraryPlaceholder: '搜索卡片...'") ||
-      translationsSrc.includes('searchLibraryPlaceholder: "搜索卡片..."')),
+    (translationsSrc.includes("searchPlaceholder: '搜索…'") ||
+      translationsSrc.includes('searchPlaceholder: "搜索…"')) &&
+    (translationsSrc.includes("searchLibraryPlaceholder: '搜索卡片…'") ||
+      translationsSrc.includes('searchLibraryPlaceholder: "搜索卡片…"')),
   'Item #10: Keyboard shortcut hints must be configurable and search placeholders concise'
 );
 
@@ -514,7 +526,9 @@ assert(
     item29IndexCssSrc.includes('.library-card-flip-inner') &&
     item29IndexCssSrc.includes('.library-card-face') &&
     item29IndexCssSrc.includes('@keyframes library-card-sheen') &&
-    item29IndexCssSrc.includes('transition-delay: 220ms') &&
+    item29IndexCssSrc.includes('--library-flip-delay: 2000ms') &&
+    item29IndexCssSrc.includes('transition-delay: var(--library-flip-delay)') &&
+    item29IndexCssSrc.includes('@keyframes library-card-hover-progress') &&
     item29IndexCssSrc.includes('.library-card-answer') &&
     item29IndexCssSrc.includes('.library-card-edit-btn') &&
     librarySrc.includes('formatCardPreviewHtml') &&
@@ -749,7 +763,7 @@ assert(
     reviewerSrc.includes('reviewer-side-stage') &&
     reviewerSrc.includes('reviewDockPosition') &&
     fs.existsSync(ANKIADDON_FILE),
-  'Compiled production bundle and anki_modern_os.ankiaddon must exist with Library card, Reviewer dock, and Side Rail CSS/TSX rules'
+  `Compiled production bundle and ${ANKIADDON_FILENAME} must exist with Library card, Reviewer dock, and Side Rail CSS/TSX rules`
 );
 
 const addonZipEntries = listZipEntries(ANKIADDON_FILE);
@@ -760,7 +774,7 @@ assert(
     addonZipEntries.includes('config.json') &&
     addonZipEntries.includes('web/index.html') &&
     !addonZipEntries.some((entry) => /^(tests|frontend|scripts|node_modules)\/|^(meta\.json|\.git)/.test(entry)),
-  `anki_modern_os.ankiaddon must contain valid runtime whitelist and web/index.html (got ${addonZipEntries.length} entries)`
+  `${ANKIADDON_FILENAME} must contain valid runtime whitelist and web/index.html (got ${addonZipEntries.length} entries)`
 );
 
 // Item #35: 动效体系整体补齐门禁 —— 校验构建产物 CSS 包含全部核心动效类、令牌与无障碍降级，且源码中任意 animate-* 类均在产物 CSS 中真实存在
@@ -1170,7 +1184,7 @@ assert(
     editorSrc.includes('isImageOcclusionNote(editingCardData)') &&
     editorSrc.includes("setEditorMode(readOnlyImageOcclusion ? 'preview' : 'edit')") &&
     editorSrc.includes('!readOnlyImageOcclusion && (') &&
-    editorSrc.includes('if (readOnlyImageOcclusion || isIoModelSelected || !canSubmit || submitting) return;') &&
+    editorSrc.includes('if (readOnlyImageOcclusion || isIoModelSelected || !canSubmit || submitting) return false;') &&
     editorSrc.includes("t('ioEditUnsupportedTitle')") &&
     editorSrc.includes("t('ioEditUnsupportedSub')") &&
     editorSrc.includes('if (readOnlyImageOcclusion) handleAttemptClose();') &&
@@ -1569,11 +1583,13 @@ assert(
     cssBundle.includes('.greeting-watermark-glyph') &&
     cssBundle.includes('greeting-unified-2x.png') &&
     cssBundle.includes('opacity:.44') &&
-    cssBundle.includes('opacity:.52') &&
+    cssBundle.includes('opacity:.38') &&
+    cssBundle.includes('#e3e0d8') &&
+    cssBundle.includes('#1e2028') &&
     cssBundle.includes('forced-colors:active') &&
     !cssBundle.includes('__VITE_ASSET__') &&
     !cssBundle.includes('./assets/illustrations/greeting/'),
-  'Item #56: Compiled web/assets/index.css must include unified greeting watermark mask rules, 0.44/0.52 opacities, forced-colors rule, and clean resolved URLs'
+  'Item #56: Compiled web/assets/index.css must include unified greeting watermark mask rules (0.44 light / 0.38 dark warm chalk), dark-mode warm-paper backing with dark ink, forced-colors rule, and clean resolved URLs'
 );
 
 // Item #57: 设置「显示插画」开关与前后端偏好持久化、全插画门控联查守卫（全套 8 色默认开启、支持随时关闭）
@@ -1616,7 +1632,7 @@ assert(
 
 // Item #59: 视图与字号弹层卡片 UI 升级（语义单选画幅、一体分段缩放条、原生/降级开关、去像素与模板副标题噪音）
 const displayPopoverStart = reviewerSrc.indexOf('id={displayPopoverId}');
-const displayPopoverEnd = reviewerSrc.indexOf('<progress', displayPopoverStart);
+const displayPopoverEnd = reviewerSrc.indexOf('const renderProgressBar =', displayPopoverStart);
 const displayPopoverSrc = reviewerSrc.slice(displayPopoverStart, displayPopoverEnd);
 assert(
   displayPopoverStart > 0 &&
@@ -1645,17 +1661,21 @@ assert(
   audioPopoverStart > 0 &&
     audioPopoverEnd > audioPopoverStart &&
     audioPopoverSrc.includes('w-[300px]') &&
-    audioPopoverSrc.includes('bg-[var(--bg-card)]/96') &&
+    audioPopoverSrc.includes('bg-[var(--bg-card)]') &&
+    !audioPopoverSrc.includes('bg-[var(--bg-card)]/96') &&
     audioPopoverSrc.includes('flex flex-col gap-3') &&
     audioPopoverSrc.includes('h-9 pb-3 border-b') &&
+    audioPopoverSrc.includes("t('reviewAudioCardSectionTitle')") &&
     audioPopoverSrc.includes('autoFrontSwitchId') &&
     audioPopoverSrc.includes('autoBackSwitchId') &&
+    audioPopoverSrc.includes('feedbackSoundSwitchId') &&
+    audioPopoverSrc.includes('data-card-audio-volume-slider="true"') &&
+    audioPopoverSrc.includes('data-feedback-sound-volume-slider="true"') &&
     audioPopoverSrc.includes('anki-switch anki-switch-sm') &&
-    audioPopoverSrc.includes('reviewer-popover-link') &&
     !audioPopoverSrc.includes('reviewer-switch') &&
-    cssBundle.includes('.reviewer-popover-link') &&
-    jsBundle.includes('reviewer-popover-link'),
-  'Item #60: Reviewer audio popover must match Display popover surface tokens, bordered header, .anki-switch-sm toggles, and .reviewer-popover-link footer button (rebuild with `cd frontend && npm run build`)'
+    cssBundle.includes('.reviewer-volume-slider') &&
+    jsBundle.includes('data-card-audio-volume-slider'),
+  'Item #60: Reviewer audio popover must match Display popover surface tokens, bordered header, flat dual-channel sections, .anki-switch-sm toggles, and .reviewer-volume-slider controls (rebuild with `cd frontend && npm run build`)'
 );
 
 // Item #61: 位点 C/D1/D2 统一单色稚拙手绘 Alpha 蒙版位图插画与 1x/2x PNG 构建产物守卫
@@ -2191,7 +2211,7 @@ for (const file of allComponentFiles) {
 assert(
   reviewerSrc.includes('const cardInstanceKey =') &&
     reviewerSrc.includes('pendingSwipe && pendingSwipe.cardKey === cardInstanceKey') &&
-    reviewerSrc.includes('await appActions.answerCurrentCard(ease)') &&
+    reviewerSrc.includes('await appActions.answerCurrentCard(ease') &&
     !reviewerSrc.includes('fixed inset-0 z-30 flex flex-col justify-between select-none overflow-hidden ui-view-enter') &&
     reviewerSrc.includes('reviewer-card-shell reviewer-complete-card ui-card-enter') &&
     zenReviewSrc.includes('const cardInstanceKey =') &&
@@ -2256,7 +2276,7 @@ const whatsNewCssBlock = indexCssSrc.slice(
   indexCssSrc.indexOf('.reviewer-complete-btn--primary:focus-visible')
 );
 assert(
-  whatsNewUtilSrc.includes("CURRENT_WHATS_NEW_ID = '1.8-highlights'") &&
+  whatsNewUtilSrc.includes("CURRENT_WHATS_NEW_ID = '1.11-highlights'") &&
     whatsNewUtilSrc.includes('shouldAutoOpenWhatsNew') &&
     whatsNewModalSrc.includes('<dialog') &&
     whatsNewModalSrc.includes("closedby: 'none'") &&
@@ -2290,16 +2310,73 @@ assert(
     cssBundle.includes('custom-study-unified-2x.png') &&
     cssBundle.includes('zen-sound-unified-2x.png') &&
     cssBundle.includes('study-flow-unified-2x.png') &&
+    cssBundle.includes('whats-new-paper-style-glyph') &&
+    cssBundle.includes('whats-new-native-dialogs-glyph') &&
+    cssBundle.includes('whats-new-easy-days-glyph') &&
+    cssBundle.includes('whats-new-goals-peak-glyph') &&
+    cssBundle.includes('paper-style-unified-2x.png') &&
+    cssBundle.includes('native-dialogs-unified-2x.png') &&
+    cssBundle.includes('easy-days-unified-2x.png') &&
+    cssBundle.includes('goals-peak-unified-2x.png') &&
     jsBundle.includes('whats-new-dialog') &&
     jsBundle.includes('whatsNewSlide1Title') &&
     jsBundle.includes('whatsNewSlide1Where'),
   'WhatsNewModal, auto-open & SupportPrompt mutual-exclusion arbitration, Settings About replay entry, zero-backdrop-filter CSS, and 3 unified cat PNG masks must exist in source and compiled web/'
 );
 
-// Anko (安扣) unified illustration asset guardrail:
+// First-launch Onboarding dedicated full-screen welcome canvas, live preview, legacy exemption, WhatsNew suppression & replay guard
+const onboardingUtilSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/onboarding.ts')
+);
+const onboardingModalSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/common/OnboardingModal.tsx')
+);
+assert(
+  onboardingUtilSrc.includes("CURRENT_ONBOARDING_ID = 'v1'") &&
+    onboardingUtilSrc.includes("ONBOARDING_PENDING_ID = 'pending'") &&
+    onboardingUtilSrc.includes('ONBOARDING_SETTLE_MS = 180') &&
+    onboardingUtilSrc.includes('shouldAutoOpenOnboarding') &&
+    onboardingUtilSrc.includes('isOnboardingCompleted') &&
+    onboardingUtilSrc.includes('resolveOnboardingFinishMode') &&
+    onboardingModalSrc.includes('onboarding-welcome') &&
+    onboardingModalSrc.includes('onboarding-hero-welcome') &&
+    onboardingModalSrc.includes('data-onboarding-begin="true"') &&
+    onboardingModalSrc.includes('onboarding-preview-frame') &&
+    onboardingModalSrc.includes('onboarding-preview-dashboard') &&
+    onboardingModalSrc.includes('onboarding-preview-reviewer') &&
+    onboardingModalSrc.includes('data-onboarding-skip="true"') &&
+    !onboardingModalSrc.includes('onboarding-pv-heatmap') &&
+    !onboardingModalSrc.includes('onboarding-safety-inline') &&
+    !onboardingModalSrc.includes('<dialog') &&
+    !onboardingModalSrc.includes('showModal') &&
+    !onboardingModalSrc.includes('whats-new-dialog') &&
+    onboardingModalSrc.includes('getClosestFromTarget') &&
+    !onboardingModalSrc.includes('.closest(') &&
+    appSrc.includes('OnboardingModal') &&
+    appSrc.includes('shouldAutoOpenOnboarding') &&
+    appSrc.includes('onboardingPendingOrShown') &&
+    reviewerSrc.includes('onboardingShownThisSession') &&
+    settingsSrc.includes('data-onboarding-replay="settings-about"') &&
+    storeSrc.includes('openOnboardingModal') &&
+    storeSrc.includes('completeOnboardingModal') &&
+    storeSrc.includes('onboardingCompletedId') &&
+    cssBundle.includes('onboarding-welcome') &&
+    cssBundle.includes('onboarding-hero-welcome') &&
+    cssBundle.includes('onboarding-preview-frame') &&
+    cssBundle.includes('onboarding-accent-swatch') &&
+    !cssBundle.includes('onboarding-pv-heatmap') &&
+    jsBundle.includes('onboarding-welcome') &&
+    jsBundle.includes('onboardingWelcomeDesc') &&
+    jsBundle.includes('onboardingBeginBtn') &&
+    jsBundle.includes('onboardingStep1Title') &&
+    jsBundle.includes('onboardingStartStudyBtn'),
+  'OnboardingModal must render as a 3-step full-screen welcome canvas (Welcome arrival -> streamlined Dashboard preview -> Reviewer preview) without heatmap/footer clutter, with Skip/Esc, dynamic finish CTA, and Settings About replay in source and compiled web/'
+);
+
+// Coco unified illustration asset guardrail:
 // Every non-zen unified PNG under frontend/src/assets/illustrations/ must be a 4-bit indexed-alpha
 // monochrome mask (bitDepth=4, colorType=3), preventing raw unverified 32-bit RGBA AI outputs from
-// slipping into the repo; AGENTS.md and DESIGN_SYSTEM.md must also keep the Anko visual red lines.
+// slipping into the repo; AGENTS.md and DESIGN_SYSTEM.md must also keep the Coco visual red lines.
 const illustrationsRoot = path.resolve(ADDON_ROOT, 'frontend/src/assets/illustrations');
 const walkPngs = (dir, acc = []) => {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -2313,30 +2390,458 @@ const walkPngs = (dir, acc = []) => {
   }
   return acc;
 };
-const ankoPngs = walkPngs(illustrationsRoot);
-assert(ankoPngs.length >= 30, `Expected >= 30 unified Anko illustration PNGs, got ${ankoPngs.length}`);
-for (const pngPath of ankoPngs) {
+const cocoPngs = walkPngs(illustrationsRoot);
+assert(cocoPngs.length >= 30, `Expected >= 30 unified Coco illustration PNGs, got ${cocoPngs.length}`);
+for (const pngPath of cocoPngs) {
   const buf = fs.readFileSync(pngPath);
   const rel = path.relative(illustrationsRoot, pngPath);
   assert(
     buf.length > 26 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47,
-    `Anko guardrail: invalid PNG signature in ${rel}`
+    `Coco guardrail: invalid PNG signature in ${rel}`
   );
   const bitDepth = buf[24];
   const colorType = buf[25];
   assert(
     bitDepth === 4 && colorType === 3,
-    `Anko guardrail: ${rel} must be a 4-bit indexed-alpha monochrome mask (bitDepth=4, colorType=3), got bitDepth=${bitDepth}, colorType=${colorType}. Follow docs/DESIGN_SYSTEM.md §2.6!`
+    `Coco guardrail: ${rel} must be a 4-bit indexed-alpha monochrome mask (bitDepth=4, colorType=3), got bitDepth=${bitDepth}, colorType=${colorType}. Follow docs/DESIGN_SYSTEM.md §2.6!`
   );
 }
 const agentsMdSrc = readText(path.resolve(ADDON_ROOT, 'AGENTS.md'));
 const designSystemMdSrc = readText(path.resolve(ADDON_ROOT, 'docs/DESIGN_SYSTEM.md'));
 assert(
-  agentsMdSrc.includes('安扣（Anko）') &&
+  agentsMdSrc.includes('伴读小猫「Coco」') &&
     agentsMdSrc.includes('严禁画成笑脸') &&
-    designSystemMdSrc.includes('### 2.6 伴读小猫「安扣（Anko）」视觉圣经与防跑偏铁律') &&
+    designSystemMdSrc.includes('### 2.6 伴读小猫「Coco」视觉圣经与防跑偏铁律') &&
     designSystemMdSrc.includes('倒 V 形小嘴'),
-  'Anko guardrail: AGENTS.md and docs/DESIGN_SYSTEM.md must retain the Anko character visual red lines'
+  'Coco guardrail: AGENTS.md and docs/DESIGN_SYSTEM.md must retain the Coco character visual red lines'
 );
 
-console.log('[Part 1 Guardrails + 9 UX Enhancements Audit Suite] ALL CHECKS PASSED!');
+// v1.8.5 Windows Qt6 WebEngine anti-flicker static guardrails:
+const walkSrcFiles = (dir, acc = []) => {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      walkSrcFiles(full, acc);
+    } else if (ent.isFile() && /\.(?:tsx?|jsx?)$/.test(ent.name)) {
+      acc.push(full);
+    }
+  }
+  return acc;
+};
+const frontendSrcRoot = path.resolve(ADDON_ROOT, 'frontend/src');
+for (const srcFile of walkSrcFiles(frontendSrcRoot)) {
+  const rel = path.relative(frontendSrcRoot, srcFile);
+  const content = readText(srcFile);
+  assert(
+    !/backdrop-blur/.test(content),
+    `Anti-flicker guardrail: frontend/src/${rel} must not use backdrop-blur (causes full-window ANGLE strobing on Windows Qt6)`
+  );
+}
+assert(
+  !/backdrop-filter\s*:\s*blur/i.test(indexCssSrc),
+  'Anti-flicker guardrail: index.css must not use backdrop-filter blur'
+);
+assert(
+  /\.reviewer-gesture-stage\s*\{[^}]*scrollbar-gutter:\s*stable;/s.test(indexCssSrc) &&
+    /\.zen-review-stage\s*\{[^}]*scrollbar-gutter:\s*stable;/s.test(indexCssSrc),
+  'Anti-flicker guardrail: reviewer-gesture-stage and zen-review-stage must declare scrollbar-gutter: stable'
+);
+assert(
+  /\.reviewer-swipe-glow\s*\{(?![^}]*will-change)[^}]*\}/s.test(indexCssSrc) &&
+    /\.reviewer-swipe-stamp\s*\{(?![^}]*will-change)[^}]*\}/s.test(indexCssSrc) &&
+    /\.reviewer-pull-flip-pill\s*\{(?![^}]*will-change)[^}]*\}/s.test(indexCssSrc),
+  'Anti-flicker guardrail: idle swipe overlays must not promote permanent will-change layers'
+);
+assert(
+  /\.study-goals-dialog-surface\[data-vt-scope="active"\]/.test(indexCssSrc) &&
+    /\.whats-new-viewport\[data-vt-scope="active"\]\s*\{[^}]*view-transition-scope:\s*all;/s.test(indexCssSrc),
+  'Anti-flicker guardrail: view-transition-scope must be gated behind active [data-vt-scope="active"]'
+);
+const antiFlickerSandboxSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/reviewer/SandboxCardFrame.tsx')
+);
+const antiFlickerReviewerSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/reviewer/ReviewerView.tsx')
+);
+const antiFlickerZenSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/zen/ZenReviewView.tsx')
+);
+assert(
+  !antiFlickerSandboxSrc.includes('key={cardId}') &&
+    antiFlickerSandboxSrc.includes('anki-sandbox-card') &&
+    antiFlickerSandboxSrc.includes('oscillationLockH'),
+  'Anti-flicker guardrail: SandboxCardFrame must reuse warm iframe without key={cardId}, support anki-sandbox-card, and include oscillationLockH'
+);
+assert(
+  !antiFlickerReviewerSrc.includes('key={cardInstanceKey}') &&
+    !antiFlickerZenSrc.includes('key={cardInstanceKey}'),
+  'Anti-flicker guardrail: ReviewerView and ZenReviewView must not key-remount card shells on cardInstanceKey'
+);
+assert(
+  antiFlickerReviewerSrc.includes('settleCardEnterAnimation') &&
+    antiFlickerReviewerSrc.includes("shell.classList.remove('ui-card-enter', 'ui-card-enter-alt', 'reviewer-card-spring-back')") &&
+    antiFlickerReviewerSrc.includes("shell.classList.remove('reviewer-card-dragging', 'ui-card-enter', 'ui-card-enter-alt')") &&
+    antiFlickerReviewerSrc.includes("ev.propertyName !== 'transform'"),
+  'Anti-flicker guardrail: ReviewerView must settle cardEnterClass and strip both ui-card-enter and ui-card-enter-alt during swipe drag/spring-back so releasing halfway never replays the opacity:0 entrance animation'
+);
+assert(
+  /\.ui-modal-panel\[data-state="leaving"\]\s*\{[^}]*transform:\s*none;/s.test(indexCssSrc) &&
+    indexCssSrc.includes(':root[data-platform="win"] .library-card-flip-inner') &&
+    indexCssSrc.includes(':root[data-platform="win"] .zen-paper-dissolve') &&
+    indexCssSrc.includes(':root[data-platform="win"] .zen-sanctuary-bg::before') &&
+    appSrc.includes('rootEl.dataset.platform = envInfo.platform') &&
+    storeSrc.includes('skipLibraryRefresh: true'),
+  'Anti-flicker guardrail: modal leaving state must stay transform:none, Windows LibraryView/Zen must avoid heavy 3D/blur layers, and store must defer background refresh with skipLibraryRefresh'
+);
+
+// Generalized state-machine anti-flicker guardrails across ALL overlays in index.css:
+const leavingBlocks = [...indexCssSrc.matchAll(/([^{}]*\[data-state="leaving"\][^{}]*)\{([^}]*)\}/g)];
+assert(leavingBlocks.length > 0, 'Anti-flicker guardrail: expected [data-state="leaving"] blocks in index.css');
+for (const [, sel, body] of leavingBlocks) {
+  assert(
+    !/will-change\s*:/i.test(body),
+    `Anti-flicker guardrail: leaving selector "${sel.trim()}" must not declare will-change`
+  );
+  const tfMatch = body.match(/transform\s*:\s*([^;]+);/i);
+  if (tfMatch) {
+    assert(
+      /^none(?:\s*!important)?$/i.test(tfMatch[1].trim()),
+      `Anti-flicker guardrail: leaving selector "${sel.trim()}" must use transform: none (got "${tfMatch[1].trim()}")`
+    );
+  }
+}
+const enteredBlocks = [...indexCssSrc.matchAll(/([^{}]*\[data-state="entered"\][^{}]*)\{([^}]*)\}/g)];
+for (const [, sel, body] of enteredBlocks) {
+  assert(
+    !/translate3d\(\s*0/i.test(body) && !/scale\(\s*1\s*\)/i.test(body),
+    `Anti-flicker guardrail: steady-state entered selector "${sel.trim()}" must use transform: none instead of translate3d(0,0,0)/scale(1)`
+  );
+}
+const viewTransitionSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/utils/viewTransition.ts')
+);
+assert(
+  viewTransitionSrc.includes('isWindowsRuntime()'),
+  'Anti-flicker guardrail: viewTransition.ts must bypass document.startViewTransition on Windows Qt6 WebEngine'
+);
+const initPySrc = readText(path.resolve(ADDON_ROOT, '__init__.py'));
+assert(
+  initPySrc.includes('_sync_webview_background_color'),
+  'Anti-flicker guardrail: __init__.py must sync QWebEnginePage.setBackgroundColor when theme changes'
+);
+
+const progressBarSrc = readText(
+  path.resolve(ADDON_ROOT, 'frontend/src/components/reviewer/ReviewerProgressBar.tsx')
+);
+assert(
+  progressBarSrc.includes('insetInlineStart') &&
+    !progressBarSrc.includes(' title=') &&
+    indexCssSrc.includes('.reviewer-milestone-whisper[data-state="leaving"]') &&
+    indexCssSrc.includes('.reviewer-milestone-badge[data-just-reached="true"]'),
+  'Review progress milestones must use logical inset-inline-start, zero native title=, and anti-flicker leaving CSS'
+);
+
+// ============================================================================
+// Design System & Delivery Gates (Automated Guardrails)
+// ============================================================================
+const IS_RELEASE_GATE =
+  process.argv.includes('--release') || process.env.ANKI_RELEASE_GATE === '1';
+
+const stripAllJsComments = (src) =>
+  src
+    .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}|\/\*[\s\S]*?\*\//g, '')
+    .replace(/(?<![:/])\/\/[^\n]*/g, '');
+
+// 1. Design Gate — Global ban on blocking browser dialogs, duplicate <dialog> ARIA, Z-index overflow, physical RTL classes, and backdrop dismiss
+const PHYSICAL_DIR_RE =
+  /(?<![A-Za-z0-9_-])(?:ml|mr|pl|pr)-\d+|(?<![A-Za-z0-9_-])text-(?:left|right)(?![A-Za-z0-9_-])/;
+const HIGH_Z_INDEX_RE = /\bz-\[(\d+)\]/g;
+
+const blockingDialogOffenders = [];
+const nativeDialogAriaOffenders = [];
+const zIndexOverflowOffenders = [];
+const physicalRtlOffenders = [];
+const globalBackdropClickOffenders = [];
+const debugArtifactOffenders = [];
+
+for (const file of walkSrcFiles(frontendSrcRoot)) {
+  const rel = path.relative(ADDON_ROOT, file);
+  const raw = readText(file);
+  const code = stripAllJsComments(raw);
+
+  if (/\bwindow\.(?:alert|confirm|prompt)\s*\(/.test(code)) {
+    blockingDialogOffenders.push(rel);
+  }
+  if (/\bdebugger\b/.test(code) || /\bconsole\.log\s*\(/.test(code)) {
+    debugArtifactOffenders.push(rel);
+  }
+
+  if (file.endsWith('.tsx')) {
+    for (const match of code.matchAll(/<dialog\b[^>]*>/gs)) {
+      const tag = match[0];
+      if (/\brole\s*=\s*["']dialog["']|\baria-modal\b/.test(tag)) {
+        nativeDialogAriaOffenders.push(rel);
+      }
+    }
+    if (rel !== 'frontend/src/App.tsx') {
+      for (const match of code.matchAll(HIGH_Z_INDEX_RE)) {
+        if (Number(match[1]) >= 9500) {
+          zIndexOverflowOffenders.push(`${rel} (z-[${match[1]}])`);
+        }
+      }
+    }
+  }
+}
+
+for (const file of componentTsxFiles) {
+  const rel = path.relative(ADDON_ROOT, file);
+  const raw = readText(file);
+  const code = stripAllJsComments(raw);
+  if (PHYSICAL_DIR_RE.test(code)) {
+    physicalRtlOffenders.push(rel);
+  }
+  if (hasOverlayBackdropClick(raw)) {
+    globalBackdropClickOffenders.push(rel);
+  }
+}
+
+assert(
+  blockingDialogOffenders.length === 0,
+  `Design Gate: blocking window.alert/confirm/prompt is forbidden (use non-blocking inline confirmation): ${blockingDialogOffenders.join(', ')}`
+);
+assert(
+  nativeDialogAriaOffenders.length === 0,
+  `Design Gate: native <dialog> must not duplicate role="dialog" or aria-modal: ${nativeDialogAriaOffenders.join(', ')}`
+);
+assert(
+  zIndexOverflowOffenders.length === 0,
+  `Design Gate: z-index >= 9500 is reserved for unified Tooltip (--z-tooltip: 9500) and App Toast (z-[9999]): ${zIndexOverflowOffenders.join(', ')}`
+);
+assert(
+  physicalRtlOffenders.length === 0,
+  `Design Gate (RTL): use logical direction utilities (ms-/me-/ps-/pe-/text-start/text-end) instead of physical ml-/mr-/pl-/pr-/text-left/text-right: ${physicalRtlOffenders.join(', ')}`
+);
+assert(
+  globalBackdropClickOffenders.length === 0,
+  `Design Gate: fullscreen modal backdrops (fixed inset-0 z-50/z-[60]) must not close on gray-overlay click: ${globalBackdropClickOffenders.join(', ')}`
+);
+assert(
+  debugArtifactOffenders.length === 0,
+  `Delivery Hygiene Gate: remove debugger statements and console.log() calls from frontend/src/: ${debugArtifactOffenders.join(', ')}`
+);
+
+// 2. Delivery Gate — config.default.json & packaged config.json must not leak private user/profile keys
+const buildAddonPy = readText(path.resolve(ADDON_ROOT, 'scripts/build_ankiaddon.py'));
+const privateKeysBlockMatch = buildAddonPy.match(/PRIVATE_CONFIG_KEYS\s*=\s*\{([\s\S]*?)\}/);
+assert(
+  Boolean(privateKeysBlockMatch),
+  'Delivery Hygiene Gate: unable to locate PRIVATE_CONFIG_KEYS in scripts/build_ankiaddon.py'
+);
+const FORBIDDEN_DEFAULT_CONFIG_KEYS = Array.from(
+  privateKeysBlockMatch[1].matchAll(/['"]([^'"]+)['"]/g),
+  (m) => m[1]
+);
+for (const requiredPrivKey of [
+  'profile_states',
+  '_legacy_unscoped_profile_state',
+  'vacation_state',
+  'study_goals',
+  'safety_ticket',
+  'collapsed_deck_ids',
+  'deck_order_ids',
+]) {
+  assert(
+    FORBIDDEN_DEFAULT_CONFIG_KEYS.includes(requiredPrivKey),
+    `Delivery Hygiene Gate: PRIVATE_CONFIG_KEYS missing expected key ${requiredPrivKey}`
+  );
+}
+assert(
+  FORBIDDEN_DEFAULT_CONFIG_KEYS.length >= 15,
+  `Delivery Hygiene Gate: expected >= 15 PRIVATE_CONFIG_KEYS, got ${FORBIDDEN_DEFAULT_CONFIG_KEYS.length}`
+);
+
+const defaultConfigJson = JSON.parse(readText(path.resolve(ADDON_ROOT, 'config.default.json')));
+const leakedDefaultKeys = FORBIDDEN_DEFAULT_CONFIG_KEYS.filter((k) =>
+  Object.prototype.hasOwnProperty.call(defaultConfigJson, k)
+);
+assert(
+  leakedDefaultKeys.length === 0,
+  `Delivery Hygiene Gate: config.default.json must not contain private/runtime keys: ${leakedDefaultKeys.join(', ')}`
+);
+
+const packagedConfigBuf = readZipEntryBuffer(ANKIADDON_FILE, 'config.json');
+assert(
+  packagedConfigBuf !== null,
+  `Delivery Hygiene Gate: ${ANKIADDON_FILENAME} is missing sanitized config.json`
+);
+const packagedConfigJson = JSON.parse(packagedConfigBuf.toString('utf8'));
+const leakedPackagedKeys = FORBIDDEN_DEFAULT_CONFIG_KEYS.filter((k) =>
+  Object.prototype.hasOwnProperty.call(packagedConfigJson, k)
+);
+assert(
+  leakedPackagedKeys.length === 0,
+  `Delivery Hygiene Gate: packaged config.json in ${ANKIADDON_FILENAME} leaked private/runtime keys: ${leakedPackagedKeys.join(', ')}`
+);
+
+// Guardrail: P0-4 scratchpadOpen must live in global store and block Cmd/Ctrl+Shift+Z Zen toggle
+assert(
+  storeSrc.includes('scratchpadOpen: boolean') &&
+    storeSrc.includes('scratchpadOpen: false') &&
+    appSrc.includes('!scratchpadOpen'),
+  'P0-4 Guardrail: scratchpadOpen must be tracked in useAppStore and guard Zen Mode shortcut in App.tsx'
+);
+
+// 3. Delivery Gate — Stale Bundle Guard (web/assets/ must be rebuilt after any frontend/src/ edit)
+function newestMtimeMs(dirPath) {
+  let latest = 0;
+  for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, ent.name);
+    if (ent.isDirectory()) {
+      latest = Math.max(latest, newestMtimeMs(full));
+    } else if (ent.isFile()) {
+      latest = Math.max(latest, fs.statSync(full).mtimeMs);
+    }
+  }
+  return latest;
+}
+const newestFrontendSrcMtime = Math.max(
+  newestMtimeMs(frontendSrcRoot),
+  fs.statSync(path.resolve(ADDON_ROOT, 'frontend/package.json')).mtimeMs
+);
+const builtBundleMtime = Math.min(
+  fs.statSync(WEB_JS).mtimeMs,
+  fs.statSync(WEB_CSS).mtimeMs
+);
+assert(
+  builtBundleMtime + 2000 >= newestFrontendSrcMtime,
+  'Delivery Gate (Stale Bundle): frontend/src/ is newer than web/assets/index.js or index.css — run `npm --prefix frontend run build` before delivering'
+);
+
+assert(
+  indexCssSrc.includes(':root.dark .coco-corner-stage .reviewer-corner-glyph.reviewer-corner-cel[data-cel-active="false"]') &&
+    !indexCssSrc.includes('.reviewer-corner-cel[data-cel-active="true"]'),
+  'Corner cel dark-mode guard: inactive rule must override :root.dark .reviewer-corner-glyph opacity without clobbering active opacity'
+);
+
+// 4. Release Gate (--release / ANKI_RELEASE_GATE=1) — Verify .ankiaddon archive integrity, freshness, no stale archives, and ~/Downloads parity
+function sha256Buffer(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function readZipEntryBuffer(zipPath, targetName) {
+  const buf = fs.readFileSync(zipPath);
+  const minOffset = Math.max(0, buf.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= minOffset; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  assert(eocdOffset >= 0, `Release Gate: invalid zip archive (missing EOCD): ${zipPath}`);
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  let cursor = buf.readUInt32LE(eocdOffset + 16);
+  for (let idx = 0; idx < totalEntries; idx += 1) {
+    const compressionMethod = buf.readUInt16LE(cursor + 10);
+    const compressedSize = buf.readUInt32LE(cursor + 20);
+    const nameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+    const name = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    if (name === targetName) {
+      const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+      const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+      const rawSlice = buf.subarray(dataStart, dataStart + compressedSize);
+      if (compressionMethod === 0) return rawSlice;
+      if (compressionMethod === 8) return zlib.inflateRawSync(rawSlice);
+      throw new Error(`Release Gate: unsupported zip compression method ${compressionMethod} for ${targetName}`);
+    }
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+  return null;
+}
+
+if (IS_RELEASE_GATE) {
+  const staleAddons = fs
+    .readdirSync(ADDON_ROOT)
+    .filter((f) => f.endsWith('.ankiaddon') && f !== ANKIADDON_FILENAME);
+  assert(
+    staleAddons.length === 0,
+    `Release Gate: stale .ankiaddon archive(s) found in addon root (${staleAddons.join(', ')}) — remove old versions so only ${ANKIADDON_FILENAME} remains`
+  );
+
+  const bridgeDir = path.resolve(ADDON_ROOT, 'bridge');
+  const bridgeRuntimeFiles = fs.existsSync(bridgeDir)
+    ? fs
+        .readdirSync(bridgeDir)
+        .filter((name) => name.endsWith('.py') && !name.startsWith('.'))
+        .sort()
+        .map((name) => `bridge/${name}`)
+    : [];
+  const webRuntimeFiles = [];
+  const collectWebFiles = (dirPath) => {
+    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || entry.name === '__pycache__') continue;
+      const fullPath = path.join(dirPath, entry.name);
+      if (entry.isDirectory()) {
+        collectWebFiles(fullPath);
+      } else if (!entry.name.endsWith('.pyc')) {
+        webRuntimeFiles.push(path.relative(ADDON_ROOT, fullPath).split(path.sep).join('/'));
+      }
+    }
+  };
+  collectWebFiles(path.resolve(ADDON_ROOT, 'web'));
+  const RELEASE_PARITY_FILES = [
+    '__init__.py',
+    'config.md',
+    ...bridgeRuntimeFiles,
+    ...webRuntimeFiles.sort(),
+  ];
+  for (const relPath of RELEASE_PARITY_FILES) {
+    const diskBuf = fs.readFileSync(path.resolve(ADDON_ROOT, relPath));
+    const zipBuf = readZipEntryBuffer(ANKIADDON_FILE, relPath);
+    assert(zipBuf !== null, `Release Gate: ${ANKIADDON_FILENAME} is missing required entry ${relPath}`);
+    assert(
+      sha256Buffer(diskBuf) === sha256Buffer(zipBuf),
+      `Release Gate: ${ANKIADDON_FILENAME} contains stale ${relPath} — re-run \`python3 scripts/build_ankiaddon.py\``
+    );
+  }
+  const zipManifestBuf = readZipEntryBuffer(ANKIADDON_FILE, 'manifest.json');
+  assert(zipManifestBuf !== null, `Release Gate: ${ANKIADDON_FILENAME} is missing manifest.json`);
+  const zipManifest = JSON.parse(zipManifestBuf.toString('utf8'));
+  const { mod: _diskMod, ...diskManifestCore } = MANIFEST_JSON;
+  const { mod: zipMod, ...zipManifestCore } = zipManifest;
+  assert(
+    JSON.stringify(diskManifestCore) === JSON.stringify(zipManifestCore) &&
+      typeof zipMod === 'number' &&
+      zipMod > 0,
+    `Release Gate: ${ANKIADDON_FILENAME} manifest.json core fields differ from disk or lack valid mod timestamp`
+  );
+
+  let homeDir = os.homedir();
+  try {
+    homeDir = os.userInfo().homedir || homeDir;
+  } catch {
+    // Fallback to os.homedir()
+  }
+  const downloadsDir = path.join(homeDir, 'Downloads');
+  if (fs.existsSync(downloadsDir)) {
+    const downloadsCopy = path.join(downloadsDir, ANKIADDON_FILENAME);
+    assert(
+      fs.existsSync(downloadsCopy),
+      `Release Gate: ${downloadsCopy} is missing — re-run \`python3 scripts/build_ankiaddon.py\` to sync ~/Downloads/`
+    );
+    assert(
+      sha256Buffer(fs.readFileSync(ANKIADDON_FILE)) === sha256Buffer(fs.readFileSync(downloadsCopy)),
+      `Release Gate: ${downloadsCopy} SHA-256 differs from workspace ${ANKIADDON_FILENAME} — re-run \`python3 scripts/build_ankiaddon.py\``
+    );
+  }
+}
+
+console.log(
+  IS_RELEASE_GATE
+    ? '[Part 1 Guardrails + Design & Release Delivery Gates] ALL CHECKS PASSED!'
+    : '[Part 1 Guardrails + 9 UX Enhancements + Design/Delivery Gates] ALL CHECKS PASSED!'
+);

@@ -66,9 +66,9 @@ test('shouldAutoOpenWhatsNew enforces hydration, dashboard calm state, and globa
 test('WHATS_NEW_SLIDES defines the 4 pure showcase slides and store open/close marks seen without navigation jumps', () => {
   eq(
     WHATS_NEW_SLIDES.map((s) => s.id),
-    ['countdown', 'custom_study', 'zen', 'study_flow']
+    ['card_paper_texture', 'native_dialogs_compat', 'easy_days_scheduling', 'multi_goal_peak']
   );
-  eq(WHATS_NEW_SLIDES[3].chipKeys, ['whatsNewSlide4Chip1', 'whatsNewSlide4Chip3']);
+  equal(WHATS_NEW_SLIDES[3].chipKeys, undefined);
 
   const prev = getAppState();
   const snapshot = {
@@ -144,7 +144,7 @@ test('WhatsNewModal renders native <dialog> without in-slide action buttons + Se
     ok(
       openHtml.includes('whats-new-viewport') &&
         openHtml.includes('data-slide-dir="none"') &&
-        openHtml.includes('countdown-illustration-glyph') &&
+        openHtml.includes('whats-new-paper-style-glyph') &&
         openHtml.includes(translate('zh-CN', 'whatsNewBadge', { version: WHATS_NEW_DISPLAY_VERSION })) &&
         openHtml.includes(translate('zh-CN', 'whatsNewSlide1Title')) &&
         openHtml.includes('whats-new-where') &&

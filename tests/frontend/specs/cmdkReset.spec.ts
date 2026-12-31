@@ -197,7 +197,7 @@ test('Cmd+K renders buried/suspended quick pills, quotes spaced decks, and avoid
       cmdKSearching: true,
     });
     const searchingHtml = renderToStaticMarkup(React.createElement(CommandPaletteModal));
-    ok(searchingHtml.includes('检索中...'), 'Searching state renders calm loading indicator');
+    ok(searchingHtml.includes('检索中…'), 'Searching state renders calm loading indicator');
     ok(!searchingHtml.includes('未找到与'), 'Searching state must not falsely flash empty no-results copy');
   } finally {
     setAppState({

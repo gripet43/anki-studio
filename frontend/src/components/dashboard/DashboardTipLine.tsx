@@ -76,6 +76,29 @@ export const DashboardTipLine: React.FC = () => {
       </Tooltip>
 
       <span className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100 transition-opacity duration-150">
+        <button
+          type="button"
+          data-quick-guide-trigger="tip-line"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            appActions.openQuickGuide();
+          }}
+          className="h-5 px-1.5 rounded-md inline-flex items-center gap-0.5 text-[11px] font-medium cursor-pointer text-[#8E8E93] hover:text-[var(--brand-text)] hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
+        >
+          <span>{translate(resolvedLang, 'quickGuideTipLineBtn')}</span>
+          <svg
+            className="w-2.5 h-2.5 rtl:scale-x-[-1]"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m9 18 6-6-6-6" />
+          </svg>
+        </button>
         <Tooltip variant="compact" content={translate(resolvedLang, 'tipShuffle')}>
           <button
             type="button"

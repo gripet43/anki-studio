@@ -11,6 +11,7 @@ import {
   HORIZONTAL_LOCK_MIN_PX,
   HORIZONTAL_LOCK_SLOPE_RATIO,
   normalizeReviewSwipeAction,
+  noteBlockedWheelInertia,
   PULL_FLIP_THRESHOLD_PX,
   resetSwipeForCardChange,
   stepNativeWheelPhase,
@@ -185,7 +186,7 @@ test('flipped swipe maps Left -> Again (1) and Right -> Good (3) with hysteresis
 test('flipped fast flick commits below 110px while slow partial drag springs back', () => {
   // Fast flick (70px total across rapid 12ms frames -> > 1.7 px/ms)
   const flickState = createSwipeGestureState(false);
-  stepSwipeWheel(flickState, {
+  const f1 = stepSwipeWheel(flickState, {
     deltaX: 20,
     deltaY: 0,
     deltaMode: 0,
@@ -193,7 +194,7 @@ test('flipped fast flick commits below 110px while slow partial drag springs bac
     isCardFlipped: true,
     atScrollTop: true,
   });
-  stepSwipeWheel(flickState, {
+  const f2 = stepSwipeWheel(flickState, {
     deltaX: 25,
     deltaY: 0,
     deltaMode: 0,
@@ -201,7 +202,7 @@ test('flipped fast flick commits below 110px while slow partial drag springs bac
     isCardFlipped: true,
     atScrollTop: true,
   });
-  stepSwipeWheel(flickState, {
+  const f3 = stepSwipeWheel(flickState, {
     deltaX: 25,
     deltaY: 0,
     deltaMode: 0,
@@ -209,20 +210,27 @@ test('flipped fast flick commits below 110px while slow partial drag springs bac
     isCardFlipped: true,
     atScrollTop: true,
   });
+  assert.equal(f1.hapticPattern, null);
+  assert.equal(f2.hapticPattern, null);
+  assert.equal(
+    f3.hapticPattern,
+    'strong',
+    'fast flick reaching >=55px & >=0.85px/ms should fire strong haptic early while fingers still touch trackpad'
+  );
   const flickDecision = stepSwipeRelease(flickState, true, 6030, true);
   assert.equal(flickDecision.kind, 'rate');
   if (flickDecision.kind === 'rate') {
     assert.equal(
       flickDecision.hapticPattern,
-      'strong',
-      'fast flick commit below 110px threshold should still trigger strong haptic'
+      null,
+      'must not double-fire haptic on release after early fast-flick haptic'
     );
   }
 
   // Slow drag (75px total spaced 50ms apart -> ~0.30 px/ms, below 110px threshold)
   const slowState = createSwipeGestureState(false);
   for (let i = 0; i < 5; i++) {
-    stepSwipeWheel(slowState, {
+    const step = stepSwipeWheel(slowState, {
       deltaX: 15,
       deltaY: 0,
       deltaMode: 0,
@@ -230,6 +238,7 @@ test('flipped fast flick commits below 110px while slow partial drag springs bac
       isCardFlipped: true,
       atScrollTop: true,
     });
+    assert.equal(step.hapticPattern, null, 'slow drag below 110px must not fire early haptic');
   }
   const slowDecision = stepSwipeRelease(slowState, true, 7260, true);
   assert.equal(slowDecision.kind, 'spring');
@@ -705,4 +714,101 @@ test('Windows/Linux native touchpad phase unlocks mouse isolation and syncs scro
   });
   assert.equal(resNatRight.handled, true);
   assert.equal(resNatRight.pose.direction, 'right');
+});
+
+test('fast flick deceleration still continuing forward does not double-fire strong haptic', () => {
+  const flick = createSwipeGestureState(false);
+  stepNativeWheelPhase(flick, 'begin', true, true, 5000);
+  // Fast flick past SWIPE_FLICK_MIN_DISTANCE_PX (54px) with high velocity (>= 0.95 px/ms)
+  stepSwipeWheel(flick, {
+    deltaX: 25,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 5016,
+    isCardFlipped: true,
+    atScrollTop: true,
+  });
+  const firstFlick = stepSwipeWheel(flick, {
+    deltaX: 35,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 5024,
+    isCardFlipped: true,
+    atScrollTop: true,
+  }); // rawX = 60, high same-dir velocity -> fires 'strong' once
+  assert.equal(firstFlick.hapticPattern, 'strong');
+
+  // Next tick continues forward slowly while still below 85.8px hysteresis band
+  const slowForward = stepSwipeWheel(flick, {
+    deltaX: 10,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 5080,
+    isCardFlipped: true,
+    atScrollTop: true,
+  });
+  assert.equal(slowForward.hapticPattern, null);
+
+  // Pushing on past SWIPE_COMMIT_THRESHOLD_PX (110px) must not double-fire strong haptic
+  const commitCross = stepSwipeWheel(flick, {
+    deltaX: 50,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 5100,
+    isCardFlipped: true,
+    atScrollTop: true,
+  });
+  assert.equal(commitCross.hapticPattern, null);
+});
+
+test('post-swipe inertia tail during fly-off and tiny unflipped drift do not wobble incoming card', () => {
+  const s = createSwipeGestureState(false);
+  // Commit a right swipe at t=1000
+  stepSwipeWheel(s, { deltaX: 40, deltaY: 0, deltaMode: 0, timestampMs: 960, isCardFlipped: true, atScrollTop: true });
+  stepSwipeWheel(s, { deltaX: 90, deltaY: 0, deltaMode: 0, timestampMs: 990, isCardFlipped: true, atScrollTop: true });
+  const dec = stepSwipeRelease(s, true, 1000, true);
+  assert.equal(dec.kind, 'rate');
+
+  // Outgoing card flies off 1000..1200ms while momentum wheel events keep firing
+  noteBlockedWheelInertia(s, 1080);
+  noteBlockedWheelInertia(s, 1160);
+  resetSwipeForCardChange(s, 1200, { preserveCooldown: true });
+
+  // Trailing momentum continues past cooldown (1380..1500ms) at 40ms intervals -> must stay locked
+  for (const ts of [1240, 1280, 1320, 1360, 1400, 1440, 1480]) {
+    const step = stepSwipeWheel(s, {
+      deltaX: 18,
+      deltaY: 0,
+      deltaMode: 0,
+      timestampMs: ts,
+      isCardFlipped: false,
+      atScrollTop: true,
+    });
+    assert.equal(step.handled, false, `inertia event at ${ts}ms should not wobble incoming card`);
+    assert.equal(step.pose.visualX, 0);
+  }
+
+  // After genuine silence (>180ms), tiny 12px stray horizontal drift on unflipped front still does not wobble
+  const tinyDrift = stepSwipeWheel(s, {
+    deltaX: 12,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 1750,
+    isCardFlipped: false,
+    atScrollTop: true,
+  });
+  assert.equal(tinyDrift.handled, false);
+  assert.equal(tinyDrift.pose.visualX, 0);
+
+  // Deliberate horizontal swipe (>24px) on unflipped front still provides rubber-band wobble feedback
+  const deliberate = stepSwipeWheel(s, {
+    deltaX: 18,
+    deltaY: 0,
+    deltaMode: 0,
+    timestampMs: 1770,
+    isCardFlipped: false,
+    atScrollTop: true,
+  });
+  assert.equal(deliberate.handled, true);
+  assert.ok(Math.abs(deliberate.pose.visualX) > 0);
 });

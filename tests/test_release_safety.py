@@ -183,6 +183,22 @@ class TestPackagingCleanClone(unittest.TestCase):
                 for priv in mod.PRIVATE_CONFIG_KEYS:
                     self.assertNotIn(priv, shipped_cfg)
 
+    def test_config_default_json_contains_no_private_keys(self) -> None:
+        import importlib.util
+
+        script_path = ADDON_ROOT / "scripts" / "build_ankiaddon.py"
+        spec = importlib.util.spec_from_file_location("test_build_priv_keys_mod", script_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        default_cfg = json.loads((ADDON_ROOT / "config.default.json").read_text(encoding="utf-8"))
+        leaked = sorted(k for k in mod.PRIVATE_CONFIG_KEYS if k in default_cfg)
+        self.assertEqual(
+            leaked,
+            [],
+            f"config.default.json 不得包含 PRIVATE_CONFIG_KEYS 中的私人/Profile 隔离键: {leaked}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

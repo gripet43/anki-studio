@@ -10,15 +10,18 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { usePresence } from '../../hooks/usePresence';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
+import { SpinnerIcon } from '../common/Icons';
 import { Tooltip } from '../common/Tooltip';
 import {
   BacklogReliefIllustration,
   hasIllustrationPack,
 } from '../common/ThemeIllustrations';
-import { translate } from '../../i18n/translations';
+import { formatWeekdayShort, translate } from '../../i18n/translations';
 import { appActions, RescueReceipt, useAppStore } from '../../stores/useAppStore';
+import { estimateRescuePreview } from '../../utils/easyDaysPreview';
 import { getAccentScale, resolveThemeMode } from '../../utils/themeTokens';
 import { CheckGlyph, StudioDurationControl } from './StudioDurationControl';
+import { VacationProgressBanner } from './VacationProgressBanner';
 
 export const IcuRescueModal: React.FC = () => {
   const store = useAppStore();
@@ -27,7 +30,11 @@ export const IcuRescueModal: React.FC = () => {
   const brandHex = getAccentScale(store.accentColor, resolvedTheme).brand;
 
   const backlog = store.dashboard.backlog;
-  const totalDue = backlog?.totalDue || store.dashboard.todayStats.totalPending || 0;
+  const easyDays = store.dashboard.easyDays;
+  const hasEasyDays = Boolean(easyDays?.enabled);
+  const logicalDateIso = store.dayBoundary?.available ? store.dayBoundary.logicalDate : '';
+  const overdueCount = backlog?.overdueCount ?? 0;
+  const todayDueReviewCount = backlog?.todayDueReviewCount ?? 0;
   const rescueHistory: RescueReceipt[] = store.dashboard.rescueHistory || [];
 
   const [activeTab, setActiveTab] = useState<'rescue' | 'history'>(
@@ -36,6 +43,9 @@ export const IcuRescueModal: React.FC = () => {
 
   const [mode, setMode] = useState<'amortize' | 'shift'>('amortize');
   const [days, setDays] = useState<number>(backlog?.suggestedDays || 7);
+  const [includeTodayDue, setIncludeTodayDue] = useState<boolean>(false);
+  const [respectEasyDays, setRespectEasyDays] = useState<boolean>(true);
+  const totalDue = includeTodayDue ? overdueCount + todayDueReviewCount : overdueCount;
   const [sampleSearch, setSampleSearch] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isUndoing, setIsUndoing] = useState<boolean>(false);
@@ -57,18 +67,24 @@ export const IcuRescueModal: React.FC = () => {
     if (store.icuModalOpen && backlog?.suggestedDays) {
       setDays(Math.min(30, Math.max(2, backlog.suggestedDays)));
     }
+    if (store.icuModalOpen) {
+      setIncludeTodayDue(false);
+      setRespectEasyDays(true);
+    }
     setConfirmUndoId(null);
   }, [store.icuModalTab, store.icuModalOpen, backlog?.suggestedDays]);
 
   const isAnyIcuOpen = Boolean(
     store.icuModalOpen || store.rescueModalOpen || store.receiptModalOpen
   );
+  const isBusy = isSubmitting || isUndoing;
 
   const panelRef = useDialogFocus({
     open: isAnyIcuOpen,
     confirmPending: Boolean(confirmUndoId),
     onDismissConfirm: () => setConfirmUndoId(null),
     onClose: () => appActions.closeIcuModal(),
+    disableClose: isBusy,
   });
 
   const presence = usePresence(isAnyIcuOpen, 120);
@@ -76,7 +92,33 @@ export const IcuRescueModal: React.FC = () => {
     return null;
   }
 
-  const perDayEstimate = Math.ceil(totalDue / Math.max(1, days));
+  const preview = estimateRescuePreview({
+    totalDue,
+    mode,
+    days,
+    logicalDateIso,
+    easyDays,
+    respectEasyDays,
+  });
+  const perDayEstimate = preview.perDayEstimate;
+
+  const formatEasyDaysSummary = (): string => {
+    if (!easyDays?.enabled) return '';
+    const parts: string[] = [];
+    if (easyDays.minimumWeekdays?.length) {
+      const names = easyDays.minimumWeekdays
+        .map((wd) => formatWeekdayShort(wd, store.resolvedLang))
+        .join(' / ');
+      parts.push(`${names} ${t('easyDaysMinimumShort')}`);
+    }
+    if (easyDays.reducedWeekdays?.length) {
+      const names = easyDays.reducedWeekdays
+        .map((wd) => formatWeekdayShort(wd, store.resolvedLang))
+        .join(' / ');
+      parts.push(`${names} ${t('easyDaysReducedShort')}`);
+    }
+    return parts.join(' · ');
+  };
 
   const selectTab = (tab: 'rescue' | 'history') => {
     setActiveTab(tab);
@@ -106,6 +148,8 @@ export const IcuRescueModal: React.FC = () => {
       await appActions.rescueBacklog({
         mode,
         days,
+        includeTodayDue,
+        respectEasyDays: hasEasyDays ? respectEasyDays : false,
       });
       setActiveTab('history');
       setExpandedId(null);
@@ -140,6 +184,7 @@ export const IcuRescueModal: React.FC = () => {
         ref={panelRef}
         tabIndex={-1}
         data-state={presence.state}
+        aria-busy={isBusy || undefined}
         className="w-full max-w-[560px] rounded-2xl border overflow-hidden ui-modal-panel vacation-modal-panel flex flex-col max-h-[86vh]"
       >
         {/* Header Bar with Accessible Segmented Tablist */}
@@ -175,6 +220,7 @@ export const IcuRescueModal: React.FC = () => {
             {/* Accessible 2-Tab Segmented Switcher */}
             <div
               role="tablist"
+              data-guide-anchor="rescue.panel"
               aria-label={t('backlogModalTitle')}
               {...({ focusgroup: 'tablist nomemory' } as any)}
               className="vacation-tablist"
@@ -184,12 +230,13 @@ export const IcuRescueModal: React.FC = () => {
                 id={rescueTabId}
                 type="button"
                 role="tab"
+                disabled={isBusy}
                 aria-selected={activeTab === 'rescue'}
                 tabIndex={activeTab === 'rescue' ? 0 : -1}
                 {...(activeTab === 'rescue' ? ({ focusgroupstart: '' } as any) : {})}
                 onClick={() => selectTab('rescue')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'rescue')}
-                className="vacation-tab"
+                className="vacation-tab disabled:opacity-50"
               >
                 {t('icuTabPlan')}
               </button>
@@ -198,12 +245,13 @@ export const IcuRescueModal: React.FC = () => {
                 id={historyTabId}
                 type="button"
                 role="tab"
+                disabled={isBusy}
                 aria-selected={activeTab === 'history'}
                 tabIndex={activeTab === 'history' ? 0 : -1}
                 {...(activeTab === 'history' ? ({ focusgroupstart: '' } as any) : {})}
                 onClick={() => selectTab('history')}
                 onKeyDown={(e) => handleTabKeyDown(e, 'history')}
-                className="vacation-tab"
+                className="vacation-tab disabled:opacity-50"
               >
                 <span>{t('icuTabHistory')}</span>
                 {rescueHistory.length > 0 && (
@@ -217,8 +265,11 @@ export const IcuRescueModal: React.FC = () => {
             <Tooltip variant="compact" content={t('close')} shortcut="Esc" side="bottom">
               <button
                 type="button"
-                onClick={() => appActions.closeIcuModal()}
-                className="vacation-close-btn"
+                disabled={isBusy}
+                onClick={() => {
+                  if (!isBusy) appActions.closeIcuModal();
+                }}
+                className="vacation-close-btn disabled:opacity-40 disabled:cursor-not-allowed"
                 aria-label={t('close')}
               >
                 <svg
@@ -245,6 +296,13 @@ export const IcuRescueModal: React.FC = () => {
           aria-labelledby={activeTab === 'rescue' ? rescueTabId : historyTabId}
           className="p-5 space-y-3.5 vacation-modal-body flex-1"
         >
+          {isBusy && (
+            <VacationProgressBanner
+              progress={store.vacationProgress}
+              brandHex={brandHex}
+              t={t}
+            />
+          )}
           <div key={activeTab} className="ui-tab-enter">
           {activeTab === 'rescue' ? (
             /* TAB 1: 减负方案 (SCHEDULE RELIEF PLAN) */
@@ -253,7 +311,7 @@ export const IcuRescueModal: React.FC = () => {
               <div className="p-4 vacation-section-card flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                    {t('icuCurrentDueCardsLabel')}
+                    {includeTodayDue ? t('icuCurrentDueCardsLabel') : t('icuOverdueReviewLabel')}
                   </div>
                   <div className="text-[20px] font-bold tracking-tight tabular-nums mt-0.5">
                     {totalDue}{' '}
@@ -284,8 +342,15 @@ export const IcuRescueModal: React.FC = () => {
                 <div className="text-end ms-auto">
                   <div className="text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
                     {mode === 'amortize'
-                      ? t('icuSpreadOverDaysSub', { n: days })
-                      : t('icuPostponedByDaysSub', { n: days })}
+                      ? hasEasyDays && respectEasyDays && preview.skippedMinDays > 0
+                        ? t('easyDaysAmortizeSkippedSub', {
+                            days,
+                            skipped: preview.skippedMinDays,
+                          })
+                        : t('icuSpreadOverDaysSub', { n: days })
+                      : hasEasyDays && respectEasyDays && preview.shiftAdjustedFromRestDay
+                        ? t('easyDaysShiftAdjustedSub', { n: preview.effectiveShiftDays })
+                        : t('icuPostponedByDaysSub', { n: days })}
                   </div>
                   <div className="text-[17px] font-bold text-[var(--brand-text)] tabular-nums mt-0.5">
                     {mode === 'amortize'
@@ -293,14 +358,45 @@ export const IcuRescueModal: React.FC = () => {
                       : t('icuZeroDueToday')}
                   </div>
                 </div>
+
+                {todayDueReviewCount > 0 && (
+                  <label className="w-full pt-2.5 mt-0.5 border-t border-[var(--border-subtle)] flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={isBusy}
+                      checked={includeTodayDue}
+                      onChange={(e) => setIncludeTodayDue(e.target.checked)}
+                      className="rounded border-[var(--border-subtle)] accent-[var(--brand)] cursor-pointer"
+                    />
+                    <span>{t('icuIncludeTodayDueLabel', { n: todayDueReviewCount })}</span>
+                  </label>
+                )}
+
+                {hasEasyDays && (
+                  <label className="w-full pt-2.5 mt-0.5 border-t border-[var(--border-subtle)] flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={isBusy}
+                      checked={respectEasyDays}
+                      onChange={(e) => setRespectEasyDays(e.target.checked)}
+                      className="rounded border-[var(--border-subtle)] accent-[var(--brand)] cursor-pointer"
+                    />
+                    <span className="min-w-0 flex-1 text-pretty">
+                      {easyDays?.mixedPresets
+                        ? t('easyDaysAvoidMixedLabel')
+                        : t('easyDaysAvoidToggleLabel', { days: formatEasyDaysSummary() })}
+                    </span>
+                  </label>
+                )}
               </div>
 
               {/* Tier 2: Strategy Selection — Unified Choice Cards */}
-              <fieldset className="vacation-duration-fieldset">
+              <fieldset className="vacation-duration-fieldset" disabled={isBusy}>
                 <legend className="sr-only">{t('icuTabPlan')}</legend>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className={`grid grid-cols-1 sm:grid-cols-2 gap-2.5 transition-opacity ${isBusy ? 'opacity-60 pointer-events-none' : ''}`}>
                   <button
                     type="button"
+                    disabled={isBusy}
                     aria-pressed={mode === 'amortize'}
                     onClick={() => setMode('amortize')}
                     className="vacation-choice-card"
@@ -321,6 +417,7 @@ export const IcuRescueModal: React.FC = () => {
 
                   <button
                     type="button"
+                    disabled={isBusy}
                     aria-pressed={mode === 'shift'}
                     onClick={() => setMode('shift')}
                     className="vacation-choice-card"
@@ -351,6 +448,7 @@ export const IcuRescueModal: React.FC = () => {
                 daysUnit={t('daysUnit')}
                 singleDayUnit={t('dayUnitSingular')}
                 onChange={setDays}
+                disabled={isBusy}
               />
             </div>
           ) : (
@@ -416,15 +514,28 @@ export const IcuRescueModal: React.FC = () => {
                                 {item.mode === 'amortize'
                                   ? t('icuDistributedSummary', {
                                       count: item.rescheduledCount,
-                                      days: item.days,
+                                      days: item.effectiveDays || item.days,
                                     })
                                   : t('icuShiftedSummary', {
                                       count: item.rescheduledCount,
-                                      days: item.days,
+                                      days: item.effectiveDays || item.days,
                                     })}
+                                {item.easyDaysApplied && (
+                                  <>
+                                    {' · '}
+                                    <span className="text-[var(--brand-text)] font-medium">
+                                      {t('easyDaysAppliedBadge')}
+                                    </span>
+                                  </>
+                                )}
                                 {' · '}
                                 <span className="font-mono">ID: {item.id}</span>
                               </div>
+                              {(item.skippedConflictsCount ?? 0) > 0 && (
+                                <div className="text-[11px] text-[var(--status-warning-text)]">
+                                  {t('icuUndoConflictSkippedSummary', { n: item.skippedConflictsCount })}
+                                </div>
+                              )}
                             </div>
 
                             {/* Right Status Actions */}
@@ -496,9 +607,16 @@ export const IcuRescueModal: React.FC = () => {
                                   type="button"
                                   onClick={handleConfirmUndo}
                                   disabled={isUndoing}
-                                  className="min-h-8 px-3 rounded-lg text-[11.5px] bg-[var(--status-danger)] text-white font-semibold cursor-pointer"
+                                  className="min-h-8 px-3 rounded-lg text-[11.5px] bg-[var(--status-danger)] text-white font-semibold cursor-pointer disabled:opacity-75"
                                 >
-                                  {isUndoing ? t('processingText') : t('confirm')}
+                                  {isUndoing ? (
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <SpinnerIcon />
+                                      <span>{t('processingText')}</span>
+                                    </span>
+                                  ) : (
+                                    t('confirm')
+                                  )}
                                 </button>
                               </div>
                             </div>
@@ -568,8 +686,18 @@ export const IcuRescueModal: React.FC = () => {
                                       key={day.dayOffset}
                                       className="flex items-center gap-3 text-[11px]"
                                     >
-                                      <span className="w-24 shrink-0 text-[var(--text-secondary)] tabular-nums truncate">
-                                        {day.dateLabel}
+                                      <span className="w-28 shrink-0 text-[var(--text-secondary)] tabular-nums truncate inline-flex items-center gap-1.5">
+                                        <span className="truncate">{day.dateLabel}</span>
+                                        {day.easyDayLevel === 'minimum' && (
+                                          <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-[var(--status-info-soft)] text-[var(--status-info-text)] font-medium shrink-0">
+                                            {t('easyDaysMinimumShort')}
+                                          </span>
+                                        )}
+                                        {day.easyDayLevel === 'reduced' && (
+                                          <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-black/[0.06] dark:bg-white/10 text-[var(--text-secondary)] font-medium shrink-0">
+                                            {t('easyDaysReducedShort')}
+                                          </span>
+                                        )}
                                       </span>
                                       <div className="flex-1 h-2 rounded-full bg-black/[0.06] dark:bg-white/10 overflow-hidden">
                                         <div
@@ -673,13 +801,14 @@ export const IcuRescueModal: React.FC = () => {
         <footer className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 vacation-modal-footer shrink-0">
           <span className="vacation-footer-hint min-w-0 flex-1 basis-[220px]">
             {activeTab === 'rescue' && totalDue === 0
-              ? t('icuZeroDueToday')
+              ? t('icuNoRescuableCardsHint')
               : t('icuFooterRescueHint')}
           </span>
 
           <div className="flex items-center justify-end gap-2 shrink-0 ms-auto">
             <button
               type="button"
+              disabled={isBusy}
               onClick={() => appActions.closeIcuModal()}
               className="btn-secondary vacation-action-btn !px-3.5 !text-[12px]"
             >
@@ -690,12 +819,17 @@ export const IcuRescueModal: React.FC = () => {
               <button
                 type="button"
                 onClick={handleExecuteRescue}
-                disabled={isSubmitting || totalDue === 0}
+                disabled={isBusy || totalDue === 0}
                 className="btn-primary vacation-action-btn !px-4 !text-[12px]"
               >
-                {isSubmitting
-                  ? t('processingText')
-                  : `${t('executeRescueBtn')} (${days} ${t('daysUnit')})`}
+                {isSubmitting ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <SpinnerIcon />
+                    <span>{t('processingText')}</span>
+                  </span>
+                ) : (
+                  `${t('executeRescueBtn')} (${days} ${t('daysUnit')})`
+                )}
               </button>
             )}
           </div>

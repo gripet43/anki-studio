@@ -470,6 +470,17 @@ class HostAndBridgeProfileSwitchTests(unittest.TestCase):
             emitted.clear()
             host.show_modern_ui()
             self.assertEqual(emitted[0][0], "anki:collection-updated")
+
+            # Case 4: Cold start where webview booted before loadProfile() set pm.name
+            # must NOT fire a spurious anki:profile-changed that aborts startup sync wait.
+            emitted.clear()
+            host._webview_profile_key = None
+            host._webview_needs_profile_reset = False
+            pm.name = "11"
+            host._on_profile_did_open()
+            self.assertEqual(len(emitted), 1)
+            self.assertEqual(emitted[0][0], "anki:collection-updated")
+            self.assertEqual(host._webview_profile_key, "11")
         finally:
             if orig_aqt is None:
                 sys.modules.pop("aqt", None)

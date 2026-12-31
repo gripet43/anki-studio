@@ -51,6 +51,19 @@ import './specs/librarySelection.spec';
 import './specs/reviewSnoozeAndLibraryStudy.spec';
 import './specs/issue9ReviewStates.spec';
 import './specs/whatsNew.spec';
+import './specs/onboarding.spec';
+import './specs/reviewerScratchpad.spec';
+import './specs/statsInsights.spec';
+import './specs/statsShareCard.spec';
+import './specs/searchHighlight.spec';
+import './specs/mcq.spec';
+import './specs/cocoInteraction.spec';
+import './specs/reviewMilestones.spec';
+import './specs/issue13StatsAndReview.spec';
+import './specs/quickGuide.spec';
+import './specs/easyDaysPreview.spec';
+import './specs/cardPaperStyle.spec';
+import './specs/overseasPolish.spec';
 
 import { report } from './harness';
 

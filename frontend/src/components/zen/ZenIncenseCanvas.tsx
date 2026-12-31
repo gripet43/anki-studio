@@ -29,6 +29,8 @@ export interface ZenIncenseCanvasProps {
   onHoverInfoChange?: (info: ZenIncenseHoverInfo | null) => void;
   /** Optional key that changes when review stage width or active card changes, triggering desk-clearance re-measure without resetting burn progress. */
   stageClearanceKey?: string;
+  /** Suspends canvas buffer allocation & RAF rendering while visually occluded (e.g. behind threshold overlay). */
+  suspended?: boolean;
   className?: string;
 }
 
@@ -263,6 +265,7 @@ export function resolveReviewIncenseX(
 export interface IncenseFrameBudgetInput {
   mode: 'ritual' | 'ambient' | 'review';
   hidden: boolean;
+  suspended?: boolean;
   windowFocused: boolean;
   isIdle: boolean;
   isGliding: boolean;
@@ -271,19 +274,20 @@ export interface IncenseFrameBudgetInput {
 
 /**
  * Laptop power-saving frame budget for ZenIncenseCanvas:
- * - `null`: completely suspend RAF (0% CPU/GPU when hidden or fully extinguished).
+ * - `null`: completely suspend RAF (0% CPU/GPU when hidden, suspended, or fully extinguished).
  * - `0`: full native refresh rate (interactive ritual, Home->Review glide, or active study).
  * - `66`: ~15fps gentle smolder when blurred or idle >= 90s (~75% fewer Canvas 2D draws).
  */
 export function resolveIncenseFrameIntervalMs({
   mode,
   hidden,
+  suspended = false,
   windowFocused,
   isIdle,
   isGliding,
   isFullyExtinguished,
 }: IncenseFrameBudgetInput): number | null {
-  if (hidden) return null;
+  if (hidden || suspended) return null;
   if (mode === 'review' && isFullyExtinguished) return null;
   if (mode === 'ritual' || isGliding) return 0;
   if (!windowFocused || isIdle) return 66;
@@ -326,6 +330,7 @@ export const ZenIncenseCanvas: React.FC<ZenIncenseCanvasProps> = ({
   onBurnComplete,
   onHoverInfoChange,
   stageClearanceKey,
+  suspended = false,
   className = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -396,7 +401,7 @@ export const ZenIncenseCanvas: React.FC<ZenIncenseCanvasProps> = ({
   }, [mode, stageClearanceKey]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || suspended) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -1885,7 +1890,7 @@ export const ZenIncenseCanvas: React.FC<ZenIncenseCanvasProps> = ({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       onHoverInfoChangeRef.current?.(null);
     };
-  }, [mode, isDark, burnDurationMs]);
+  }, [mode, isDark, burnDurationMs, suspended]);
 
   return (
     <canvas

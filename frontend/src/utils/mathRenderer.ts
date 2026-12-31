@@ -68,7 +68,25 @@ const CLIENT_SAFE_DATA_IMG_RE =
 const CLIENT_UNSAFE_STYLE_RE =
   /(?:expression\s*\(|javascript\s*:|vbscript\s*:|@import\b|behavior\s*:|-moz-binding\s*:|url\s*\(\s*["']?\s*(?:javascript|vbscript|data\s*:\s*(?:text\/html|image\/svg|application\/)))/i;
 
-function isSafeClientCardUrl(rawVal: string): boolean {
+const CLIENT_BLOCKED_URI_SCHEMES = new Set([
+  'javascript',
+  'vbscript',
+  'data',
+  'file',
+  'anki',
+  'about',
+  'blob',
+  'chrome',
+  'edge',
+  'ms-msdt',
+  'shell',
+  'cmd',
+  'powershell',
+  'search-ms',
+]);
+const CLIENT_VALID_CUSTOM_SCHEME_RE = /^[a-z][a-z0-9+.-]{1,31}$/;
+
+function isSafeClientCardUrl(rawVal: string, attrLower?: string): boolean {
   if (!rawVal) return true;
   const decoded = decodeMathEntities(rawVal);
   const cleaned = decoded.replace(/[\x00-\x20\x7f]+/g, '');
@@ -93,6 +111,15 @@ function isSafeClientCardUrl(rawVal: string): boolean {
   }
   if (scheme === 'data') {
     return CLIENT_SAFE_DATA_IMG_RE.test(cleaned);
+  }
+  // Allow safe third-party desktop app deep-links (e.g. obsidian://, zotero://, notion://, eudic://)
+  // exclusively on anchor href attributes; backend open_external_url enforces the final allowlist.
+  if (
+    attrLower === 'href' &&
+    CLIENT_VALID_CUSTOM_SCHEME_RE.test(scheme) &&
+    !CLIENT_BLOCKED_URI_SCHEMES.has(scheme)
+  ) {
+    return true;
   }
   return false;
 }
@@ -148,7 +175,7 @@ function parseAndSanitizeHtmlAttrs(rawAttrs: string, tagLower?: string): string 
     if (tagLower === 'use' && (lowerName === 'href' || lowerName === 'xlink:href')) {
       const cleanedUseRef = decodeMathEntities(rawVal).replace(/[\x00-\x20\x7f]+/g, '');
       if (!cleanedUseRef.startsWith('#')) continue;
-    } else if (CLIENT_URL_ATTRS.has(lowerName) && !isSafeClientCardUrl(rawVal)) {
+    } else if (CLIENT_URL_ATTRS.has(lowerName) && !isSafeClientCardUrl(rawVal, lowerName)) {
       continue;
     }
     if (lowerName === 'style') {

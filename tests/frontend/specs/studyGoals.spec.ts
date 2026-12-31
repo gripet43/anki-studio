@@ -15,6 +15,7 @@ import {
   computeLiveGoalPreview,
   computeOfflineStudyGoalsSnapshot,
   ensureSoleActiveGoalPinned,
+  getGoalBehindAdjustableDecks,
   getGoalCapsuleTone,
   hasGoalPacingWarning,
   isStudyGoalPinRequired,
@@ -22,6 +23,7 @@ import {
   resolveDeckUnseenCount,
   resolveDefaultWizardBufferDays,
   selectPrimaryStudyGoal,
+  summarizeActiveStudyGoals,
 } from '../../../frontend/src/utils/studyGoals';
 
 section('study goals · primary selection, pacing forecast & SSR');
@@ -625,6 +627,473 @@ test('per-deck daily limit saves isolate sibling decks sharing Default preset', 
     const afterPresetSave = getAppState().decks;
     equal(afterPresetSave.find((d) => d.id === '12')?.options?.newPerDay, 18, 'preset scope updates deck without override');
     equal(afterPresetSave.find((d) => d.id === '10')?.options?.newPerDay, 14, 'deck with explicit per-deck override stays isolated');
+  } finally {
+    setAppState(prevState);
+  }
+});
+
+test('DashboardView renders one-time study goal discovery dot and permanently dismisses it on modal open', () => {
+  const prevState = getAppState();
+  try {
+    // 1. Fresh user with 0 goals & studyGoalHintSeen=false sees discovery trigger + dot
+    setAppState({
+      isInitialSyncing: false,
+      syncing: false,
+      syncJustFinished: false,
+      onboardingModalOpen: false,
+      studyGoalHintSeen: false,
+      resolvedLang: 'zh-CN',
+      decks: SAMPLE_DECKS,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        studyGoals: { logicalDate: '2026-11-23', goals: [] },
+      },
+    });
+    const discoveryHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      discoveryHtml.includes('data-discovery="true"'),
+      'Unseen empty state exposes data-discovery="true" so trigger is visible without hover'
+    );
+    ok(
+      discoveryHtml.includes('dashboard-goal-discovery-dot'),
+      'Unseen empty state renders one-time soft red discovery dot'
+    );
+
+    // 2. Onboarding modal suppresses the discovery dot while open
+    setAppState({ onboardingModalOpen: true });
+    const onboardingHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      !onboardingHtml.includes('dashboard-goal-discovery-dot'),
+      'Discovery dot is suppressed while Onboarding modal is open'
+    );
+
+    // 3. Users with archived goals (goals.length > 0, even if primaryStudyGoal is null) never see the dot
+    const archivedOnly = computeOfflineStudyGoalsSnapshot(
+      [
+        {
+          id: 'g_arch',
+          title: '历史目标',
+          targetDate: '2026-06-01',
+          deckIds: [],
+          bufferDays: 7,
+          pinned: false,
+          archived: true,
+          createdAt: '2026-01-01',
+        },
+      ],
+      SAMPLE_DECKS,
+      '2026-11-23'
+    );
+    setAppState({
+      onboardingModalOpen: false,
+      studyGoalHintSeen: false,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        studyGoals: archivedOnly,
+      },
+    });
+    const archivedHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      !archivedHtml.includes('dashboard-goal-discovery-dot') &&
+        !archivedHtml.includes('data-discovery="true"'),
+      'Users with archived goals are treated as already aware and never see the discovery dot'
+    );
+
+    // 4. Opening StudyGoalsModal permanently sets studyGoalHintSeen=true and reverts trigger to hover-only
+    setAppState({
+      studyGoalHintSeen: false,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        dateDisplay: '11 月 23 日 周一',
+        studyGoals: { logicalDate: '2026-11-23', goals: [] },
+      },
+    });
+    appActions.openStudyGoalsModal(null, 'create');
+    equal(
+      getAppState().studyGoalHintSeen,
+      true,
+      'Opening StudyGoalsModal immediately marks studyGoalHintSeen=true'
+    );
+    appActions.closeStudyGoalsModal();
+    const afterSeenHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(
+      afterSeenHtml.includes('dashboard-goal-empty-trigger') &&
+        !afterSeenHtml.includes('data-discovery="true"') &&
+        !afterSeenHtml.includes('dashboard-goal-discovery-dot'),
+      'After dismissal, trigger reverts to quiet hover-only mode without discovery dot'
+    );
+  } finally {
+    setAppState(prevState);
+  }
+});
+
+test('completed bound decks do not inflate suggestedNewPerDayTotal or currentNewPerDayTotal', () => {
+  const buildDeck = (id: string, name: string, overrides: Partial<DeckItem>): DeckItem => ({
+    ...SAMPLE_DECKS[0],
+    id,
+    name,
+    fullName: name,
+    ...overrides,
+  });
+
+  const decks: DeckItem[] = [
+    ...Array.from({ length: 5 }, (_, i) =>
+      buildDeck(`done_${i}`, `已完成${i}`, {
+        totalCards: 200,
+        activeCards: 200,
+        unseenNewCards: 0,
+        options: { newPerDay: 100, reviewPerDay: 200, presetId: '1', presetName: 'Default' },
+      })
+    ),
+    buildDeck('rem_1', '未学1', {
+      totalCards: 100,
+      activeCards: 100,
+      unseenNewCards: 10,
+      options: { newPerDay: 100, reviewPerDay: 200, presetId: '1', presetName: 'Default' },
+    }),
+    buildDeck('rem_2', '未学2', {
+      totalCards: 100,
+      activeCards: 100,
+      unseenNewCards: 3,
+      options: { newPerDay: 100, reviewPerDay: 200, presetId: '1', presetName: 'Default' },
+    }),
+  ];
+
+  // 35 days left, 7 review buffer => 28 study days; 13 unseen across 2 incomplete decks => 1 + 1 = 2/day (not 502!)
+  const snap = computeOfflineStudyGoalsSnapshot(
+    [
+      {
+        id: 'final_exam',
+        title: '期末考试',
+        targetDate: '2027-01-14',
+        deckIds: decks.map((d) => d.id),
+        bufferDays: 7,
+        pinned: true,
+        archived: false,
+      },
+    ],
+    decks,
+    '2026-12-10'
+  );
+  const p = snap.goals[0].pacing;
+  equal(p.unseenNew, 13);
+  equal(p.suggestedNewPerDayTotal, 2, 'completed decks contribute 0 to suggestedNewPerDayTotal');
+  equal(p.currentNewPerDayTotal, 200, 'completed decks do not inflate active currentNewPerDayTotal');
+  equal(p.status, 'on_track');
+
+  // Mixed behind case: completed deck (100/day) must not leak into suggestedNewPerDayTotal when another deck is behind
+  const behindDecks: DeckItem[] = [
+    buildDeck('done_big', '已完成', {
+      totalCards: 300,
+      activeCards: 300,
+      unseenNewCards: 0,
+      options: { newPerDay: 100, reviewPerDay: 200, presetId: '1', presetName: 'Default' },
+    }),
+    buildDeck('behind_one', '落后牌组', {
+      totalCards: 100,
+      activeCards: 100,
+      unseenNewCards: 60,
+      options: { newPerDay: 5, reviewPerDay: 200, presetId: '2', presetName: 'Slow' },
+    }),
+  ];
+  const snapBehind = computeOfflineStudyGoalsSnapshot(
+    [
+      {
+        id: 'behind_goal',
+        title: '冲刺',
+        targetDate: '2026-12-20',
+        deckIds: ['done_big', 'behind_one'],
+        bufferDays: 0,
+        pinned: true,
+        archived: false,
+      },
+    ],
+    behindDecks,
+    '2026-12-10'
+  );
+  const pb = snapBehind.goals[0].pacing;
+  equal(pb.status, 'behind');
+  equal(pb.suggestedNewPerDayTotal, 6, 'ceil(60/10)=6 without leaking completed deck 100/day');
+  equal(pb.currentNewPerDayTotal, 5);
+});
+
+section('issue #19 · multi-goal overview, one-click adopt & quiet peak whisper');
+
+test('summarizeActiveStudyGoals rolls up secondary warning and getGoalBehindAdjustableDecks never lowers ahead decks', () => {
+  const aheadDeck: DeckItem = {
+    ...SAMPLE_DECKS[0],
+    id: 'ahead_1',
+    name: 'AheadDeck',
+    fullName: 'AheadDeck',
+    totalCards: 100,
+    masteryBreakdown: { mature: 0.7, review: 0.2, learning: 0, new: 0.1 }, // 10 unseen
+    options: {
+      ...SAMPLE_DECKS[0].options!,
+      deckId: 'ahead_1',
+      deckName: 'AheadDeck',
+      newPerDay: 30,
+    },
+  };
+  const behindDeck: DeckItem = {
+    ...SAMPLE_DECKS[2],
+    id: 'behind_1',
+    name: 'BehindDeck',
+    fullName: 'BehindDeck',
+    totalCards: 100,
+    masteryBreakdown: { mature: 0.2, review: 0.2, learning: 0, new: 0.6 }, // 60 unseen
+    options: {
+      ...SAMPLE_DECKS[2].options!,
+      deckId: 'behind_1',
+      deckName: 'BehindDeck',
+      newPerDay: 2,
+    },
+  };
+  const snapshot = computeOfflineStudyGoalsSnapshot(
+    [
+      {
+        id: 'g_primary_ok',
+        title: '英语',
+        targetDate: '2026-12-20',
+        deckIds: ['ahead_1'],
+        bufferDays: 0,
+        pinned: true,
+        archived: false,
+        createdAt: '2026-11-01',
+      },
+      {
+        id: 'g_secondary_behind',
+        title: '高数',
+        targetDate: '2026-12-03',
+        deckIds: ['ahead_1', 'behind_1'],
+        bufferDays: 0,
+        pinned: false,
+        archived: false,
+        createdAt: '2026-11-01',
+      },
+    ],
+    [aheadDeck, behindDeck],
+    '2026-11-23'
+  );
+  const summary = summarizeActiveStudyGoals(snapshot.goals);
+  equal(summary.primary?.id, 'g_primary_ok');
+  equal(summary.totalActiveCount, 2);
+  equal(summary.extraCount, 1);
+  ok(summary.hasAnyWarning, 'hasAnyWarning rolls up warning from secondary goal');
+  equal(summary.warningGoals.length, 1);
+  equal(summary.warningGoals[0].id, 'g_secondary_behind');
+
+  const secondaryGoal = snapshot.goals.find((g) => g.id === 'g_secondary_behind')!;
+  const adjustable = getGoalBehindAdjustableDecks(secondaryGoal);
+  equal(adjustable.length, 1, 'only behind deck is included; ahead deck is never lowered');
+  equal(adjustable[0].deckId, 'behind_1');
+  ok(adjustable[0].suggestedNewPerDay > adjustable[0].currentNewPerDay);
+});
+
+test('Dashboard multi-goal capsule shows count + warning rollup, and quiet peak whisper respects Silence = Healthy', () => {
+  const prevState = getAppState();
+  try {
+    const multiSnap = computeOfflineStudyGoalsSnapshot(
+      [
+        {
+          id: 'g_ok',
+          title: '英语',
+          targetDate: '2026-12-23',
+          deckIds: ['10'],
+          bufferDays: 0,
+          pinned: true,
+          archived: false,
+          createdAt: '2026-11-01',
+        },
+        {
+          id: 'g_behind',
+          title: '高数',
+          targetDate: '2026-12-03',
+          deckIds: ['20'],
+          bufferDays: 0,
+          pinned: false,
+          archived: false,
+          createdAt: '2026-11-01',
+        },
+      ],
+      SAMPLE_DECKS,
+      '2026-11-23'
+    );
+
+    // 1. Calm state (upcomingPeak: null) -> NO peak whisper, multi-goal count + amber dot visible
+    setAppState({
+      isInitialSyncing: false,
+      syncing: false,
+      resolvedLang: 'zh-CN',
+      decks: SAMPLE_DECKS,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        studyGoals: multiSnap,
+        upcomingPeak: null,
+        backlog: { totalDue: 10, overdueCount: 0, hasAvalanche: false, suggestedDays: 7 },
+        vacation: { ...EMPTY_DASHBOARD.vacation!, isActive: false },
+      },
+    });
+    const calmHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(calmHtml.includes('dashboard-goal-pill-count'), 'Multi-goal count renders in header capsule');
+    ok(calmHtml.includes('共 2 项'), 'Shows localized multi-goal count');
+    ok(calmHtml.includes('bg-[var(--status-warning)]'), 'Shows amber dot when secondary goal needs pace adjustment');
+    ok(!calmHtml.includes('dashboard-peak-whisper'), 'Renders nothing when no upcoming spike exists');
+
+    // 2. Real upcoming spike -> renders whisper
+    setAppState({
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        studyGoals: multiSnap,
+        upcomingPeak: { dayOffset: 3, targetDate: '2026-11-26', count: 108, avg7d: 25, dailyLoad: 22 },
+        backlog: { totalDue: 10, overdueCount: 0, hasAvalanche: false, suggestedDays: 7 },
+        vacation: { ...EMPTY_DASHBOARD.vacation!, isActive: false },
+      },
+    });
+    const spikeHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(spikeHtml.includes('dashboard-peak-whisper'), 'Renders calm upcoming peak whisper on spike');
+    ok(spikeHtml.includes('108'), 'Includes projected peak review count');
+
+    // 3. Avalanche active -> suppresses whisper so banners never stack
+    setAppState({
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        studyGoals: multiSnap,
+        upcomingPeak: { dayOffset: 3, targetDate: '2026-11-26', count: 108, avg7d: 25, dailyLoad: 22 },
+        backlog: { totalDue: 200, overdueCount: 150, hasAvalanche: true, suggestedDays: 7 },
+        vacation: { ...EMPTY_DASHBOARD.vacation!, isActive: false },
+      },
+    });
+    const avalancheHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(!avalancheHtml.includes('dashboard-peak-whisper'), 'Suppresses whisper when backlog avalanche is active');
+
+    // 4. Vacation active -> suppresses whisper
+    setAppState({
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        studyGoals: multiSnap,
+        upcomingPeak: { dayOffset: 3, targetDate: '2026-11-26', count: 108, avg7d: 25, dailyLoad: 22 },
+        backlog: { totalDue: 10, overdueCount: 0, hasAvalanche: false, suggestedDays: 7 },
+        vacation: { ...EMPTY_DASHBOARD.vacation!, isActive: true, days: 5, remainingDays: 5 },
+      },
+    });
+    const vacHtml = renderToStaticMarkup(React.createElement(DashboardView));
+    ok(!vacHtml.includes('dashboard-peak-whisper'), 'Suppresses whisper during vacation');
+  } finally {
+    setAppState(prevState);
+  }
+});
+
+test('StudyGoalsModal renders multi-goal comparison list & verdict one-click adopt without nested buttons', () => {
+  const prevState = getAppState();
+  try {
+    const multiSnap = computeOfflineStudyGoalsSnapshot(
+      [
+        {
+          id: 'g_ok',
+          title: '英语',
+          targetDate: '2026-12-23',
+          deckIds: ['10'],
+          bufferDays: 0,
+          pinned: false,
+          archived: false,
+          createdAt: '2026-11-01',
+        },
+        {
+          id: 'g_behind',
+          title: '高数',
+          targetDate: '2026-12-03',
+          deckIds: ['20'],
+          bufferDays: 0,
+          pinned: true,
+          archived: false,
+          createdAt: '2026-11-01',
+        },
+      ],
+      SAMPLE_DECKS,
+      '2026-11-23'
+    );
+    setAppState({
+      resolvedLang: 'zh-CN',
+      studyGoalsModalOpen: true,
+      studyGoalsModalMode: 'overview',
+      studyGoalsInitialGoalId: 'g_behind',
+      decks: SAMPLE_DECKS,
+      dashboard: {
+        ...EMPTY_DASHBOARD,
+        studyGoals: multiSnap,
+      },
+    });
+    const html = renderToStaticMarkup(React.createElement(StudyGoalsModal));
+    ok(html.includes('role="list"'), 'Renders multi-goal comparison list');
+    ok(html.includes('进行中的目标（2）'), 'Renders multi-goal overview title');
+    ok(html.includes('采纳建议'), 'Renders quick-adopt button on behind goal row');
+    ok(html.includes('按计划可完成'), 'Renders neutral on-pace pill on healthy goal row');
+    ok(html.includes('采纳建议上限'), 'Renders goal-level adopt CTA inside verdict banner');
+    ok(!/<button[^>]*>(?:(?!<\/button>).)*<button\b/.test(html), 'Contains no nested <button> tags');
+  } finally {
+    setAppState(prevState);
+  }
+});
+
+test('appActions.applyStudyGoalSuggestedLimits updates behind decks offline and flips goal to on_track', () => {
+  const prevState = getAppState();
+  try {
+    const behindDecks: DeckItem[] = [
+      {
+        ...SAMPLE_DECKS[0],
+        id: 'd_ahead',
+        name: 'Ahead',
+        fullName: 'Ahead',
+        totalCards: 100,
+        masteryBreakdown: { mature: 0.9, review: 0, learning: 0, new: 0.1 }, // 10 unseen
+        options: { ...SAMPLE_DECKS[0].options!, deckId: 'd_ahead', newPerDay: 25 },
+      },
+      {
+        ...SAMPLE_DECKS[2],
+        id: 'd_behind_1',
+        name: 'Behind1',
+        fullName: 'Behind1',
+        totalCards: 100,
+        masteryBreakdown: { mature: 0.4, review: 0, learning: 0, new: 0.6 }, // 60 unseen
+        options: { ...SAMPLE_DECKS[2].options!, deckId: 'd_behind_1', newPerDay: 2 },
+      },
+    ];
+    const snap = computeOfflineStudyGoalsSnapshot(
+      [
+        {
+          id: 'g_batch',
+          title: '冲刺目标',
+          targetDate: '2026-12-03', // 10 days from 2026-11-23
+          deckIds: ['d_ahead', 'd_behind_1'],
+          bufferDays: 0,
+          pinned: true,
+          archived: false,
+          createdAt: '2026-11-01',
+        },
+      ],
+      behindDecks,
+      '2026-11-23'
+    );
+    equal(snap.goals[0].pacing.status, 'behind');
+    const updates = getGoalBehindAdjustableDecks(snap.goals[0]).map((d) => ({
+      deckId: d.deckId,
+      newPerDay: d.suggestedNewPerDay,
+    }));
+    equal(updates.length, 1);
+
+    setAppState({
+      resolvedLang: 'zh-CN',
+      decks: behindDecks,
+      dashboard: { ...EMPTY_DASHBOARD, decks: behindDecks, studyGoals: snap },
+    });
+    // Offline branch mutates state synchronously before returning its resolved Promise.
+    void appActions.applyStudyGoalSuggestedLimits(updates);
+    const afterState = getAppState();
+    equal(afterState.decks.find((d) => d.id === 'd_ahead')?.options?.newPerDay, 25, 'Ahead deck unchanged');
+    equal(afterState.decks.find((d) => d.id === 'd_behind_1')?.options?.newPerDay, 6, 'Behind deck updated to ceil(60/10)=6');
+    equal(afterState.dashboard.studyGoals?.goals[0].pacing.status, 'on_track', 'Goal flips to on_track');
   } finally {
     setAppState(prevState);
   }

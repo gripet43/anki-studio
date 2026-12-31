@@ -6,19 +6,21 @@ interface UseDialogFocusOptions {
   confirmPending: boolean;
   onDismissConfirm: () => void;
   onClose: () => void;
+  disableClose?: boolean;
 }
 
 /**
  * 统一的模态窗无障碍焦点管理：
  * - 打开时记住触发元素并将焦点迁入弹窗面板，关闭后还原焦点；
  * - Tab / Shift+Tab 在可见可交互控件内闭环循环，并跳过已折叠的 `<details>` 内容；
- * - Esc 优先收起内部二次确认区，否则关闭弹窗。
+ * - Esc 优先收起内部二次确认区，否则关闭弹窗（disableClose 为 true 时锁定禁止 Esc 关闭）。
  */
 export function useDialogFocus({
   open,
   confirmPending,
   onDismissConfirm,
   onClose,
+  disableClose = false,
 }: UseDialogFocusOptions) {
   const panelRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -47,6 +49,9 @@ export function useDialogFocus({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        if (disableClose) {
+          return;
+        }
         if (confirmPending) {
           onDismissConfirm();
         } else {

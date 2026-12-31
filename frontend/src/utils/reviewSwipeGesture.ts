@@ -24,6 +24,7 @@ export const POST_COMMIT_INERTIA_GUARD_MS = 260;
 export const CARD_MOUNT_GESTURE_GUARD_MS = 160;
 export const SPRING_BACK_DURATION_MS = 280;
 export const HORIZONTAL_LOCK_MIN_PX = 9;
+export const UNFLIPPED_HORIZONTAL_LOCK_MIN_PX = 18;
 export const HORIZONTAL_LOCK_SLOPE_RATIO = 1.5;
 export const VERTICAL_LOCK_MIN_PX = 10;
 export const TOP_ARRIVAL_SETTLE_MS = 220;
@@ -286,7 +287,7 @@ export function stepSwipeWheel(
   const gapMs =
     state.lastWheelSeenTs > 0 ? input.timestampMs - state.lastWheelSeenTs : Number.POSITIVE_INFINITY;
   const scrollLockRecoveryMs = state.nativePhaseInFlight ? 500 : 120;
-  const momentumRecoveryMs = state.nativeWheelActive ? 500 : 120;
+  const momentumRecoveryMs = state.nativeWheelActive ? 500 : 180;
   if (gapMs >= scrollLockRecoveryMs) {
     state.verticalScrollLocked = false;
     if (state.axis === 'idle') {
@@ -333,6 +334,11 @@ export function stepSwipeWheel(
       state.lastScrolledDownTs <= 0 ||
       input.timestampMs - state.lastScrolledDownTs >= TOP_ARRIVAL_SETTLE_MS;
 
+    const horizontalLockMinPx = input.isCardFlipped
+      ? HORIZONTAL_LOCK_MIN_PX
+      : UNFLIPPED_HORIZONTAL_LOCK_MIN_PX;
+    const horizontalRejectHypot = input.isCardFlipped ? 14 : UNFLIPPED_HORIZONTAL_LOCK_MIN_PX + 6;
+
     if (!input.isCardFlipped && input.atScrollTop && topSettled) {
       // On unflipped front side after settling at top: prioritize downward pull-to-flip.
       if (candY >= 6 && candY > Math.abs(candX) * 1.15) {
@@ -340,13 +346,16 @@ export function stepSwipeWheel(
         state.rawX = 0;
         state.rawY = candY;
       } else if (
-        Math.abs(candX) >= HORIZONTAL_LOCK_MIN_PX &&
+        Math.abs(candX) >= horizontalLockMinPx &&
         Math.abs(candX) > Math.abs(candY) * HORIZONTAL_LOCK_SLOPE_RATIO
       ) {
         state.axis = 'horizontal';
         state.rawX = candX;
         state.rawY = 0;
-      } else if (Math.abs(candY) >= VERTICAL_LOCK_MIN_PX || Math.hypot(candX, candY) >= 14) {
+      } else if (
+        Math.abs(candY) >= VERTICAL_LOCK_MIN_PX ||
+        (Math.abs(candY) > 0 && Math.hypot(candX, candY) >= horizontalRejectHypot)
+      ) {
         state.verticalScrollLocked = true;
         state.rawX = 0;
         state.rawY = 0;
@@ -362,7 +371,7 @@ export function stepSwipeWheel(
       }
     } else if (
       Math.abs(candX) > Math.abs(candY) * HORIZONTAL_LOCK_SLOPE_RATIO &&
-      Math.abs(candX) >= HORIZONTAL_LOCK_MIN_PX
+      Math.abs(candX) >= horizontalLockMinPx
     ) {
       state.axis = 'horizontal';
       state.rawX = candX;
@@ -410,12 +419,24 @@ export function stepSwipeWheel(
     if (input.isCardFlipped) {
       const side: 'left' | 'right' = state.rawX < 0 ? 'left' : 'right';
       const absRaw = Math.abs(state.rawX);
-      if (absRaw >= SWIPE_COMMIT_THRESHOLD_PX) {
+      const sameDirVelocity =
+        Math.sign(state.rawX) !== 0 && Math.sign(state.rawX) === Math.sign(state.velocityX);
+      const reachedCommit = absRaw >= SWIPE_COMMIT_THRESHOLD_PX;
+      // Fire early while fingers are still contacting the trackpad on a fast flick so macOS
+      // Taptic Engine delivers all pulses before finger-lift suppression kicks in.
+      const reachedFastFlick =
+        absRaw >= SWIPE_FLICK_MIN_DISTANCE_PX &&
+        sameDirVelocity &&
+        Math.abs(state.velocityX) >= SWIPE_FLICK_MIN_VELOCITY_PX_MS;
+      if (reachedCommit || reachedFastFlick) {
         if (state.hapticFiredForSide !== side) {
           state.hapticFiredForSide = side;
           hapticPattern = 'strong';
         }
-      } else if (absRaw < SWIPE_COMMIT_THRESHOLD_PX * SWIPE_HAPTIC_HYSTERESIS_RATIO) {
+      } else if (
+        absRaw < SWIPE_COMMIT_THRESHOLD_PX * SWIPE_HAPTIC_HYSTERESIS_RATIO &&
+        !sameDirVelocity
+      ) {
         state.hapticFiredForSide = null;
       }
     }
@@ -428,12 +449,19 @@ export function stepSwipeWheel(
       state.velocityY = 0;
     }
     state.lastEventTs = input.timestampMs;
-    if (state.rawY >= PULL_FLIP_THRESHOLD_PX) {
+    const reachedPullCommit = state.rawY >= PULL_FLIP_THRESHOLD_PX;
+    const reachedPullFlick =
+      state.rawY >= PULL_FLIP_FLICK_MIN_DISTANCE_PX &&
+      state.velocityY >= PULL_FLIP_FLICK_MIN_VELOCITY_PX_MS;
+    if (reachedPullCommit || reachedPullFlick) {
       if (state.hapticFiredForSide !== 'pull') {
         state.hapticFiredForSide = 'pull';
         hapticPattern = 'firm';
       }
-    } else if (state.rawY < PULL_FLIP_THRESHOLD_PX * SWIPE_HAPTIC_HYSTERESIS_RATIO) {
+    } else if (
+      state.rawY < PULL_FLIP_THRESHOLD_PX * SWIPE_HAPTIC_HYSTERESIS_RATIO &&
+      state.velocityY <= 0
+    ) {
       state.hapticFiredForSide = null;
     }
   }
@@ -505,7 +533,7 @@ export function stepSwipeRelease(
         state.cooldownUntilTs = timestampMs + 180;
       }
       state.commitGuardUntilTs = Math.max(state.commitGuardUntilTs, timestampMs + 140);
-      return { kind: 'flip', pose, hapticPattern: prevHapticSide === 'pull' ? null : 'firm' };
+      return { kind: 'flip', pose, hapticPattern: prevHapticSide === 'pull' ? null : 'generic' };
     }
     return { kind: 'spring', pose };
   }
@@ -542,7 +570,7 @@ export function stepSwipeRelease(
       dir,
       pose,
       velocityX: vx,
-      hapticPattern: prevHapticSide === dir ? null : 'strong',
+      hapticPattern: prevHapticSide === dir ? null : 'generic',
     };
   }
 
@@ -619,6 +647,15 @@ export function stepNativeWheelPhase(
   }
 
   return { kind: 'none', pose: computeDragVisuals(state, isCardFlipped) };
+}
+
+export function noteBlockedWheelInertia(
+  state: SwipeGestureState,
+  timestampMs: number
+): void {
+  if (state.nativeDeviceIsMouse) return;
+  state.lastWheelSeenTs = Math.max(state.lastWheelSeenTs, timestampMs);
+  state.momentumLocked = true;
 }
 
 export function resetSwipeForCardChange(

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DeckItem, DeckLimitScope, DeckOptionsData } from '../../bridge/pycmd';
+import { DeckItem, DeckLimitScope, DeckOptionsData, isAnkiNativeEnv } from '../../bridge/pycmd';
 import { usePresence } from '../../hooks/usePresence';
 import { translate } from '../../i18n/translations';
 import { appActions, setAppState, useAppStore } from '../../stores/useAppStore';
@@ -20,6 +20,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
+  CustomStudyIcon,
   PlayTriangleIcon,
 } from '../common/Icons';
 
@@ -36,6 +37,7 @@ export const DecksView: React.FC = () => {
     isInitialSyncing,
     syncing,
     syncJustFinished,
+    syncRevealCards,
   } = useAppStore();
   const t = (key: any, params?: Record<string, string | number>) =>
     translate(resolvedLang, key, params);
@@ -48,6 +50,7 @@ export const DecksView: React.FC = () => {
   const [renamingDeckId, setRenamingDeckId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [deletingDeckId, setDeletingDeckId] = useState<string | null>(null);
+  const [suspendingDeckId, setSuspendingDeckId] = useState<string | null>(null);
 
   // Deck Options / FSRS Preset Configuration Modal State
   const [editingOptionsDeck, setEditingOptionsDeck] = useState<DeckItem | null>(null);
@@ -406,10 +409,7 @@ export const DecksView: React.FC = () => {
             onClick={() => appActions.openCustomStudyModal('mistakes')}
             className="btn-secondary !h-10 !px-4 flex items-center gap-1.5"
           >
-            <svg className="w-3.5 h-3.5 text-[var(--brand-text)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="10" />
-              <circle cx="12" cy="12" r="4" />
-            </svg>
+            <CustomStudyIcon className="w-3.5 h-3.5 text-[var(--brand-text)]" strokeWidth={2.1} />
             <span>{t('customStudyEntryBtn')}</span>
           </button>
 
@@ -557,15 +557,25 @@ export const DecksView: React.FC = () => {
               </div>
             ))
           ) : (
-            visibleDecks.map((deck) => {
+            visibleDecks.map((deck, idx) => {
               const hasChildren =
                 deck.childrenCount > 0 ||
                 decks.some((c) => c.parentId === deck.id || c.fullName.startsWith(`${deck.fullName}::`));
               const isCollapsed = collapsedDeckIds.includes(deck.id);
               const isRenaming = renamingDeckId === deck.id;
               const isConfirmingDelete = deletingDeckId === deck.id;
+              const isConfirmingSuspend = suspendingDeckId === deck.id;
+              const activeCardsCount =
+                typeof deck.activeCards === 'number' ? deck.activeCards : deck.totalCards;
+              const suspendedCardsCount = Math.max(0, deck.totalCards - activeCardsCount);
+              const isAllSuspended = deck.totalCards > 0 && suspendedCardsCount >= deck.totalCards;
+              const isPartiallySuspended = suspendedCardsCount > 0 && activeCardsCount > 0;
               const opts = deck.options;
-              const canReorder = (siblingCountMap.get(deck.id) ?? 0) > 1 && !isRenaming && !isConfirmingDelete;
+              const canReorder =
+                (siblingCountMap.get(deck.id) ?? 0) > 1 &&
+                !isRenaming &&
+                !isConfirmingDelete &&
+                !isConfirmingSuspend;
               const isDraggedSubtree = Boolean(dragUi?.active && dragUi.subtreeIds.has(deck.id));
               const isDropBefore = Boolean(
                 visualDropIndicator?.rowId === deck.id && visualDropIndicator.position === 'before'
@@ -580,7 +590,7 @@ export const DecksView: React.FC = () => {
                   data-deck-row-id={deck.id}
                   className={`group relative px-6 py-4 grid grid-cols-12 items-center transition-colors ${
                     isDark ? 'hover:bg-white/[0.03]' : 'hover:bg-[#F9F9FC]'
-                  } ${syncJustFinished ? 'animate-sync-reveal delay-stagger-1' : ''} ${
+                  } ${syncRevealCards ? 'animate-sync-reveal delay-stagger-1' : ''} ${
                     isDraggedSubtree ? 'deck-row-dragging' : ''
                   } ${isDropBefore ? 'deck-drop-before' : ''} ${isDropAfter ? 'deck-drop-after' : ''}`}
                 >
@@ -678,9 +688,17 @@ export const DecksView: React.FC = () => {
                               {t('subdeckBadge')}
                             </span>
                           )}
+                          {isAllSuspended && (
+                            <span className="px-2 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[var(--text-secondary)] text-[10px] font-medium shrink-0">
+                              {t('statusSuspended')}
+                            </span>
+                          )}
                         </div>
                         <div className={`text-[11px] ${subText} truncate`}>
                           {deck.totalCards} {t('cardsUnit')} · {t('masteryLabel')} {deck.mastery}%
+                          {isPartiallySuspended
+                            ? ` · ${t('deckSuspendedCountMeta', { n: suspendedCardsCount })}`
+                            : ''}
                         </div>
                       </div>
                     )}
@@ -724,6 +742,7 @@ export const DecksView: React.FC = () => {
                     {isConfirmingDelete ? (
                       <div className="flex items-center gap-1.5 animate-in fade-in duration-150">
                         <button
+                          type="button"
                           onClick={() => {
                             appActions.deleteDeck(deck.id);
                             setDeletingDeckId(null);
@@ -733,15 +752,78 @@ export const DecksView: React.FC = () => {
                           {t('confirm')}
                         </button>
                         <button
+                          type="button"
                           onClick={() => setDeletingDeckId(null)}
                           className="btn-secondary !h-8 !px-2.5 !text-[12px]"
                         >
                           {t('cancel')}
                         </button>
                       </div>
+                    ) : isConfirmingSuspend ? (
+                      <div className="flex items-center gap-1.5 flex-wrap justify-end animate-in fade-in duration-150">
+                        {(isAllSuspended || isPartiallySuspended) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void appActions.setDeckSuspended(deck.id, false);
+                              setSuspendingDeckId(null);
+                            }}
+                            className="btn-primary !h-8 !px-2.5 !text-[11.5px]"
+                          >
+                            {t('deckConfirmUnsuspendAll', { n: suspendedCardsCount })}
+                          </button>
+                        )}
+                        {!isAllSuspended && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void appActions.setDeckSuspended(deck.id, true);
+                              setSuspendingDeckId(null);
+                            }}
+                            className="btn-secondary !h-8 !px-2.5 !text-[11.5px]"
+                          >
+                            {t('deckConfirmSuspendAll', { n: activeCardsCount })}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSuspendingDeckId(null)}
+                          className="btn-ghost !h-8 !px-2 !text-[11.5px]"
+                        >
+                          {t('cancel')}
+                        </button>
+                      </div>
                     ) : (
                       <>
-                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150">
+                        <div className="deck-row-actions flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150">
+                          {deck.totalCards > 0 && (
+                            <Tooltip
+                              variant="compact"
+                              content={
+                                isAllSuspended
+                                  ? t('deckActionUnsuspendTooltip')
+                                  : isPartiallySuspended
+                                  ? t('deckActionSuspendToggleTooltip')
+                                  : t('deckActionSuspendTooltip')
+                              }
+                            >
+                              <button
+                                type="button"
+                                data-guide-anchor={idx === 0 ? 'decks.firstRow.suspend' : undefined}
+                                onClick={() => {
+                                  setDeletingDeckId(null);
+                                  setSuspendingDeckId(deck.id);
+                                }}
+                                className="btn-ghost !border !border-black/10 dark:!border-white/10 !h-8 !px-2.5 !text-[11px]"
+                              >
+                                {isAllSuspended
+                                  ? t('batchUnsuspend')
+                                  : isPartiallySuspended
+                                  ? t('deckActionSuspendToggle')
+                                  : t('batchSuspend')}
+                              </button>
+                            </Tooltip>
+                          )}
                           <Tooltip variant="compact" content={t('customStudyEntryBtn')}>
                             <button
                               type="button"
@@ -763,6 +845,8 @@ export const DecksView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
+                              setDeletingDeckId(null);
+                              setSuspendingDeckId(null);
                               setRenamingDeckId(deck.id);
                               setRenameValue(deck.fullName);
                             }}
@@ -772,7 +856,10 @@ export const DecksView: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => setDeletingDeckId(deck.id)}
+                            onClick={() => {
+                              setSuspendingDeckId(null);
+                              setDeletingDeckId(deck.id);
+                            }}
                             className="btn-ghost !text-[var(--status-danger)] hover:!bg-[var(--status-danger-soft)] !h-8 !px-2 !text-[11px]"
                           >
                             {t('batchDelete')}
@@ -1121,24 +1208,56 @@ export const DecksView: React.FC = () => {
             </div>
 
             <footer
-              className={`px-6 py-4 border-t flex items-center justify-end gap-2.5 ${
+              className={`px-6 py-4 border-t flex items-center justify-between gap-2.5 ${
                 isDark ? 'border-[#2A2C36] bg-[#14151C]/60' : 'border-[#EFEFF4] bg-[#FAFAFC]'
               }`}
             >
-              <button
-                type="button"
-                onClick={() => setEditingOptionsDeck(null)}
-                className="btn-secondary !h-9 !px-4 !text-[12px]"
-              >
-                {t('cancel')}
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveDeckOptions}
-                className="btn-primary !h-9 !px-5 !text-[12px]"
-              >
-                {t('saveNickname')}
-              </button>
+              {isAnkiNativeEnv() ? (
+                <Tooltip variant="compact" content={t('openNativeDeckOptionsTip')} side="top">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetDeckId = activeOptionsDeck.id;
+                      setEditingOptionsDeck(null);
+                      void appActions.openNativeDialog('deck_options', { deckId: targetDeckId });
+                    }}
+                    className="group h-8 px-2 -ms-2 rounded-lg text-[12px] font-medium inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--brand-text)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
+                  >
+                    <span className="whitespace-nowrap">{t('openNativeDeckOptionsBtn')}</span>
+                    <svg
+                      className="w-3 h-3 opacity-60 group-hover:opacity-100 rtl:-scale-x-100 transition-opacity shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M7 17 17 7" />
+                      <path d="M7 7h10v10" />
+                    </svg>
+                  </button>
+                </Tooltip>
+              ) : (
+                <div />
+              )}
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setEditingOptionsDeck(null)}
+                  className="btn-secondary !h-9 !px-4 !text-[12px]"
+                >
+                  {t('cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveDeckOptions}
+                  className="btn-primary !h-9 !px-5 !text-[12px]"
+                >
+                  {t('saveNickname')}
+                </button>
+              </div>
             </footer>
           </div>
         </div>

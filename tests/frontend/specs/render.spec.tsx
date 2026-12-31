@@ -36,7 +36,15 @@ import {
 } from '../../../frontend/src/components/common/ThemeIllustrations';
 import { ACCENT_COLOR_LIST, defaultShowIllustrationsForAccent } from '../../../frontend/src/utils/themeTokens';
 import { translate } from '../../../frontend/src/i18n/translations';
-import { getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
+import { appActions, getAppState, setAppState } from '../../../frontend/src/stores/useAppStore';
+import {
+  resetReviewFeedbackAudioCache,
+  REVIEW_COMPLETE_SOUND_URL,
+  REVIEW_CORRECT_SOUND_URL,
+  REVIEW_FEEDBACK_AUDIO_VOLUME,
+  REVIEW_WRONG_SOUND_URL,
+  setReviewFeedbackAudioVolume,
+} from '../../../frontend/src/utils/reviewFeedbackAudio';
 import {
   ChartTooltipContent,
   ChartTooltipPortal,
@@ -355,6 +363,70 @@ test('open card editor modal renders ui-modal-backdrop without GPU backdrop-blur
   }
 });
 
+test('edit mode card editor displays actual noteTypeName instead of mislabeling as basic', () => {
+  const prevState = getAppState();
+  setAppState({
+    resolvedLang: 'zh-CN',
+    quickAddOpen: true,
+    editingCardData: {
+      id: '9001',
+      noteId: '9001',
+      deckId: '1',
+      deckName: 'Default',
+      notetypeId: '1795790002',
+      noteTypeName: 'Anki Studio Multiple Choice',
+      isCloze: false,
+      front: '村民 不懂不会 的对策',
+      back: '宣传教育引导',
+      meaning: '宣传教育引导',
+      frontHtml: '村民 不懂不会 的对策',
+      backHtml: '宣传教育引导',
+      fieldOrder: ['Question', 'Answer', 'Options', 'Explanation'],
+      fields: {
+        Question: '村民 不懂不会 的对策',
+        Answer: '宣传教育引导',
+        Options: '',
+        Explanation: '',
+      },
+      tags: [],
+      flags: 0,
+      suspended: false,
+      reps: 1,
+      lapses: 0,
+      intervalDays: 1,
+      stability: 1,
+      difficulty: 5,
+      lastReviewText: '',
+      reading: '',
+      etymology: '',
+      example: '',
+      extraHint: '',
+      fullDeckName: 'Default',
+      predictions: { again: '<10m', hard: '1d', good: '6d', easy: '10d' },
+      history: [],
+    } as any,
+  });
+
+  try {
+    const html = render(React.createElement(CardEditorModal));
+    ok(
+      html.includes('Anki Studio Multiple Choice'),
+      'edit mode header chip must display the card actual noteTypeName'
+    );
+    doesNotMatch(
+      html,
+      />基础问答卡</,
+      'edit mode header chip must not mislabel an MCQ note as 基础问答卡'
+    );
+  } finally {
+    setAppState({
+      resolvedLang: prevState.resolvedLang,
+      quickAddOpen: prevState.quickAddOpen,
+      editingCardData: prevState.editingCardData,
+    });
+  }
+});
+
 section('render · ThemeIllustrations (unified artworks)');
 
 test('indigo defaults illustrations on and renders zero illustration markup when showIllustrations=false', () => {
@@ -405,8 +477,8 @@ test('all 8 accent colors (including indigo when enabled) render valid accessibl
       const cornerHtml = render(React.createElement(ReviewerCornerDecor, { accentColor: accent, isDark, enabled: true }));
       ok(
         cornerHtml.includes('reviewer-corner-decor') &&
-          cornerHtml.includes('reviewer-corner-glyph--left') &&
-          cornerHtml.includes('reviewer-corner-glyph--right') &&
+          cornerHtml.includes('reviewer-corner-cel--left') &&
+          cornerHtml.includes('reviewer-corner-cel--right') &&
           cornerHtml.includes(`data-accent="${accent}"`) &&
           cornerHtml.includes('aria-hidden="true"') &&
           cornerHtml.includes(isDark ? 'opacity-45' : 'opacity-65') &&
@@ -552,9 +624,9 @@ test('showIllustrations=false suppresses all theme illustrations and appearance 
       'theme color swatches must not leak obsolete v1.6.0 per-theme illustration pack names'
     );
     ok(
-      modalHtml.includes('aria-label="Linear 靛蓝 · 净白默认画布"') &&
-        modalHtml.includes('aria-label="北欧青碧 · 清岚淡青和纸"'),
-      'theme color swatches should expose current color + paper canvas descriptions'
+      modalHtml.includes('aria-label="经典蓝"') &&
+        modalHtml.includes('aria-label="青瓷绿"'),
+      'theme color swatches should expose concise color names'
     );
   } finally {
     setAppState({
@@ -1180,10 +1252,104 @@ test('StatsView renders minimal headers, SVG retention spline, proportional bars
     ok(html.includes('<table') && html.includes('scope="col"') && html.includes('scope="row"'), 'True Retention breakdown must use an accessible semantic table');
     ok(html.includes('dashboard-surface') && html.includes('max-w-[1440px]'), 'StatsView must share Dashboard surface & max-width shell');
     ok(
+      html.includes('stats-overview-shell') &&
+        html.includes('stats-kpi-grid') &&
+        (html.match(/<article[^>]*stats-kpi-card/g) || []).length === 4,
+      'StatsView overview must render 4 semantic <article> KPI cards for all-decks scope inside container-queried bento grid'
+    );
+    ok(
+      html.includes('stats-kpi-meter') && html.includes('group/tip'),
+      'StatsView overview must render micro meters and inline header insight tip when suspended backlog exists'
+    );
+    ok(
+      html.includes('opacity-55 hover:opacity-100') && html.includes('aria-label="关闭"'),
+      'StatsView inline insight tip dismiss button must stay subtly visible and keep accessible label'
+    );
+    doesNotMatch(html, /\btitle="/, 'StatsView must never emit native HTML title= attributes');
+    doesNotMatch(html, /#8E8E93/i, 'StatsView must use semantic --text-secondary rather than hardcoded #8E8E93');
+    ok(
       html.includes('>5天后<') && html.includes('>11周前<') && html.includes('>本周<'),
       'X-axis day/week ticks must be localized to active language',
     );
     doesNotMatch(html, />\+\d+d<|>-\d+w</, 'X-axis ticks must not hardcode English d/w units in zh-CN');
+    ok(
+      html.includes('stats-period-fieldset') &&
+        html.includes('settings-segmented-bar stats-period-bar') &&
+        html.includes('type="radio"') &&
+        html.includes('近 7 天') &&
+        html.includes('近 30 天') &&
+        html.includes('近 90 天') &&
+        html.includes('>全部<'),
+      'StatsView header must render semantic fieldset radio segmented control for the 4 period options',
+    );
+    ok(
+      html.includes('<figure') &&
+        html.includes('<figcaption class="sr-only">') &&
+        html.includes('tabindex="0"') &&
+        html.includes('tabindex="-1"') &&
+        html.includes('stats-chart-card') &&
+        html.includes('selectable-text') &&
+        html.includes('stats-maturity-unseen') &&
+        html.includes('stats-golden-dot') &&
+        html.includes('stats-kpi-pill--neutral') &&
+        html.includes('stats-kpi-pill--warning'),
+      'StatsView must include audit upgrades: figure/sr-only captions, roving tabindex, container query cards, selectable-text, diagonal unseen segment, golden hour dot, and semantic retention/scope pills',
+    );
+    ok(
+      !html.includes('牌组健康度对比'),
+      'Deck Health Comparison Table must stay hidden when fewer than 2 decks are returned',
+    );
+
+    // Verify Deck Health Comparison Table renders in all-decks scope when >= 2 decks exist, and hides in single-deck scope
+    setAppState({
+      statsDeckId: 'all',
+      statsPeriod: '30d',
+      advancedStats: {
+        ...getAppState().advancedStats,
+        deckComparison: [
+          {
+            deckId: '10',
+            deckName: 'English',
+            totalCards: 420,
+            matureCards: 210,
+            maturePct: 50,
+            periodReviews: 320,
+            trueRetention: { pass: 270, total: 300, rate: 90.0 },
+            desiredRetention: 90,
+            againRate: 8.5,
+            dueNext7d: 45,
+          },
+          {
+            deckId: '20',
+            deckName: 'Math',
+            totalCards: 180,
+            matureCards: 60,
+            maturePct: 33.3,
+            periodReviews: 120,
+            trueRetention: { pass: 78, total: 100, rate: 78.0 },
+            desiredRetention: 90,
+            againRate: 21.5,
+            dueNext7d: 28,
+          },
+        ],
+      },
+    });
+    const compareHtml = render(React.createElement(StatsView));
+    ok(
+      compareHtml.includes('牌组健康度对比') &&
+        compareHtml.includes('English') &&
+        compareHtml.includes('Math') &&
+        compareHtml.includes('90.0%') &&
+        compareHtml.includes('78.0%'),
+      'Deck Health Comparison Table must render top-level decks and retention metrics in all-decks scope',
+    );
+
+    setAppState({ statsDeckId: '10' });
+    const singleDeckHtml = render(React.createElement(StatsView));
+    ok(
+      !singleDeckHtml.includes('牌组健康度对比'),
+      'Deck Health Comparison Table must hide in single-deck scope',
+    );
   } finally {
     setAppState({
       resolvedLang: prev.resolvedLang,
@@ -1192,10 +1358,350 @@ test('StatsView renders minimal headers, SVG retention spline, proportional bars
       isInitialSyncing: prev.isInitialSyncing,
       syncing: prev.syncing,
       syncJustFinished: prev.syncJustFinished,
+      statsDeckId: prev.statsDeckId,
+      statsPeriod: prev.statsPeriod,
       dashboard: prev.dashboard,
       advancedStats: prev.advancedStats,
     });
   }
 });
+
+test('showReviewRatingToast preference controls post-rating toast in normal review while Zen Mode stays silent', () => {
+  const prev = getAppState();
+  const prevWindow = (globalThis as any).window;
+  const sampleCards = [
+    {
+      id: '9001',
+      noteId: '9001',
+      deckId: '1',
+      deckName: 'Test Deck',
+      fullDeckName: 'Test Deck',
+      front: 'Q1',
+      reading: '',
+      meaning: 'A1',
+      etymology: '',
+      example: '',
+      extraHint: '',
+      frontHtml: 'Q1',
+      backHtml: 'A1',
+      fields: { Front: 'Q1', Back: 'A1' },
+      tags: [],
+      reps: 1,
+      lapses: 0,
+      intervalDays: 1,
+      stability: 1,
+      difficulty: 5,
+      lastReviewText: '',
+      suspended: false,
+      flags: 0,
+      predictions: { again: '1m', hard: '6m', good: '10m', easy: '4d' },
+      history: [],
+    },
+    {
+      id: '9002',
+      noteId: '9002',
+      deckId: '1',
+      deckName: 'Test Deck',
+      fullDeckName: 'Test Deck',
+      front: 'Q2',
+      reading: '',
+      meaning: 'A2',
+      etymology: '',
+      example: '',
+      extraHint: '',
+      frontHtml: 'Q2',
+      backHtml: 'A2',
+      fields: { Front: 'Q2', Back: 'A2' },
+      tags: [],
+      reps: 1,
+      lapses: 0,
+      intervalDays: 1,
+      stability: 1,
+      difficulty: 5,
+      lastReviewText: '',
+      suspended: false,
+      flags: 0,
+      predictions: { again: '1m', hard: '6m', good: '10m', easy: '4d' },
+      history: [],
+    },
+  ];
+
+  try {
+    (globalThis as any).window = undefined;
+    setAppState({
+      resolvedLang: 'zh-CN',
+      settingsOpen: true,
+      settingsInitialTab: 'answer',
+      showReviewRatingToast: true,
+      toastMessage: null,
+      zenMode: false,
+      inReviewMode: true,
+      isSessionComplete: false,
+      isPreviewSession: false,
+      reviewQueue: sampleCards,
+      currentCardIndex: 0,
+      isCardFlipped: true,
+    });
+
+    const settingsHtml = render(React.createElement(SettingsModal));
+    ok(settingsHtml.includes('评分后显示提示'), 'Answer settings tab should render showReviewRatingToast toggle');
+    ok(
+      settingsHtml.includes('评分后在顶部显示评分与预计间隔'),
+      'zh-CN description should be mode-agnostic for binary and four-button modes'
+    );
+
+    void appActions.answerCurrentCard(3);
+    ok(
+      typeof getAppState().toastMessage === 'string' && getAppState().toastMessage!.includes('10m'),
+      'grading with showReviewRatingToast=true should display interval toast'
+    );
+
+    setAppState({
+      showReviewRatingToast: false,
+      toastMessage: null,
+      reviewQueue: sampleCards,
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+
+    void appActions.answerCurrentCard(3);
+    equal(getAppState().toastMessage, null, 'grading with showReviewRatingToast=false must suppress rating toast');
+    equal(getAppState().currentCardIndex, 1, 'grading must still advance to next card when toast is hidden');
+
+    setAppState({
+      showReviewRatingToast: true,
+      zenMode: true,
+      toastMessage: null,
+      reviewQueue: sampleCards,
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+
+    void appActions.answerCurrentCard(3);
+    equal(getAppState().toastMessage, null, 'Zen Mode must remain silent even when showReviewRatingToast=true');
+  } finally {
+    (globalThis as any).window = prevWindow;
+    setAppState({
+      resolvedLang: prev.resolvedLang,
+      settingsOpen: prev.settingsOpen,
+      settingsInitialTab: prev.settingsInitialTab,
+      showReviewRatingToast: prev.showReviewRatingToast,
+      toastMessage: prev.toastMessage,
+      zenMode: prev.zenMode,
+      inReviewMode: prev.inReviewMode,
+      isSessionComplete: prev.isSessionComplete,
+      isPreviewSession: prev.isPreviewSession,
+      reviewQueue: prev.reviewQueue,
+      currentCardIndex: prev.currentCardIndex,
+      isCardFlipped: prev.isCardFlipped,
+      undoStack: prev.undoStack,
+      sessionStudiedCount: prev.sessionStudiedCount,
+      sessionCorrectCount: prev.sessionCorrectCount,
+    });
+  }
+});
+
+test('reviewFeedbackSound plays bundled WAV samples on normal card grading, skips built-in MCQ double-chime, and stays silent in Zen Mode', () => {
+  const prev = getAppState();
+  const prevWindow = (globalThis as any).window;
+  const playedUrls: string[] = [];
+  const playedVolumes: number[] = [];
+
+  class FakeAudio {
+    src: string;
+    preload = 'auto';
+    volume = 1;
+    currentTime = 0;
+    constructor(src: string) {
+      this.src = src;
+    }
+    pause() {}
+    play() {
+      playedUrls.push(this.src);
+      playedVolumes.push(this.volume);
+      return Promise.resolve();
+    }
+  }
+
+  const makeCard = (id: string, withMcq = false) =>
+    ({
+      id,
+      noteId: id,
+      deckId: '1',
+      deckName: 'Test Deck',
+      fullDeckName: 'Test Deck',
+      front: `Q-${id}`,
+      reading: '',
+      meaning: `A-${id}`,
+      etymology: '',
+      example: '',
+      extraHint: '',
+      frontHtml: `Q-${id}`,
+      backHtml: `A-${id}`,
+      fields: { Front: `Q-${id}`, Back: `A-${id}` },
+      tags: [],
+      reps: 1,
+      lapses: 0,
+      intervalDays: 1,
+      stability: 1,
+      difficulty: 5,
+      lastReviewText: '',
+      suspended: false,
+      flags: 0,
+      predictions: { again: '1m', hard: '6m', good: '10m', easy: '4d' },
+      history: [],
+      ...(withMcq
+        ? {
+            mcq: {
+              mode: 'single' as const,
+              questionHtml: 'Q',
+              options: [
+                { key: 'A', labelHtml: 'Opt A' },
+                { key: 'B', labelHtml: 'Opt B' },
+              ],
+              correctKeys: ['A'],
+              explanationHtml: '',
+            },
+          }
+        : {}),
+    }) as any;
+
+  try {
+    resetReviewFeedbackAudioCache();
+    (globalThis as any).window = { Audio: FakeAudio };
+
+    // 1. Normal card + reviewFeedbackSound=true + ease=3 (correct) -> review-correct.wav
+    playedUrls.length = 0;
+    setAppState({
+      reviewFeedbackSound: true,
+      zenMode: false,
+      inReviewMode: true,
+      isSessionComplete: false,
+      isPreviewSession: false,
+      reviewQueue: [makeCard('9101'), makeCard('9102')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedUrls.length, 1, 'grading remembered should trigger one audio play');
+    equal(playedUrls[0], REVIEW_CORRECT_SOUND_URL, 'grading remembered should play review-correct.wav');
+    equal(playedVolumes[0], REVIEW_FEEDBACK_AUDIO_VOLUME, 'feedback audio volume should be 0.51 (60% of 0.85)');
+
+    // 2. Normal card + reviewFeedbackSound=true + ease=1 (wrong/again) -> review-wrong.wav
+    playedUrls.length = 0;
+    setAppState({
+      reviewQueue: [makeCard('9103'), makeCard('9104')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(1);
+    equal(playedUrls.length, 1, 'grading again should trigger one audio play');
+    equal(playedUrls[0], REVIEW_WRONG_SOUND_URL, 'grading again should play review-wrong.wav');
+
+    // 3. Normal card + reviewFeedbackSound=false -> silent
+    playedUrls.length = 0;
+    setAppState({
+      reviewFeedbackSound: false,
+      reviewQueue: [makeCard('9105'), makeCard('9106')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedUrls.length, 0, 'grading with reviewFeedbackSound=false must stay silent');
+
+    // 4. Zen Mode + reviewFeedbackSound=true -> reviewFeedbackAudio must stay silent
+    playedUrls.length = 0;
+    setAppState({
+      reviewFeedbackSound: true,
+      zenMode: true,
+      zenSoundEnabled: false,
+      reviewQueue: [makeCard('9107'), makeCard('9108')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedUrls.length, 0, 'Zen Mode must never play reviewFeedbackSound');
+
+    // 5. Built-in MCQ card (not last) + reviewFeedbackSound=true -> answerCurrentCard must not double-chime
+    playedUrls.length = 0;
+    setAppState({
+      reviewFeedbackSound: true,
+      zenMode: false,
+      reviewQueue: [makeCard('9109', true), makeCard('9110')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedUrls.length, 0, 'built-in MCQ card must not double-chime during answerCurrentCard');
+
+    // 6. Final card completing deck -> plays review-complete.mp3 fanfare instead of normal chime
+    playedUrls.length = 0;
+    setAppState({
+      reviewFeedbackSound: true,
+      zenMode: false,
+      reviewQueue: [makeCard('9111')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+      isPreviewSession: true,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(getAppState().isSessionComplete, true, 'grading final card should complete session');
+    equal(playedUrls.length, 1, 'completing deck should trigger one completion fanfare');
+    equal(playedUrls[0], REVIEW_COMPLETE_SOUND_URL, 'completing deck should play review-complete.mp3');
+
+    // 7. Dynamic feedback volume scaling: 100% -> 0.85, 0% -> silent
+    playedUrls.length = 0;
+    playedVolumes.length = 0;
+    setReviewFeedbackAudioVolume(100);
+    setAppState({
+      reviewFeedbackSound: true,
+      zenMode: false,
+      reviewQueue: [makeCard('9112'), makeCard('9113')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedVolumes[0], 0.85, '100% feedback volume should restore 0.85 max gain');
+
+    playedUrls.length = 0;
+    setReviewFeedbackAudioVolume(0);
+    setAppState({
+      reviewQueue: [makeCard('9114'), makeCard('9115')],
+      currentCardIndex: 0,
+      isCardFlipped: true,
+      isSessionComplete: false,
+    });
+    void appActions.answerCurrentCard(3);
+    equal(playedUrls.length, 0, '0% feedback volume should stay silent');
+  } finally {
+    resetReviewFeedbackAudioCache();
+    (globalThis as any).window = prevWindow;
+    setAppState({
+      reviewFeedbackSound: prev.reviewFeedbackSound,
+      zenMode: prev.zenMode,
+      zenSoundEnabled: prev.zenSoundEnabled,
+      inReviewMode: prev.inReviewMode,
+      isSessionComplete: prev.isSessionComplete,
+      isPreviewSession: prev.isPreviewSession,
+      reviewQueue: prev.reviewQueue,
+      currentCardIndex: prev.currentCardIndex,
+      isCardFlipped: prev.isCardFlipped,
+      undoStack: prev.undoStack,
+      sessionStudiedCount: prev.sessionStudiedCount,
+      sessionCorrectCount: prev.sessionCorrectCount,
+      toastMessage: prev.toastMessage,
+    });
+  }
+});
+
+
 
 

@@ -30,11 +30,29 @@ test('sanitizeClientCardHtml blocks slash handlers, > inside attrs, iframe srcdo
   ok(clean.includes('src="data:image/png;base64,iVBORw0KGgo="'), 'keeps safe raster data URI');
 
   const mathPreserved = renderMathAndRichHtml(
-    '<style>.anki-native-card .x{color:red}</style>\\( a < b \\)<img src="x"/onerror="alert(1)">'
+    '<style>.dark .anki-native-card{background:transparent}.anki-native-card .x{color:red}</style>\\( a < b \\)<img src="x"/onerror="alert(1)">'
   );
   doesNotMatch(mathPreserved.toLowerCase(), /onerror/);
+  ok(mathPreserved.includes('.dark .anki-native-card{background:transparent}'), 'preserves dark-aware card preamble');
   ok(mathPreserved.includes('.anki-native-card .x{color:red}'), 'preserves scoped card styles');
   ok(mathPreserved.includes('&lt;'), 'preserves LaTeX inequality inside math span');
+
+  // Issue #20: preserve safe desktop app backlinks on <a href>, while blocking on <img src> and blocking dangerous schemes
+  const backlinks =
+    '<a href="obsidian://open?vault=default&amp;file=Example.md" class="obsidian-link">Obsidian</a>' +
+    '<a href="zotero://select/library/items/123">Zotero</a>' +
+    '<a href="ms-msdt:/id/PCWDiagnostic">Bad</a>' +
+    '<img src="obsidian://open?vault=default&file=Example.md">';
+  const cleanBacklinks = sanitizeClientCardHtml(backlinks);
+  ok(
+    cleanBacklinks.includes('href="obsidian://open?vault=default&amp;file=Example.md"'),
+    'preserves obsidian:// backlink href on anchor'
+  );
+  ok(
+    cleanBacklinks.includes('href="zotero://select/library/items/123"'),
+    'preserves zotero:// backlink href on anchor'
+  );
+  doesNotMatch(cleanBacklinks.toLowerCase(), /ms-msdt:|src="obsidian:/);
 });
 
 section('Audit Fixes · Library Selection Reset on Filter Change');

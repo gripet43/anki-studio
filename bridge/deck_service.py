@@ -19,8 +19,9 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from .day_rollover import logical_today, read_day_timing, refresh_scheduler_if_needed
+from .easy_days import summarize_collection_easy_days
 from .media_utils import get_media_base_url, get_media_dir, get_media_http_base_url
-from .profile_config import resolve_custom_avatar
+from .profile_config import resolve_custom_avatar, resolve_profile_key
 from .vacation_service import effective_frozen_dates, inspect_pending_limit_restore
 
 
@@ -315,14 +316,16 @@ class DeckService:
 
     @classmethod
     def _resolve_compat_mode(cls, cfg: Dict[str, Any]) -> bool:
-        """Resolves global native-parity sandbox compatibility mode.
+        """Resolves global sandbox compatibility mode (aligned with Studio Cards §5.5).
 
-        Explicit ``card_render_mode`` (`"native"` | `"minimal"`) is authoritative so users who
-        opt out into minimal Studio typography stay opted out across restarts; legacy configs saved
-        before ``card_render_mode`` existed smoothly upgrade to native-parity rendering (`True`).
+        Track A (Default Mode, ``False``) is the default for all new and upgraded users via a
+        one-time ``render_mode_v2_migrated`` transition; once migrated (or explicitly toggled),
+        the user's manual choice is permanently respected.
         """
         if not isinstance(cfg, dict):
-            return True
+            return False
+        if not cls._coerce_bool(cfg.get("render_mode_v2_migrated"), False):
+            return False
         raw_mode = str(cfg.get("card_render_mode") or "").strip().lower()
         if raw_mode == "minimal":
             return False
@@ -330,9 +333,7 @@ class DeckService:
             return True
         if cls._coerce_bool(cfg.get("compat_mode"), False):
             return True
-        if [str(x).strip() for x in (cfg.get("sandbox_notetype_ids") or []) if str(x).strip()]:
-            return True
-        return True
+        return False
 
     @classmethod
     def _normalize_review_audio_prefs(cls, cfg: Dict[str, Any]) -> Tuple[bool, bool]:
@@ -343,6 +344,21 @@ class DeckService:
             cls._coerce_bool(cfg.get("auto_play_front_audio"), False),
             cls._coerce_bool(cfg.get("auto_play_back_audio"), True),
         )
+
+    @classmethod
+    def _normalize_audio_volume_prefs(cls, cfg: Dict[str, Any]) -> Tuple[int, int]:
+        """Normalizes card audio volume (0-100, default 100) and feedback sound volume (0-100, default 60)."""
+        if not isinstance(cfg, dict):
+            return 100, 60
+        try:
+            card_vol = int(round(float(cfg.get("card_audio_volume", 100))))
+        except (TypeError, ValueError):
+            card_vol = 100
+        try:
+            fb_vol = int(round(float(cfg.get("review_feedback_sound_volume", 60))))
+        except (TypeError, ValueError):
+            fb_vol = 60
+        return max(0, min(100, card_vol)), max(0, min(100, fb_vol))
 
     @classmethod
     def _normalize_zen_audio_prefs(cls, cfg: Dict[str, Any]) -> Tuple[bool, float, float, str]:
@@ -364,6 +380,15 @@ class DeckService:
         scene = raw_scene if raw_scene in ("silent", "rain", "wind", "warmth") else "silent"
         return sound_enabled, sfx_vol, amb_vol, scene
 
+    @classmethod
+    def _normalize_mcq_prefs(cls, cfg: Dict[str, Any]) -> Tuple[bool, bool]:
+        """Normalizes MCQ option shuffle (default ON) and review feedback sound (default OFF)."""
+        if not isinstance(cfg, dict):
+            return True, False
+        shuffle_opts = cls._coerce_bool(cfg.get("mcq_shuffle_options"), True)
+        feedback_sound = cls._coerce_bool(cfg.get("review_feedback_sound"), False)
+        return shuffle_opts, feedback_sound
+
     @staticmethod
     def _normalize_review_display_prefs(cfg: Dict[str, Any]) -> Tuple[str, int]:
         """Normalizes and clamps review stage width and content scale preferences."""
@@ -375,8 +400,85 @@ class DeckService:
             raw_scale = int(cfg.get("review_content_scale", 100))
         except (TypeError, ValueError):
             raw_scale = 100
-        review_content_scale = raw_scale if raw_scale in (90, 100, 115, 130, 150) else 100
+        review_content_scale = raw_scale if raw_scale in (70, 80, 90, 100, 115, 130, 150) else 100
         return review_stage_width, review_content_scale
+
+    TYPOGRAPHY_COL_CONFIG_KEY = "studio_typography_prefs_v1"
+    VALID_FONT_FAMILIES = ("default", "sans", "serif", "mono")
+    VALID_LINE_HEIGHTS = ("compact", "normal", "relaxed")
+    VALID_TEXT_ALIGNS = ("auto", "left", "center")
+    VALID_CARD_PAPER_STYLES = ("note", "cotton", "grid", "clean")
+
+    @classmethod
+    def _normalize_card_paper_style(cls, cfg: Any) -> str:
+        """Normalizes review card paper surface style (default 'note')."""
+        cfg_dict = cfg if isinstance(cfg, dict) else {}
+        raw = str(cfg_dict.get("review_card_paper_style") or "note").strip().lower()
+        return raw if raw in cls.VALID_CARD_PAPER_STYLES else "note"
+
+    @classmethod
+    def _normalize_review_typography_prefs(
+        cls, cfg: Dict[str, Any], col: Any = None
+    ) -> Tuple[str, str, str]:
+        """Normalizes typography preferences and merges newer cross-device col.config values."""
+        cfg_dict = cfg if isinstance(cfg, dict) else {}
+        raw_ff = str(cfg_dict.get("review_font_family") or "default").strip().lower()
+        raw_lh = str(cfg_dict.get("review_line_height") or "normal").strip().lower()
+        raw_ta = str(cfg_dict.get("review_text_align") or "auto").strip().lower()
+        ff = raw_ff if raw_ff in cls.VALID_FONT_FAMILIES else "default"
+        lh = raw_lh if raw_lh in cls.VALID_LINE_HEIGHTS else "normal"
+        ta = raw_ta if raw_ta in cls.VALID_TEXT_ALIGNS else "auto"
+        try:
+            local_ts = int(cfg_dict.get("review_typography_updated_at") or 0)
+        except (TypeError, ValueError):
+            local_ts = 0
+
+        if col is not None and hasattr(col, "get_config"):
+            try:
+                synced = col.get_config(cls.TYPOGRAPHY_COL_CONFIG_KEY, None)
+                if isinstance(synced, dict):
+                    try:
+                        remote_ts = int(synced.get("updatedAt") or 0)
+                    except (TypeError, ValueError):
+                        remote_ts = 0
+                    if remote_ts >= local_ts:
+                        r_ff = str(synced.get("fontFamily") or "").strip().lower()
+                        r_lh = str(synced.get("lineHeight") or "").strip().lower()
+                        r_ta = str(synced.get("textAlign") or "").strip().lower()
+                        if r_ff in cls.VALID_FONT_FAMILIES:
+                            ff = r_ff
+                        if r_lh in cls.VALID_LINE_HEIGHTS:
+                            lh = r_lh
+                        if r_ta in cls.VALID_TEXT_ALIGNS:
+                            ta = r_ta
+            except Exception:
+                pass
+        return ff, lh, ta
+
+    @classmethod
+    def write_typography_to_col_config(
+        cls,
+        col: Any,
+        font_family: str,
+        line_height: str,
+        text_align: str,
+        updated_at_ms: int,
+    ) -> None:
+        """Persists cross-device typography preferences to col.config via official Anki API."""
+        if col is None or not hasattr(col, "set_config"):
+            return
+        try:
+            col.set_config(
+                cls.TYPOGRAPHY_COL_CONFIG_KEY,
+                {
+                    "fontFamily": font_family if font_family in cls.VALID_FONT_FAMILIES else "default",
+                    "lineHeight": line_height if line_height in cls.VALID_LINE_HEIGHTS else "normal",
+                    "textAlign": text_align if text_align in cls.VALID_TEXT_ALIGNS else "auto",
+                    "updatedAt": int(updated_at_ms),
+                },
+            )
+        except Exception:
+            pass
 
     @staticmethod
     def _normalize_review_dock_position(cfg: Dict[str, Any]) -> str:
@@ -388,17 +490,24 @@ class DeckService:
     def _resolve_review_swipe_gestures(
         cls, cfg: Dict[str, Any], platform: Optional[str] = None
     ) -> bool:
-        """Resolves trackpad swipe toggle: explicit bool wins; 'auto'/missing defaults ON on macOS and OFF on Windows/Linux."""
-        plat = str(platform if platform is not None else sys.platform).strip().lower()
-        platform_default = plat.startswith("darwin")
+        """Resolves trackpad swipe toggle.
+
+        - Missing / empty / ``"auto"``: platform-adaptive default
+          (``True`` on macOS, ``False`` on Windows/Linux).
+        - Explicit bool / bool-like string: user choice wins across all platforms.
+        """
+        plat = (platform if platform is not None else sys.platform).lower()
+        default_on = plat == "darwin"
         if not isinstance(cfg, dict):
-            return platform_default
+            return default_on
         raw = cfg.get("review_swipe_gestures")
         if raw is None:
-            return platform_default
-        if isinstance(raw, str) and raw.strip().lower() in ("", "auto"):
-            return platform_default
-        return cls._coerce_bool(raw, platform_default)
+            return default_on
+        if isinstance(raw, str):
+            cleaned = raw.strip().lower()
+            if cleaned in ("", "auto"):
+                return default_on
+        return cls._coerce_bool(raw, default_on)
 
     @staticmethod
     def _normalize_review_swipe_action(raw: Any, default: str = "again") -> str:
@@ -427,6 +536,65 @@ class DeckService:
         if not isinstance(cfg, dict):
             return ""
         return str(cfg.get("last_seen_whats_new_id") or "").strip()[:64]
+
+    @staticmethod
+    def _normalize_onboarding_id(cfg: Dict[str, Any]) -> str:
+        """Normalizes global First-Launch Onboarding state ID."""
+        if not isinstance(cfg, dict):
+            return ""
+        return str(cfg.get("onboarding_completed_id") or "").strip()[:64]
+
+    @classmethod
+    def _resolve_study_goal_hint_seen(cls, cfg: Dict[str, Any]) -> bool:
+        """Resolves per-profile one-time study countdown discovery hint state.
+
+        Automatically resolves to True when the profile already has any study goals
+        (including archived ones) so users who already know the feature are never nudged.
+        """
+        if not isinstance(cfg, dict):
+            return False
+        if cls._coerce_bool(cfg.get("study_goal_hint_seen"), False):
+            return True
+        return bool(cls.normalize_study_goals(cfg.get("study_goals")))
+
+    @classmethod
+    def _has_existing_studio_footprint(cls, cfg: Dict[str, Any]) -> bool:
+        """Returns True if the raw config carries trace of prior Anki Studio usage."""
+        if not isinstance(cfg, dict):
+            return False
+        if str(cfg.get("analytics_install_id") or "").strip():
+            return True
+        if str(cfg.get("last_seen_whats_new_id") or "").strip():
+            return True
+        marks = cfg.get("analytics_marks")
+        if isinstance(marks, dict) and len(marks) > 0:
+            return True
+        sp = cfg.get("support_prompt")
+        if isinstance(sp, dict) and (
+            int(sp.get("prompt_count") or 0) > 0
+            or int(sp.get("active_days") or 0) > 0
+            or int(sp.get("core_action_count") or 0) > 0
+            or str(sp.get("status") or "idle").strip().lower() != "idle"
+        ):
+            return True
+        ps = cfg.get("profile_states")
+        if isinstance(ps, dict) and len(ps) > 0:
+            return True
+        avatar = cfg.get("custom_avatar")
+        if isinstance(avatar, dict) and str(avatar.get("kind") or "").strip().lower() in ("preset", "image"):
+            return True
+        for key in (
+            "custom_nickname",
+            "study_goals",
+            "deck_order_ids",
+            "collapsed_deck_ids",
+            "vacation_history",
+            "last_rescue_receipt",
+            "last_sync_checked_map",
+        ):
+            if cfg.get(key):
+                return True
+        return False
 
     @staticmethod
     def _normalize_support_prompt(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -585,6 +753,72 @@ class DeckService:
         except Exception:
             return 0
 
+    @classmethod
+    def _compute_upcoming_review_peak(
+        cls,
+        col: Any,
+        today_sched: Optional[int],
+        today_start_sec: int,
+        logical_date_iso: str = "",
+        vacation_active: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Lightweight 7-day forward spike detector matching StatsView's detectUpcomingForecastPeak."""
+        if col is None or vacation_active or today_sched is None:
+            return None
+        try:
+            due_rows = col.db.all(
+                "SELECT (due - ?) as day_offset, count(*) "
+                "FROM cards WHERE queue in (2, 3) AND due >= ? AND due < ? "
+                "GROUP BY day_offset ORDER BY day_offset ASC",
+                int(today_sched),
+                int(today_sched) + 1,
+                int(today_sched) + 8,
+            )
+            due_map = {
+                int(r[0]): int(r[1] or 0)
+                for r in due_rows
+                if r and r[0] is not None
+            }
+            counts = [due_map.get(d, 0) for d in range(1, 8)]
+            peak_day_offset = 1
+            peak_count = counts[0]
+            for idx, cnt in enumerate(counts, start=1):
+                if cnt > peak_count:
+                    peak_count = cnt
+                    peak_day_offset = idx
+
+            dl_row = col.db.first(
+                "SELECT coalesce(sum(case when ivl >= 1 then 1.0 / ivl else 1.0 end), 0) "
+                "FROM cards WHERE queue = 2"
+            )
+            daily_load = float(dl_row[0] or 0.0) if dl_row else 0.0
+
+            avg_7d = sum(counts) / 7.0
+            baseline = max(avg_7d, daily_load, 15.0)
+            is_spike = peak_count >= 40 and peak_count >= baseline * 1.6
+            if not is_spike:
+                return None
+
+            base_date: Optional[datetime.date] = None
+            raw_iso = str(logical_date_iso or "").strip()
+            if raw_iso:
+                try:
+                    base_date = datetime.date.fromisoformat(raw_iso)
+                except Exception:
+                    base_date = None
+            if base_date is None:
+                base_date = datetime.date.fromtimestamp(today_start_sec)
+
+            return {
+                "dayOffset": int(peak_day_offset),
+                "targetDate": (base_date + datetime.timedelta(days=peak_day_offset)).isoformat(),
+                "count": int(peak_count),
+                "avg7d": round(avg_7d, 1),
+                "dailyLoad": round(daily_load, 1),
+            }
+        except Exception:
+            return None
+
     def get_dashboard(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
         """Returns comprehensive dashboard state for Page 1 (Dashboard) & Stats."""
         data = data or {}
@@ -702,6 +936,16 @@ class DeckService:
                     cooldown_active = (datetime.datetime.now() - rescued_at).days < 7
             except Exception:
                 cooldown_active = False
+            raw_today_sched = getattr(col.sched, "today", None)
+            today_sched_int = int(raw_today_sched) if raw_today_sched is not None else None
+            upcoming_peak = self._compute_upcoming_review_peak(
+                col=col,
+                today_sched=today_sched_int,
+                today_start_sec=today_start_sec,
+                logical_date_iso=str(day_boundary.get("logicalDate") or ""),
+                vacation_active=is_vacation_active,
+            )
+
             backlog_alert = compute_backlog_alert(
                 recent_daily_counts,
                 overdue_count,
@@ -726,6 +970,9 @@ class DeckService:
                     except Exception:
                         pass
             review_stage_width, review_content_scale = self._normalize_review_display_prefs(cfg)
+            review_font_family, review_line_height, review_text_align = (
+                self._normalize_review_typography_prefs(cfg, col=col)
+            )
             review_dock_position = self._normalize_review_dock_position(cfg)
             auto_play_front_audio, auto_play_back_audio = self._normalize_review_audio_prefs(cfg)
             zen_sound_enabled, zen_sfx_volume, zen_ambience_volume, zen_ambience = (
@@ -742,6 +989,7 @@ class DeckService:
 
             return {
                 "userName": profile_name,
+                "profileName": resolve_profile_key(self.mw) or "",
                 "greeting": self._get_greeting(now.hour, lang),
                 "dateDisplay": self._format_date_display(now, lang),
                 "synced": last_sync_ts > 0,
@@ -768,18 +1016,35 @@ class DeckService:
                     "answerButtonMode": str(cfg.get("answer_button_mode") or "binary"),
                     "autoPlayFrontAudio": auto_play_front_audio,
                     "autoPlayBackAudio": auto_play_back_audio,
+                    "cardAudioVolume": self._normalize_audio_volume_prefs(cfg)[0],
                     "reviewStageWidth": review_stage_width,
                     "reviewContentScale": review_content_scale,
+                    "reviewFontFamily": review_font_family,
+                    "reviewLineHeight": review_line_height,
+                    "reviewTextAlign": review_text_align,
+                    "cardPaperStyle": self._normalize_card_paper_style(cfg),
                     "reviewDockPosition": review_dock_position,
                     "reviewSwipeGestures": self._resolve_review_swipe_gestures(cfg),
                     "reviewSwipeLeftAction": self._normalize_review_swipe_actions(cfg)[0],
                     "reviewSwipeRightAction": self._normalize_review_swipe_actions(cfg)[1],
+                    "mcqShuffleOptions": self._normalize_mcq_prefs(cfg)[0],
+                    "reviewFeedbackSound": self._normalize_mcq_prefs(cfg)[1],
+                    "reviewFeedbackSoundVolume": self._normalize_audio_volume_prefs(cfg)[1],
+                    "showReviewRatingToast": self._coerce_bool(
+                        cfg.get("show_review_rating_toast", True), True
+                    ),
+                    "showReviewMilestones": self._coerce_bool(
+                        cfg.get("show_review_milestones", True), True
+                    ),
                     "zenSoundEnabled": zen_sound_enabled,
                     "zenSfxVolume": zen_sfx_volume,
                     "zenAmbienceVolume": zen_ambience_volume,
                     "zenAmbience": zen_ambience,
                     "supportPrompt": self._normalize_support_prompt(cfg),
                     "lastSeenWhatsNewId": self._normalize_whats_new_id(cfg),
+                    "onboardingCompletedId": self._normalize_onboarding_id(cfg),
+                    "quickGuideSeen": self._coerce_bool(cfg.get("quick_guide_seen", False), False),
+                    "studyGoalHintSeen": self._resolve_study_goal_hint_seen(cfg),
                     "debugMode": bool(cfg.get("debug_mode", False)),
                 },
                 "vacation": {
@@ -804,6 +1069,8 @@ class DeckService:
                     "loadRatio": float(backlog_alert.get("loadRatio") or 0),
                     "suggestedDays": int(backlog_alert.get("suggestedDays") or 7),
                 },
+                "easyDays": summarize_collection_easy_days(col),
+                "upcomingPeak": upcoming_peak,
                 "todayStats": {
                     "completed": completed_today,
                     "totalTodayWorkload": total_today_workload,
@@ -841,18 +1108,268 @@ class DeckService:
             fallback["bridgeWarning"] = str(e)
             return fallback
 
+    @staticmethod
+    def _normalize_stats_period(raw_period: Any) -> Tuple[str, Optional[int]]:
+        """Normalizes requested stats period to ('7d'|'30d'|'90d'|'all', days_or_none)."""
+        text = str(raw_period or "30d").strip().lower()
+        mapping: Dict[str, Optional[int]] = {
+            "7d": 7,
+            "30d": 30,
+            "90d": 90,
+            "all": None,
+        }
+        if text in mapping:
+            return text, mapping[text]
+        return "30d", 30
+
+    def _build_deck_comparison(
+        self,
+        col,
+        today_sched: int,
+        today_start_sec: int,
+        period_start_ms: Optional[int],
+    ) -> List[Dict[str, Any]]:
+        """Aggregates per-root-deck health metrics in O(1) SQL queries for the All-Decks stats view."""
+        decks_mgr = getattr(col, "decks", None)
+        if decks_mgr is None or not hasattr(decks_mgr, "all"):
+            return []
+        try:
+            raw_decks = decks_mgr.all() or []
+        except Exception:
+            return []
+
+        root_by_name: Dict[str, Tuple[int, str]] = {}
+        deck_rows_clean: List[Tuple[int, str]] = []
+        for d in raw_decks:
+            if not isinstance(d, dict):
+                continue
+            if int(d.get("dyn", 0) or 0) == 1:
+                continue
+            did_val = d.get("id")
+            name_val = str(d.get("name") or "").strip()
+            if did_val is None or not name_val:
+                continue
+            did_int = int(did_val)
+            deck_rows_clean.append((did_int, name_val))
+            if "::" not in name_val:
+                root_by_name[name_val] = (did_int, name_val)
+
+        if not deck_rows_clean:
+            return []
+
+        did_to_root: Dict[int, int] = {}
+        root_names: Dict[int, str] = {}
+        for did_int, name_val in deck_rows_clean:
+            top_name = name_val.split("::", 1)[0]
+            root_info = root_by_name.get(top_name)
+            if root_info is not None:
+                r_id, r_name = root_info
+            else:
+                r_id, r_name = did_int, top_name
+                root_by_name[top_name] = (r_id, r_name)
+            did_to_root[did_int] = r_id
+            root_names[r_id] = r_name
+
+        card_cols: set[str] = set()
+        try:
+            card_cols = {str(r[1]) for r in (col.db.all("PRAGMA table_info(cards)") or []) if len(r) > 1}
+        except Exception:
+            card_cols = set()
+        has_odid = "odid" in card_cols
+        has_odue = "odue" in card_cols
+        eff_did_expr = "CASE WHEN odid != 0 THEN odid ELSE did END" if has_odid else "did"
+        eff_c_did_expr = "CASE WHEN c.odid != 0 THEN c.odid ELSE c.did END" if has_odid else "c.did"
+        due_expr = "CASE WHEN odid != 0 THEN odue ELSE due END" if (has_odid and has_odue) else "due"
+
+        card_agg: Dict[int, List[int]] = {}
+        try:
+            c_rows = col.db.all(
+                f"SELECT {eff_did_expr}, count(*), "
+                "coalesce(sum(case when queue >= 0 and type = 2 and ivl >= 21 then 1 else 0 end), 0), "
+                f"coalesce(sum(case when queue in (2, 3) and {due_expr} < ? then 1 else 0 end), 0) "
+                f"FROM cards GROUP BY {eff_did_expr}",
+                today_sched + 7,
+            )
+            for r in c_rows or []:
+                if r[0] is None:
+                    continue
+                r_id = did_to_root.get(int(r[0]))
+                if r_id is None:
+                    continue
+                bucket = card_agg.setdefault(r_id, [0, 0, 0])
+                bucket[0] += int(r[1] or 0)
+                bucket[1] += int(r[2] or 0)
+                bucket[2] += int(r[3] or 0)
+        except Exception:
+            return []
+
+        rev_agg: Dict[int, List[int]] = {}
+        tr_agg: Dict[int, List[int]] = {}
+        try:
+            if period_start_ms is not None:
+                r_rows = col.db.all(
+                    f"SELECT {eff_c_did_expr}, count(*), "
+                    "coalesce(sum(case when r.ease = 1 then 1 else 0 end), 0) "
+                    "FROM revlog r JOIN cards c ON r.cid = c.id "
+                    f"WHERE r.type < 4 AND r.ease > 0 AND r.id >= ? GROUP BY {eff_c_did_expr}",
+                    period_start_ms,
+                )
+            else:
+                r_rows = col.db.all(
+                    f"SELECT {eff_c_did_expr}, count(*), "
+                    "coalesce(sum(case when r.ease = 1 then 1 else 0 end), 0) "
+                    "FROM revlog r JOIN cards c ON r.cid = c.id "
+                    f"WHERE r.type < 4 AND r.ease > 0 GROUP BY {eff_c_did_expr}"
+                )
+            for r in r_rows or []:
+                if r[0] is None:
+                    continue
+                r_id = did_to_root.get(int(r[0]))
+                if r_id is None:
+                    continue
+                bucket = rev_agg.setdefault(r_id, [0, 0])
+                bucket[0] += int(r[1] or 0)
+                bucket[1] += int(r[2] or 0)
+        except Exception:
+            pass
+
+        try:
+            floor_day_sql = (
+                "CAST(((r.id / 1000 - ?) - CASE WHEN (r.id / 1000 - ?) < 0 THEN 86399 ELSE 0 END) / 86400 AS INT)"
+            )
+            if period_start_ms is not None:
+                tr_rows = col.db.all(
+                    "WITH first_daily AS ("
+                    f" SELECT r.cid, {eff_c_did_expr} AS eff_did, r.ease, MIN(r.id) AS id"
+                    " FROM revlog r JOIN cards c ON r.cid = c.id"
+                    " WHERE r.type < 4 AND r.ease > 0 AND r.id >= ?"
+                    f" GROUP BY r.cid, {floor_day_sql}"
+                    ") SELECT eff_did, count(*), "
+                    "coalesce(sum(case when ease > 1 then 1 else 0 end), 0) "
+                    "FROM first_daily GROUP BY eff_did",
+                    period_start_ms,
+                    today_start_sec,
+                    today_start_sec,
+                )
+            else:
+                tr_rows = col.db.all(
+                    "WITH first_daily AS ("
+                    f" SELECT r.cid, {eff_c_did_expr} AS eff_did, r.ease, MIN(r.id) AS id"
+                    " FROM revlog r JOIN cards c ON r.cid = c.id"
+                    " WHERE r.type < 4 AND r.ease > 0"
+                    f" GROUP BY r.cid, {floor_day_sql}"
+                    ") SELECT eff_did, count(*), "
+                    "coalesce(sum(case when ease > 1 then 1 else 0 end), 0) "
+                    "FROM first_daily GROUP BY eff_did",
+                    today_start_sec,
+                    today_start_sec,
+                )
+            for r in tr_rows or []:
+                if r[0] is None:
+                    continue
+                r_id = did_to_root.get(int(r[0]))
+                if r_id is None:
+                    continue
+                bucket = tr_agg.setdefault(r_id, [0, 0])
+                bucket[0] += int(r[1] or 0)
+                bucket[1] += int(r[2] or 0)
+        except Exception:
+            pass
+
+        rows_out: List[Dict[str, Any]] = []
+        for r_id, r_name in root_names.items():
+            c_tot, c_mat, c_due7 = card_agg.get(r_id, [0, 0, 0])
+            r_cnt, r_again = rev_agg.get(r_id, [0, 0])
+            if c_tot <= 0 and r_cnt <= 0:
+                continue
+            tr_tot, tr_pass = tr_agg.get(r_id, [0, 0])
+            tr_rate = round((tr_pass / tr_tot) * 100, 1) if tr_tot > 0 else 0.0
+            again_rate = round((r_again / r_cnt) * 100, 1) if r_cnt > 0 else 0.0
+            mature_pct = round((c_mat / c_tot) * 100) if c_tot > 0 else 0
+
+            desired_ret: Optional[float] = None
+            if hasattr(decks_mgr, "config_dict_for_deck_id"):
+                try:
+                    conf = decks_mgr.config_dict_for_deck_id(r_id)
+                    if isinstance(conf, dict) and conf.get("desiredRetention") is not None:
+                        dr_f = float(conf["desiredRetention"])
+                        if 0.5 <= dr_f <= 0.999:
+                            desired_ret = round(dr_f * 100, 1)
+                except Exception:
+                    pass
+
+            rows_out.append({
+                "deckId": str(r_id),
+                "deckName": r_name,
+                "totalCards": c_tot,
+                "matureCards": c_mat,
+                "maturePct": mature_pct,
+                "periodReviews": r_cnt,
+                "trueRetention": {
+                    "pass": tr_pass,
+                    "total": tr_tot,
+                    "rate": tr_rate,
+                },
+                "desiredRetention": desired_ret,
+                "againRate": again_rate,
+                "dueNext7d": c_due7,
+            })
+
+        rows_out.sort(key=lambda item: (-item["periodReviews"], -item["totalCards"], item["deckName"]))
+        return rows_out
+
     def get_statistics(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Computes comprehensive analytics for the standalone Stats View."""
+        """Computes comprehensive analytics for the standalone Stats View (optionally scoped to a deck + period)."""
         data = data or {}
         lang = self._resolve_language(data.get("language"))
+        raw_deck_id = str(data.get("deckId") or "all").strip()
+        period_key, period_days = self._normalize_stats_period(data.get("period"))
         col = self.col
         if col is None:
-            return self._empty_advanced_stats(lang)
+            return self._empty_advanced_stats(lang, deck_id=raw_deck_id or "all", period=period_key)
 
         try:
             today_sched = getattr(col.sched, "today", 0)
             cutoff = getattr(col.sched, "day_cutoff", int(time.time()) + 86400)
             today_start_sec = cutoff - 86400
+            cutoff_ms = cutoff * 1000
+            period_start_ms = (
+                (cutoff - period_days * 86400) * 1000 if period_days is not None else None
+            )
+
+            # Optional deck scoping (aggregates deck + all subdecks when numeric deckId is supplied)
+            scoped_deck_id = "all"
+            did_list: List[int] = []
+            desired_retention_pct: Optional[float] = None
+            if raw_deck_id and raw_deck_id != "all" and raw_deck_id.isdigit():
+                did_int = int(raw_deck_id)
+                scoped_deck_id = str(did_int)
+                decks_mgr = getattr(col, "decks", None)
+                if decks_mgr is not None and hasattr(decks_mgr, "deck_and_child_ids"):
+                    try:
+                        did_list = [int(x) for x in decks_mgr.deck_and_child_ids(did_int)]
+                    except Exception:
+                        did_list = [did_int]
+                else:
+                    did_list = [did_int]
+                if not did_list:
+                    did_list = [did_int]
+                if decks_mgr is not None and hasattr(decks_mgr, "config_dict_for_deck_id"):
+                    try:
+                        conf = decks_mgr.config_dict_for_deck_id(did_int)
+                        if isinstance(conf, dict):
+                            raw_dr = conf.get("desiredRetention")
+                            if raw_dr is not None:
+                                dr_f = float(raw_dr)
+                                if 0.5 <= dr_f <= 0.999:
+                                    desired_retention_pct = round(dr_f * 100, 1)
+                    except Exception:
+                        pass
+
+            did_csv = ",".join(str(d) for d in did_list) if did_list else ""
+            cards_where = f" WHERE did IN ({did_csv})" if did_csv else ""
+            cards_and = f" AND did IN ({did_csv})" if did_csv else ""
+            revlog_and = f" AND cid IN (SELECT id FROM cards WHERE did IN ({did_csv}))" if did_csv else ""
 
             # 1. Card Maturity Breakdown + 7. Daily Load in a SINGLE `cards` table scan!
             m_row = col.db.first(
@@ -864,7 +1381,7 @@ class DeckService:
                 "coalesce(sum(case when queue >= 0 and type = 2 and ivl < 21 then 1 else 0 end), 0), "
                 "coalesce(sum(case when queue >= 0 and type = 2 and ivl >= 21 then 1 else 0 end), 0), "
                 "coalesce(sum(case when queue = 2 then (case when ivl >= 1 then 1.0 / ivl else 1.0 end) else 0 end), 0) "
-                "FROM cards"
+                f"FROM cards{cards_where}"
             )
             suspended_cnt = int(m_row[0] or 0) if m_row else 0
             buried_cnt = int(m_row[1] or 0) if m_row else 0
@@ -874,11 +1391,11 @@ class DeckService:
             mature_cnt = int(m_row[5] or 0) if m_row else 0
             daily_load = round(float(m_row[6] or 0), 1) if m_row else 0.0
 
-            # 2. Next 30 Days Forecast
+            # 2. Next 30 Days Forecast (always forward-looking, independent of historical period)
             due_rows = col.db.all(
                 "SELECT (due - ?) as day_offset, count(*), "
                 "sum(case when ivl >= 21 then 1 else 0 end) "
-                "FROM cards WHERE queue in (2, 3) AND due >= ? AND due < ? "
+                f"FROM cards WHERE queue in (2, 3) AND due >= ? AND due < ?{cards_and} "
                 "GROUP BY day_offset ORDER BY day_offset ASC",
                 today_sched,
                 today_sched,
@@ -900,50 +1417,82 @@ class DeckService:
                     "young": young_d,
                 })
 
-            # 3. 12-Week Historical Retention & Lapse Rate Curve (SINGLE GROUP BY query instead of 12 scans)
-            start_12w_sec = cutoff - (12 * 7 * 86400)
-            start_12w_ms = start_12w_sec * 1000
-            cutoff_ms = cutoff * 1000
-            week_ms = 7 * 86400 * 1000
+            # 3. Adaptive Historical Retention & Lapse Rate Curve (7-13 buckets based on selected period)
+            if period_key == "7d":
+                ret_granularity = "day"
+                bucket_count = 7
+                bucket_days = 1
+            elif period_key == "30d":
+                ret_granularity = "3day"
+                bucket_count = 10
+                bucket_days = 3
+            elif period_key == "90d":
+                ret_granularity = "week"
+                bucket_count = 13
+                bucket_days = 7
+            else:
+                ret_granularity = "month"
+                bucket_count = 12
+                bucket_days = 30
+
+            bucket_ms = bucket_days * 86400 * 1000
+            curve_start_sec = cutoff - (bucket_count * bucket_days * 86400)
+            curve_start_ms = curve_start_sec * 1000
             w_rows = col.db.all(
-                "SELECT CAST((id - ?) / ? AS INT) as w_idx, "
+                "SELECT CAST((id - ?) / ? AS INT) as b_idx, "
                 "count(*), sum(case when ease > 1 then 1 else 0 end) "
-                "FROM revlog WHERE id >= ? AND id < ? AND type < 4 AND ease > 0 "
-                "GROUP BY w_idx",
-                start_12w_ms,
-                week_ms,
-                start_12w_ms,
+                f"FROM revlog WHERE id >= ? AND id < ? AND type < 4 AND ease > 0{revlog_and} "
+                "GROUP BY b_idx",
+                curve_start_ms,
+                bucket_ms,
+                curve_start_ms,
                 cutoff_ms,
             )
             w_map = {int(r[0]): (int(r[1] or 0), int(r[2] or 0)) for r in w_rows if r[0] is not None}
             retention_curve = []
-            for idx_w in range(12):
-                w = 11 - idx_w
-                w_total, w_pass = w_map.get(idx_w, (0, 0))
-                ret_pct = round((w_pass / w_total) * 100, 1) if w_total > 0 else 0.0
-                lapse_pct = round(100.0 - ret_pct, 1) if w_total > 0 else 0.0
-                if lang == "zh-CN":
-                    period_label = "本周" if w == 0 else f"{w}周前"
+            for idx_b in range(bucket_count):
+                steps_ago = bucket_count - 1 - idx_b
+                b_total, b_pass = w_map.get(idx_b, (0, 0))
+                ret_pct = round((b_pass / b_total) * 100, 1) if b_total > 0 else 0.0
+                lapse_pct = round(100.0 - ret_pct, 1) if b_total > 0 else 0.0
+                bucket_end_date = base_date - datetime.timedelta(days=steps_ago * bucket_days)
+                if ret_granularity in ("day", "3day"):
+                    period_label = today_label if steps_ago == 0 else f"{bucket_end_date.month}/{bucket_end_date.day}"
+                elif ret_granularity == "week":
+                    if lang == "zh-CN":
+                        period_label = "本周" if steps_ago == 0 else f"{steps_ago}周前"
+                    else:
+                        period_label = "Now" if steps_ago == 0 else f"-{steps_ago}w"
                 else:
-                    period_label = "Now" if w == 0 else f"-{w}w"
+                    period_label = f"{bucket_end_date.year % 100:02d}/{bucket_end_date.month:02d}"
                 retention_curve.append({
                     "period": period_label,
                     "retentionRate": ret_pct,
                     "lapseRate": lapse_pct,
-                    "reviews": w_total,
+                    "reviews": b_total,
+                    "bucketDate": bucket_end_date.isoformat(),
                 })
 
-            # 4. 24-Hour Study Time Distribution (pure integer math with local UTC offset instead of per-row strftime('localtime'))
+            # 4. 24-Hour Study Time Distribution (scoped to selected period)
             try:
                 local_offset_sec = int(datetime.datetime.now().astimezone().utcoffset().total_seconds())
             except Exception:
                 local_offset_sec = 0
-            hour_rows = col.db.all(
-                "SELECT CAST((((CAST(id / 1000 AS INT) + ?) % 86400 + 86400) % 86400) / 3600 AS INT) as hr, "
-                "count(*), sum(case when ease > 1 then 1 else 0 end) "
-                "FROM revlog WHERE type < 4 AND ease > 0 GROUP BY hr",
-                local_offset_sec,
-            )
+            if period_start_ms is not None:
+                hour_rows = col.db.all(
+                    "SELECT CAST((((CAST(id / 1000 AS INT) + ?) % 86400 + 86400) % 86400) / 3600 AS INT) as hr, "
+                    "count(*), sum(case when ease > 1 then 1 else 0 end) "
+                    f"FROM revlog WHERE type < 4 AND ease > 0 AND id >= ?{revlog_and} GROUP BY hr",
+                    local_offset_sec,
+                    period_start_ms,
+                )
+            else:
+                hour_rows = col.db.all(
+                    "SELECT CAST((((CAST(id / 1000 AS INT) + ?) % 86400 + 86400) % 86400) / 3600 AS INT) as hr, "
+                    "count(*), sum(case when ease > 1 then 1 else 0 end) "
+                    f"FROM revlog WHERE type < 4 AND ease > 0{revlog_and} GROUP BY hr",
+                    local_offset_sec,
+                )
             hour_map = {int(r[0]): (int(r[1] or 0), int(r[2] or 0)) for r in hour_rows if r[0] is not None}
             hourly_dist = []
             for h in range(24):
@@ -957,21 +1506,34 @@ class DeckService:
             def _pct(passed: int, total: int) -> float:
                 return round((passed / total) * 100, 1) if total > 0 else 0.0
 
-            # 5. Anki "Answer Buttons" graph, last 365 days.
-            year_start_ms = (cutoff - 365 * 86400) * 1000
-            btn_row = col.db.first(
-                "SELECT "
-                "coalesce(sum(case when ease = 1 then 1 else 0 end), 0), "
-                "coalesce(sum(case when ease = 2 then 1 else 0 end), 0), "
-                "coalesce(sum(case when ease = 3 then 1 else 0 end), 0), "
-                "coalesce(sum(case when ease = 4 then 1 else 0 end), 0), "
-                "coalesce(sum(case when lastIvl < 21 and ease > 1 then 1 else 0 end), 0), "
-                "coalesce(sum(case when lastIvl < 21 then 1 else 0 end), 0), "
-                "coalesce(sum(case when lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
-                "coalesce(sum(case when lastIvl >= 21 then 1 else 0 end), 0) "
-                "FROM revlog WHERE type < 4 AND ease > 0 AND id >= ?",
-                year_start_ms,
-            )
+            # 5. Anki "Answer Buttons" graph (scoped to selected period; all-time when period == 'all')
+            if period_start_ms is not None:
+                btn_row = col.db.first(
+                    "SELECT "
+                    "coalesce(sum(case when ease = 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 2 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 3 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 4 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl < 21 and ease > 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl < 21 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl >= 21 then 1 else 0 end), 0) "
+                    f"FROM revlog WHERE type < 4 AND ease > 0 AND id >= ?{revlog_and}",
+                    period_start_ms,
+                )
+            else:
+                btn_row = col.db.first(
+                    "SELECT "
+                    "coalesce(sum(case when ease = 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 2 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 3 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when ease = 4 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl < 21 and ease > 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl < 21 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
+                    "coalesce(sum(case when lastIvl >= 21 then 1 else 0 end), 0) "
+                    f"FROM revlog WHERE type < 4 AND ease > 0{revlog_and}"
+                )
             b = [int(x or 0) for x in (btn_row or (0,) * 8)]
             answer_buttons = {
                 "again": b[0],
@@ -983,15 +1545,15 @@ class DeckService:
                 "mature": {"pass": b[6], "total": b[7], "rate": _pct(b[6], b[7])},
             }
 
-            # 6. Anki "True Retention": only the first review of each card per day (MIN(id) per cid+day).
-            #    Using GROUP BY cid, day_bucket with MIN(id) avoids sorting the entire revlog table via ROW_NUMBER() OVER.
+            # 6. Anki "True Retention": first review of each card per day (allTime + last30d + selectedPeriod in 1 CTE)
             last30_ms = (cutoff - 30 * 86400) * 1000
+            sel_tr_ms = period_start_ms if period_start_ms is not None else 0
             try:
                 tr_row = col.db.first(
                     "WITH first_daily AS ("
                     " SELECT cid, ease, lastIvl, MIN(id) AS id"
-                    " FROM revlog WHERE type < 4 AND ease > 0"
-                    " GROUP BY cid, CAST((id / 1000 - ?) / 86400 AS INT)"
+                    f" FROM revlog WHERE type < 4 AND ease > 0{revlog_and}"
+                    " GROUP BY cid, CAST(((id / 1000 - ?) - CASE WHEN (id / 1000 - ?) < 0 THEN 86399 ELSE 0 END) / 86400 AS INT)"
                     ") SELECT "
                     " coalesce(sum(case when lastIvl >= 21 then 1 else 0 end), 0), "
                     " coalesce(sum(case when lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
@@ -1000,14 +1562,20 @@ class DeckService:
                     " coalesce(sum(case when id >= ? and lastIvl >= 21 then 1 else 0 end), 0), "
                     " coalesce(sum(case when id >= ? and lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
                     " coalesce(sum(case when id >= ? and lastIvl < 21 then 1 else 0 end), 0), "
+                    " coalesce(sum(case when id >= ? and lastIvl < 21 and ease > 1 then 1 else 0 end), 0), "
+                    " coalesce(sum(case when id >= ? and lastIvl >= 21 then 1 else 0 end), 0), "
+                    " coalesce(sum(case when id >= ? and lastIvl >= 21 and ease > 1 then 1 else 0 end), 0), "
+                    " coalesce(sum(case when id >= ? and lastIvl < 21 then 1 else 0 end), 0), "
                     " coalesce(sum(case when id >= ? and lastIvl < 21 and ease > 1 then 1 else 0 end), 0) "
                     "FROM first_daily",
                     today_start_sec,
+                    today_start_sec,
                     last30_ms, last30_ms, last30_ms, last30_ms,
+                    sel_tr_ms, sel_tr_ms, sel_tr_ms, sel_tr_ms,
                 )
-                t = [int(x or 0) for x in (tr_row or (0,) * 8)]
+                t = [int(x or 0) for x in (tr_row or (0,) * 12)]
             except Exception:
-                t = [0] * 8
+                t = [0] * 12
 
             def _tr_block(m_total: int, m_pass: int, y_total: int, y_pass: int) -> Dict[str, Any]:
                 total = m_total + y_total
@@ -1018,10 +1586,115 @@ class DeckService:
                     "overall": {"pass": passed, "total": total, "rate": _pct(passed, total)},
                 }
 
+            all_time_tr = _tr_block(t[0], t[1], t[2], t[3])
+            last30d_tr = _tr_block(t[4], t[5], t[6], t[7])
+            selected_tr = all_time_tr if period_start_ms is None else _tr_block(t[8], t[9], t[10], t[11])
             true_retention = {
-                "allTime": _tr_block(t[0], t[1], t[2], t[3]),
-                "last30d": _tr_block(t[4], t[5], t[6], t[7]),
+                "allTime": all_time_tr,
+                "last30d": last30d_tr,
+                "selectedPeriod": selected_tr,
             }
+
+            # 7. Actionable Summary: preserve legacy 7d/30d fields AND compute period-scoped KPI fields
+            start_7d_ms = (cutoff - 7 * 86400) * 1000
+            start_14d_ms = (cutoff - 14 * 86400) * 1000
+            try:
+                sum_row = col.db.first(
+                    "SELECT "
+                    "coalesce(sum(case when id >= ? then 1 else 0 end), 0), "
+                    "coalesce(sum(case when id >= ? and id < ? then 1 else 0 end), 0), "
+                    "coalesce(sum(case when id >= ? then (case when time > 60000 then 60000 when time > 0 then time else 0 end) else 0 end), 0), "
+                    "count(distinct case when id >= ? and ease > 1 and lastIvl < 21 and ivl >= 21 then cid end), "
+                    "count(distinct case when id >= ? and ease > 1 and lastIvl < 21 and ivl >= 21 then cid end) "
+                    f"FROM revlog WHERE type < 4 AND ease > 0 AND id >= ?{revlog_and}",
+                    start_7d_ms,
+                    start_14d_ms,
+                    start_7d_ms,
+                    start_7d_ms,
+                    start_7d_ms,
+                    last30_ms,
+                    last30_ms,
+                )
+                reviews_this_week = int(sum_row[0] or 0) if sum_row else 0
+                reviews_last_week = int(sum_row[1] or 0) if sum_row else 0
+                focus_ms_this_week = int(sum_row[2] or 0) if sum_row else 0
+                newly_matured_7d = int(sum_row[3] or 0) if sum_row else 0
+                newly_matured_30d = int(sum_row[4] or 0) if sum_row else 0
+            except Exception:
+                reviews_this_week = 0
+                reviews_last_week = 0
+                focus_ms_this_week = 0
+                newly_matured_7d = 0
+                newly_matured_30d = 0
+
+            if period_key == "7d":
+                reviews_in_period = reviews_this_week
+                reviews_prev_period: Optional[int] = reviews_last_week
+                focus_ms_in_period = focus_ms_this_week
+                newly_matured_in_period = newly_matured_7d
+            elif period_start_ms is not None and period_days is not None:
+                prev_start_ms = (cutoff - (period_days * 2) * 86400) * 1000
+                try:
+                    p_row = col.db.first(
+                        "SELECT "
+                        "coalesce(sum(case when id >= ? then 1 else 0 end), 0), "
+                        "coalesce(sum(case when id >= ? and id < ? then 1 else 0 end), 0), "
+                        "coalesce(sum(case when id >= ? then (case when time > 60000 then 60000 when time > 0 then time else 0 end) else 0 end), 0), "
+                        "count(distinct case when id >= ? and ease > 1 and lastIvl < 21 and ivl >= 21 then cid end) "
+                        f"FROM revlog WHERE type < 4 AND ease > 0 AND id >= ?{revlog_and}",
+                        period_start_ms,
+                        prev_start_ms,
+                        period_start_ms,
+                        period_start_ms,
+                        period_start_ms,
+                        prev_start_ms,
+                    )
+                    reviews_in_period = int(p_row[0] or 0) if p_row else 0
+                    reviews_prev_period = int(p_row[1] or 0) if p_row else 0
+                    focus_ms_in_period = int(p_row[2] or 0) if p_row else 0
+                    newly_matured_in_period = int(p_row[3] or 0) if p_row else 0
+                except Exception:
+                    reviews_in_period = 0
+                    reviews_prev_period = 0
+                    focus_ms_in_period = 0
+                    newly_matured_in_period = 0
+            else:
+                try:
+                    p_row = col.db.first(
+                        "SELECT "
+                        "count(*), "
+                        "coalesce(sum(case when time > 60000 then 60000 when time > 0 then time else 0 end), 0), "
+                        "count(distinct case when ease > 1 and lastIvl < 21 and ivl >= 21 then cid end) "
+                        f"FROM revlog WHERE type < 4 AND ease > 0{revlog_and}"
+                    )
+                    reviews_in_period = int(p_row[0] or 0) if p_row else 0
+                    reviews_prev_period = None
+                    focus_ms_in_period = int(p_row[1] or 0) if p_row else 0
+                    newly_matured_in_period = int(p_row[2] or 0) if p_row else 0
+                except Exception:
+                    reviews_in_period = 0
+                    reviews_prev_period = None
+                    focus_ms_in_period = 0
+                    newly_matured_in_period = 0
+
+            max_hr_cnt = max((item["count"] for item in hourly_dist), default=0)
+            min_hr_sample = max(10, int(max_hr_cnt * 0.15)) if max_hr_cnt > 0 else 10
+            best_hour_item = None
+            eligible_hours = [item for item in hourly_dist if item["count"] >= min_hr_sample]
+            if eligible_hours:
+                best = max(eligible_hours, key=lambda x: (x["accuracy"], x["count"]))
+                best_hour_item = {
+                    "hour": best["hour"],
+                    "hourNum": int(best["hour"].split(":")[0]),
+                    "count": best["count"],
+                    "accuracy": best["accuracy"],
+                }
+
+            deck_comparison = (
+                self._build_deck_comparison(col, today_sched, today_start_sec, period_start_ms)
+                if scoped_deck_id == "all"
+                else []
+            )
 
             return {
                 "maturityBreakdown": {
@@ -1035,13 +1708,31 @@ class DeckService:
                 },
                 "forecast30d": forecast_30d,
                 "retentionCurve": retention_curve,
+                "retentionGranularity": ret_granularity,
                 "hourlyDistribution": hourly_dist,
                 "answerButtons": answer_buttons,
                 "trueRetention": true_retention,
                 "dailyLoad": daily_load,
+                "deckComparison": deck_comparison,
+                "summary": {
+                    "deckId": scoped_deck_id,
+                    "period": period_key,
+                    "periodDays": period_days,
+                    "reviewsInPeriod": reviews_in_period,
+                    "reviewsPrevPeriod": reviews_prev_period,
+                    "focusMinutesInPeriod": round(focus_ms_in_period / 60000.0),
+                    "newlyMaturedInPeriod": newly_matured_in_period,
+                    "newlyMatured7d": newly_matured_7d,
+                    "newlyMatured30d": newly_matured_30d,
+                    "reviewsThisWeek": reviews_this_week,
+                    "reviewsLastWeek": reviews_last_week,
+                    "focusMinutesThisWeek": round(focus_ms_this_week / 60000.0),
+                    "desiredRetention": desired_retention_pct,
+                    "bestHour": best_hour_item,
+                },
             }
         except Exception:
-            return self._empty_advanced_stats(lang)
+            return self._empty_advanced_stats(lang, deck_id=raw_deck_id or "all", period=period_key)
 
     def _build_decks_list(self, col) -> List[Dict[str, Any]]:
         """Collects all decks with due counts, total cards, parentId, and mastery percentage in O(1) SQL queries."""
@@ -2012,7 +2703,7 @@ class DeckService:
 
                 if uns_new == 0:
                     d_status = "completed"
-                    suggested_new = cur_new
+                    suggested_new = 0
                     shortfall = 0
                     days_needed: Optional[int] = 0
                 elif days_left <= 0:
@@ -2054,15 +2745,18 @@ class DeckService:
             total_uns = sum(item["unseenNew"] for item in deck_pacings)
             total_studied = sum(item["studiedCount"] for item in deck_pacings)
             total_studied_pct = round((total_studied / total_act) * 100) if total_act > 0 else 0
-            cur_total = sum(item["currentNewPerDay"] for item in deck_pacings)
+            incomplete_pacings = [item for item in deck_pacings if item["unseenNew"] > 0]
+            cur_total = sum(
+                item["currentNewPerDay"] for item in (incomplete_pacings or deck_pacings)
+            )
             total_shortfall = sum(item["projectedShortfall"] for item in deck_pacings)
             if total_shortfall > 0:
                 sug_total = sum(
                     max(item["currentNewPerDay"], item["suggestedNewPerDay"])
-                    for item in deck_pacings
+                    for item in incomplete_pacings
                 )
             else:
-                sug_total = sum(item["suggestedNewPerDay"] for item in deck_pacings)
+                sug_total = sum(item["suggestedNewPerDay"] for item in incomplete_pacings)
 
             est_finish_str: Optional[str] = None
             agg_days_needed: Optional[int] = 0 if total_uns == 0 else None
@@ -2312,7 +3006,7 @@ class DeckService:
         }
 
     def _build_weekly_rhythm(
-        self, col, cutoff: int, avg_sec_per_card: float, lang: str = "zh-CN"
+        self, col, cutoff: int, avg_sec_per_card: float = 0.0, lang: str = "zh-CN"
     ) -> Dict[str, Any]:
         """Builds the 7-day bar chart data (Monday..Sunday of current week) in a single SQL query."""
         today_start_sec = cutoff - 86400
@@ -2323,20 +3017,45 @@ class DeckService:
         next_monday_ms = (monday_sec + 7 * 86400) * 1000
 
         week_rows = col.db.all(
-            "SELECT CAST((id - ?) / 86400000 AS INT) as d_idx, count(*), coalesce(sum(time), 0) "
+            "SELECT CAST((id - ?) / 86400000 AS INT) as d_idx, "
+            "count(*), "
+            "coalesce(sum(time), 0), "
+            "coalesce(sum(case when time > 0 and time < 60000 then time else 0 end), 0), "
+            "coalesce(sum(case when time > 0 and time < 60000 then 1 else 0 end), 0) "
             "FROM revlog WHERE id >= ? AND id < ? AND type < 4 AND ease > 0 GROUP BY d_idx",
             monday_ms,
             monday_ms,
             next_monday_ms,
         )
-        w_map = {int(r[0]): (int(r[1] or 0), int(r[2] or 0)) for r in week_rows if r[0] is not None}
+        w_map: Dict[int, Tuple[int, int, int, int]] = {}
+        for r in week_rows:
+            if r[0] is None:
+                continue
+            d_i = int(r[0])
+            cnt_i = int(r[1] or 0)
+            t_ms_i = int(r[2] or 0)
+            if len(r) >= 5:
+                paced_ms_i = int(r[3] or 0)
+                paced_cnt_i = int(r[4] or 0)
+            else:
+                paced_ms_i = t_ms_i if cnt_i > 0 else 0
+                paced_cnt_i = cnt_i if cnt_i > 0 else 0
+            w_map[d_i] = (cnt_i, t_ms_i, paced_ms_i, paced_cnt_i)
 
         labels = self._get_weekday_short_labels(lang)
         days_list = []
         max_session_minutes = 0
+        total_week_cnt = 0
+        total_week_ms = 0
+        paced_ms = 0
+        paced_cnt = 0
 
         for i in range(7):
-            cnt, t_ms = w_map.get(i, (0, 0))
+            cnt, t_ms, p_ms, p_cnt = w_map.get(i, (0, 0, 0, 0))
+            total_week_cnt += cnt
+            total_week_ms += t_ms
+            paced_ms += p_ms
+            paced_cnt += p_cnt
             mins = round(t_ms / 60000.0) if t_ms > 0 else 0
             if cnt > 0 and mins == 0:
                 mins = 1
@@ -2350,9 +3069,16 @@ class DeckService:
                 "date": (today_date - datetime.timedelta(days=(weekday_idx - i))).isoformat(),
             })
 
+        if paced_cnt > 0:
+            week_avg_sec = round((paced_ms / paced_cnt) / 1000.0, 1)
+        elif total_week_cnt > 0 and total_week_ms > 0:
+            week_avg_sec = round((total_week_ms / total_week_cnt) / 1000.0, 1)
+        else:
+            week_avg_sec = 0.0
+
         return {
             "days": days_list,
-            "avgSecondsPerCard": avg_sec_per_card,
+            "avgSecondsPerCard": week_avg_sec,
             "longestSessionMinutes": max_session_minutes,
         }
 
@@ -2389,6 +3115,48 @@ class DeckService:
             col.decks.remove([int(deck_id_raw)])
         return {"deleted": True, "deckId": deck_id_raw}
 
+    def set_deck_suspended(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Batch-suspends or unsuspends all cards in a deck (and its sub-decks) via official Anki APIs."""
+        deck_id_raw = str((data or {}).get("deckId", "")).strip()
+        suspended = bool((data or {}).get("suspended", True))
+        col = self.col
+        if not col or not deck_id_raw.isdigit():
+            return {
+                "success": False,
+                "deckId": deck_id_raw,
+                "suspended": suspended,
+                "affected": 0,
+                "error": "Collection unavailable or invalid deckId",
+            }
+
+        did = int(deck_id_raw)
+        deck_obj = col.decks.get(did, default=False)
+        if not deck_obj:
+            return {
+                "success": False,
+                "deckId": deck_id_raw,
+                "suspended": suspended,
+                "affected": 0,
+                "error": "Deck not found",
+            }
+
+        deck_name = str(deck_obj.get("name") or "")
+        escaped = deck_name.replace("\\", "\\\\").replace('"', '\\"')
+        state_filter = "-is:suspended" if suspended else "is:suspended"
+        cids = list(col.find_cards(f'deck:"{escaped}" {state_filter}'))
+        if cids:
+            if suspended:
+                col.sched.suspend_cards(cids)
+            else:
+                col.sched.unsuspend_cards(cids)
+        return {
+            "success": True,
+            "deckId": deck_id_raw,
+            "deckName": deck_name,
+            "suspended": suspended,
+            "affected": len(cids),
+        }
+
     # ---- Import / Export & System Maintenance Tools ----
 
     def trigger_native_import(self, data: Dict[str, Any] = None) -> Dict[str, Any]:
@@ -2422,7 +3190,7 @@ class DeckService:
             "success": True,
             "triggered": triggered,
             "message": (
-                "已唤起 Anki 原生导入向导（支持 .apkg / .colpkg / 文本卡片包）"
+                "已打开 Anki 原生导入窗口（支持 .apkg / .colpkg / 文本卡片包）"
                 if lang == "zh-CN"
                 else "Opened native Anki Import dialog (.apkg / .colpkg / text)"
             ),
@@ -2459,7 +3227,7 @@ class DeckService:
             "success": True,
             "triggered": triggered,
             "message": (
-                "已唤起 Anki 原生导出向导（支持导出 .apkg 牌组包或 .colpkg 集合备份）"
+                "已打开 Anki 原生导出窗口（支持导出 .apkg 牌组包或 .colpkg 集合备份）"
                 if lang == "zh-CN"
                 else "Opened native Anki Export dialog (.apkg / .colpkg)"
             ),
@@ -2797,7 +3565,7 @@ class DeckService:
                 "emptyCount": cnt,
                 "emptyCards": empty_items[:30],
                 "message": (
-                    (f"扫描完成：发现 {cnt} 张空白或缺失挖空序号的卡片，可一键清理" if cnt > 0 else "扫描完成：当前集合没有空白卡片或失效挖空卡")
+                    (f"扫描完成：发现 {cnt} 张空白或失效挖空卡片，可点击清理" if cnt > 0 else "扫描完成：当前集合没有空白卡片或失效挖空卡")
                     if lang == "zh-CN"
                     else (f"Found {cnt} empty cards ready to clean." if cnt > 0 else "No empty cards found.")
                 ),
@@ -2860,7 +3628,7 @@ class DeckService:
                 "removedCount": removed_cnt,
                 "emptyCount": 0,
                 "message": (
-                    f"已成功清理 {removed_cnt} 张空白/失效卡片"
+                    f"已清理 {removed_cnt} 张空白/失效卡片"
                     if lang == "zh-CN"
                     else f"Cleaned {removed_cnt} empty cards."
                 ),
@@ -3003,8 +3771,12 @@ class DeckService:
         return f"{dt.day:02d}/{dt.month:02d} · {short_wd}"
 
     @staticmethod
-    def _empty_advanced_stats(lang: str = "zh-CN") -> Dict[str, Any]:
+    def _empty_advanced_stats(lang: str = "zh-CN", deck_id: str = "all", period: str = "30d") -> Dict[str, Any]:
         today_label = "今天" if lang == "zh-CN" else "Today"
+        period_days_map: Dict[str, Optional[int]] = {"7d": 7, "30d": 30, "90d": 90, "all": None}
+        p_key = period if period in period_days_map else "30d"
+        p_days = period_days_map[p_key]
+        gran_map = {"7d": "day", "30d": "3day", "90d": "week", "all": "month"}
 
         def empty_tr():
             return {
@@ -3035,13 +3807,14 @@ class DeckService:
             ],
             "retentionCurve": [
                 {
-                    "period": ("本周" if i == 11 else f"{11 - i}周前") if lang == "zh-CN" else ("Now" if i == 11 else f"-{11 - i}w"),
+                    "period": today_label if i == 9 else f"-{(9 - i) * 3}d",
                     "retentionRate": 0.0,
                     "lapseRate": 0.0,
                     "reviews": 0,
                 }
-                for i in range(12)
+                for i in range(10)
             ],
+            "retentionGranularity": gran_map[p_key],
             "hourlyDistribution": [
                 {"hour": f"{h:02d}:00", "count": 0, "accuracy": 0}
                 for h in range(24)
@@ -3055,8 +3828,29 @@ class DeckService:
                 "young": {"pass": 0, "total": 0, "rate": 0.0},
                 "mature": {"pass": 0, "total": 0, "rate": 0.0},
             },
-            "trueRetention": {"last30d": empty_tr(), "allTime": empty_tr()},
+            "trueRetention": {
+                "last30d": empty_tr(),
+                "allTime": empty_tr(),
+                "selectedPeriod": empty_tr(),
+            },
             "dailyLoad": 0.0,
+            "deckComparison": [],
+            "summary": {
+                "deckId": deck_id,
+                "period": p_key,
+                "periodDays": p_days,
+                "reviewsInPeriod": 0,
+                "reviewsPrevPeriod": None if p_days is None else 0,
+                "focusMinutesInPeriod": 0,
+                "newlyMaturedInPeriod": 0,
+                "newlyMatured7d": 0,
+                "newlyMatured30d": 0,
+                "reviewsThisWeek": 0,
+                "reviewsLastWeek": 0,
+                "focusMinutesThisWeek": 0,
+                "desiredRetention": None,
+                "bestHour": None,
+            },
         }
 
     @classmethod
@@ -3080,6 +3874,7 @@ class DeckService:
         )
         return {
             "userName": profile_name,
+            "profileName": "",
             "greeting": cls._get_greeting(now.hour, lang),
             "dateDisplay": cls._format_date_display(now, lang),
             "dayBoundary": day_boundary,
@@ -3105,15 +3900,29 @@ class DeckService:
                 "tipsHiddenOn": str(cfg.get("dashboard_tips_hidden_on") or "").strip(),
                 "autoPlayFrontAudio": cls._normalize_review_audio_prefs(cfg)[0],
                 "autoPlayBackAudio": cls._normalize_review_audio_prefs(cfg)[1],
+                "cardAudioVolume": cls._normalize_audio_volume_prefs(cfg)[0],
                 "reviewSwipeGestures": cls._resolve_review_swipe_gestures(cfg),
                 "reviewSwipeLeftAction": cls._normalize_review_swipe_actions(cfg)[0],
                 "reviewSwipeRightAction": cls._normalize_review_swipe_actions(cfg)[1],
+                "mcqShuffleOptions": cls._normalize_mcq_prefs(cfg)[0],
+                "reviewFeedbackSound": cls._normalize_mcq_prefs(cfg)[1],
+                "reviewFeedbackSoundVolume": cls._normalize_audio_volume_prefs(cfg)[1],
+                "showReviewRatingToast": cls._coerce_bool(
+                    cfg.get("show_review_rating_toast", True), True
+                ),
+                "showReviewMilestones": cls._coerce_bool(
+                    cfg.get("show_review_milestones", True), True
+                ),
+                "cardPaperStyle": cls._normalize_card_paper_style(cfg),
                 "zenSoundEnabled": cls._normalize_zen_audio_prefs(cfg)[0],
                 "zenSfxVolume": cls._normalize_zen_audio_prefs(cfg)[1],
                 "zenAmbienceVolume": cls._normalize_zen_audio_prefs(cfg)[2],
                 "zenAmbience": cls._normalize_zen_audio_prefs(cfg)[3],
                 "supportPrompt": cls._normalize_support_prompt(cfg),
                 "lastSeenWhatsNewId": cls._normalize_whats_new_id(cfg),
+                "onboardingCompletedId": cls._normalize_onboarding_id(cfg),
+                "quickGuideSeen": cls._coerce_bool(cfg.get("quick_guide_seen", False), False),
+                "studyGoalHintSeen": cls._resolve_study_goal_hint_seen(cfg),
                 "debugMode": bool(cfg.get("debug_mode", False)),
             },
             "vacation": {
@@ -3134,6 +3943,8 @@ class DeckService:
                 "hasAvalanche": False,
                 "suggestedDays": 7,
             },
+            "easyDays": summarize_collection_easy_days(None),
+            "upcomingPeak": None,
             "lastRescueReceipt": cfg.get("last_rescue_receipt"),
             "todayStats": {
                 "completed": 0,

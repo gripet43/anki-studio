@@ -124,6 +124,17 @@ class TestAnalyticsService(unittest.TestCase):
                 "theme": "oled",
                 "show_illustrations": False,
                 "review_dock_position": "side",
+                "answer_button_mode": "four",
+                "review_card_paper_style": "cotton",
+                "compat_mode": True,
+                "review_swipe_gestures": True,
+                "review_stage_width": "wide",
+                "review_content_scale": 115,
+                "review_font_family": "serif",
+                "review_feedback_sound": True,
+                "show_review_milestones": False,
+                "zen_ambience": "rain",
+                "sidebar_collapsed": True,
             }
         )
         svc.start()
@@ -135,8 +146,21 @@ class TestAnalyticsService(unittest.TestCase):
                 "theme": "dark",
                 "show_illustrations": False,
                 "review_dock_position": "side",
+                "answer_button_mode": "four",
+                "card_paper_style": "cotton",
+                "compat_mode": True,
+                "review_swipe_gestures": True,
+                "review_stage_width": "wide",
+                "review_content_scale": 115,
+                "review_font_family": "serif",
+                "review_feedback_sound": True,
+                "show_review_milestones": False,
+                "zen_ambience": "rain",
+                "sidebar_collapsed": True,
             },
         )
+        # Ensure serialized 15-key snapshot stays comfortably under the legacy 512-byte Worker cap.
+        self.assertLess(len(json.dumps(dau["props"]).encode("utf-8")), 512)
 
         # Invalid or missing values fall back cleanly to defaults.
         svc2, cfg2 = self._service(
@@ -144,9 +168,16 @@ class TestAnalyticsService(unittest.TestCase):
                 "analytics_endpoint": "https://stats.example.com/v1/events",
                 "accent_color": "neon-pink",
                 "theme": "weird",
+                "answer_button_mode": "triple",
+                "review_card_paper_style": "parchment",
+                "review_stage_width": "mega",
+                "review_content_scale": 999,
+                "review_font_family": "comic-sans",
+                "zen_ambience": "disco",
             }
         )
-        svc2.start()
+        with mock.patch("platform.system", return_value="Windows"):
+            svc2.start()
         dau2 = [e for e in cfg2["analytics_queue"] if e["event"] == "daily_active"][0]
         self.assertEqual(
             dau2["props"],
@@ -155,8 +186,51 @@ class TestAnalyticsService(unittest.TestCase):
                 "theme": "auto",
                 "show_illustrations": True,
                 "review_dock_position": "bottom",
+                "answer_button_mode": "binary",
+                "card_paper_style": "note",
+                "compat_mode": False,
+                "review_swipe_gestures": False,
+                "review_stage_width": "auto",
+                "review_content_scale": 100,
+                "review_font_family": "default",
+                "review_feedback_sound": False,
+                "show_review_milestones": True,
+                "zen_ambience": "silent",
+                "sidebar_collapsed": False,
             },
         )
+
+        # Missing swipe setting follows platform-adaptive default (macOS ON / Windows OFF).
+        svc_missing_mac, cfg_missing_mac = self._service(
+            {"analytics_endpoint": "https://stats.example.com/v1/events"}
+        )
+        with mock.patch("platform.system", return_value="Darwin"):
+            svc_missing_mac.start()
+        dau_missing_mac = [e for e in cfg_missing_mac["analytics_queue"] if e["event"] == "daily_active"][0]
+        self.assertTrue(dau_missing_mac["props"]["review_swipe_gestures"])
+
+        # Legacy "auto" swipe setting preserves macOS ON / Windows OFF parity.
+        svc_mac, cfg_mac = self._service(
+            {
+                "analytics_endpoint": "https://stats.example.com/v1/events",
+                "review_swipe_gestures": "auto",
+            }
+        )
+        with mock.patch("platform.system", return_value="Darwin"):
+            svc_mac.start()
+        dau_mac = [e for e in cfg_mac["analytics_queue"] if e["event"] == "daily_active"][0]
+        self.assertTrue(dau_mac["props"]["review_swipe_gestures"])
+
+        svc_win, cfg_win = self._service(
+            {
+                "analytics_endpoint": "https://stats.example.com/v1/events",
+                "review_swipe_gestures": "auto",
+            }
+        )
+        with mock.patch("platform.system", return_value="Windows"):
+            svc_win.start()
+        dau_win = [e for e in cfg_win["analytics_queue"] if e["event"] == "daily_active"][0]
+        self.assertFalse(dau_win["props"]["review_swipe_gestures"])
 
     def test_flush_async_never_touches_config_from_background_thread(self):
         main_tid = threading.get_ident()

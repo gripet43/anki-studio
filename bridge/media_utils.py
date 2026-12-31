@@ -107,6 +107,24 @@ def _to_http_uri(http_base_url: str, rel_name: str) -> str:
     return f"{base}/{quoted}" if base else clean_name
 
 
+def _resolve_media_filename(media_dir: str, raw_name: str) -> str:
+    """Resolve an HTML media filename against ``media_dir`` without double-decoding literal ``%XX`` names.
+
+    If ``raw_name`` (e.g. ``中文 图片 #1%20test.png``) literally exists inside ``media_dir``,
+    preserve it verbatim so URL-quoting encodes ``%`` as ``%25``; otherwise fall back to
+    ``urllib.parse.unquote(raw_name)`` for standard percent-encoded HTML references.
+    """
+    if not raw_name:
+        return ""
+    if media_dir:
+        try:
+            if (Path(media_dir) / raw_name).exists():
+                return raw_name
+        except OSError:
+            pass
+    return urllib.parse.unquote(raw_name)
+
+
 def resolve_media_img_src_for_webview(
     raw_html: str, media_dir: str, http_base_url: str = ""
 ) -> str:
@@ -152,7 +170,9 @@ def resolve_media_img_src_for_webview(
                     return src_match.group(0)
                 media_m = DATA_ANKI_MEDIA_RE.search(tag)
                 if media_m and media_dir:
-                    fallback_name = urllib.parse.unquote(html.unescape(media_m.group(2).strip()))
+                    fallback_name = _resolve_media_filename(
+                        media_dir, html.unescape(media_m.group(2).strip())
+                    )
                     candidate = Path(media_dir) / fallback_name
                     if fallback_name and candidate.exists():
                         uri = (
@@ -163,7 +183,7 @@ def resolve_media_img_src_for_webview(
                         return f'{lead}{eq_part}{q}{html.escape(uri, quote=True)}{q}'
                 return src_match.group(0)
 
-            decoded_name = urllib.parse.unquote(src_clean)
+            decoded_name = _resolve_media_filename(media_dir, src_clean)
             uri = (
                 _to_http_uri(http_base_url, decoded_name)
                 if http_base_url
@@ -173,7 +193,48 @@ def resolve_media_img_src_for_webview(
 
         return IMG_SRC_ATTR_RE.sub(_attr_replacer, tag, count=1)
 
-    return IMG_TAG_RE.sub(_tag_replacer, raw_html)
+    rewritten = IMG_TAG_RE.sub(_tag_replacer, raw_html)
+
+    # Also rewrite relative URLs inside <img srcset="..."> and <picture><source srcset="...">
+    if "srcset" in rewritten.lower():
+        def _srcset_tag_replacer(tag_match):
+            tag = tag_match.group(0)
+
+            def _srcset_attr_replacer(ss_match):
+                lead, eq_part, quote, val = ss_match.groups()
+                if not val:
+                    return ss_match.group(0)
+                parts = []
+                changed = False
+                for entry in val.split(","):
+                    stripped = entry.strip()
+                    if not stripped:
+                        continue
+                    tokens = stripped.split()
+                    raw_u = html.unescape(tokens[0])
+                    lower_u = raw_u.lower()
+                    if lower_u.startswith(("http://", "https://", "//", "data:", "blob:", "file://", "/")):
+                        parts.append(stripped)
+                        continue
+                    decoded_u = _resolve_media_filename(media_dir, raw_u)
+                    new_u = (
+                        _to_http_uri(http_base_url, decoded_u)
+                        if http_base_url
+                        else _to_file_uri(media_dir, decoded_u)
+                    )
+                    if new_u:
+                        tokens[0] = html.escape(new_u, quote=True)
+                        changed = True
+                    parts.append(" ".join(tokens))
+                if not changed:
+                    return ss_match.group(0)
+                return f"{lead}{eq_part}{quote}{', '.join(parts)}{quote}"
+
+            return _MEDIA_SRCSET_ATTR_RE.sub(_srcset_attr_replacer, tag)
+
+        rewritten = _MEDIA_EL_TAG_RE.sub(_srcset_tag_replacer, rewritten)
+
+    return rewritten
 
 
 def normalize_media_html_for_storage(raw_html: str, media_dir: str) -> str:
@@ -1203,6 +1264,8 @@ def sanitize_rendered_card_html(
             cleaned,
         )
         cleaned = re.sub(r"(<b\b[^>]*>)\s+(?=<ruby\b)", r"\1", cleaned)
+    if "color" in cleaned.lower():
+        cleaned = adapt_inline_colors_for_studio_theme(cleaned)
     return cleaned
 
 
@@ -1320,6 +1383,77 @@ CARD_ROOT_CLASS = "anki-native-card"
 # 两份模板 CSS 的 display 规则互不干扰。必须与前端 CommandPaletteModal 的
 # NATIVE_CARD_FRONT_ROOT 保持一致。
 CARD_FRONT_ROOT_CLASS = "anki-native-card-front"
+
+_NIGHT_CLASS_NAME_RE = r"\.(?:nightMode|night_mode|night-mode)(?![A-Za-z0-9_-])"
+_CSS_NIGHT_TOKEN_RE = re.compile(_NIGHT_CLASS_NAME_RE, flags=re.I)
+_CSS_NOT_NIGHT_RE = re.compile(
+    r":not\(\s*" + _NIGHT_CLASS_NAME_RE + r"\s*\)",
+    flags=re.I,
+)
+_CSS_NIGHT_COMPOUND_TOKEN_RE = re.compile(
+    r":(?:is|where)\(\s*(?:" + _NIGHT_CLASS_NAME_RE + r"\s*(?:,\s*" + _NIGHT_CLASS_NAME_RE + r"\s*)*)\)"
+    r"|" + _NIGHT_CLASS_NAME_RE,
+    flags=re.I,
+)
+_CSS_BASIC_ROOT_SEL_RE = re.compile(
+    r"^(?:html|body|:root|\.card|body\.card|div\.card|html\s+body(?:\.card)?|html\s*>\s*body(?:\.card)?)$",
+    flags=re.I,
+)
+_CSS_CLOZE_ONLY_SEL_RE = re.compile(
+    r"^(?:span|div)?\.(?:cloze|cloze-inactive)(?:\[[^\]]*\])?$",
+    flags=re.I,
+)
+_CSS_BASIC_AUX_SEL_RE = re.compile(
+    r"^(?:hr|(?:span|div)?\.(?:cloze|cloze-inactive)|\.typeGood|\.typeBad|\.typeMissed|#typeans)$",
+    flags=re.I,
+)
+_CSS_BASIC_LIGHT_BG_VALUES = frozenset(
+    {
+        "white",
+        "#fff",
+        "#ffffff",
+        "#fafafa",
+        "#f9f9f9",
+        "#f8f8f8",
+        "#f8f9fa",
+        "#f8fafc",
+        "rgb(255,255,255)",
+        "rgba(255,255,255,1)",
+        "transparent",
+        "inherit",
+        "initial",
+        "unset",
+        "none",
+    }
+)
+_CSS_BASIC_DARK_FG_VALUES = frozenset(
+    {
+        "black",
+        "#000",
+        "#000000",
+        "#111",
+        "#111111",
+        "#1a1a1a",
+        "#1d1d1f",
+        "#222",
+        "#222222",
+        "#333",
+        "#333333",
+        "rgb(0,0,0)",
+        "rgba(0,0,0,1)",
+        "inherit",
+        "initial",
+        "unset",
+        "currentcolor",
+    }
+)
+_CSS_NEUTRAL_PROP_VALUES = frozenset(
+    {"transparent", "inherit", "initial", "unset", "none", "currentcolor"}
+)
+_CSS_LEADING_AT_STATEMENT_RE = re.compile(
+    r"^\s*@(?:charset|namespace)\b[^;]*;\s*",
+    flags=re.I,
+)
 
 
 _HTML_COMMENT_OR_SCRIPT_RE = re.compile(
@@ -1622,7 +1756,25 @@ def _split_top_level(text: str, sep: str = ",") -> list[str]:
     parts: list[str] = []
     buf: list[str] = []
     depth = 0
-    for ch in text:
+    in_quote: Optional[str] = None
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if in_quote is not None:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            buf.append(ch)
+            i += 1
+            continue
         if ch in "([":
             depth += 1
         elif ch in ")]":
@@ -1632,24 +1784,856 @@ def _split_top_level(text: str, sep: str = ",") -> list[str]:
             buf = []
         else:
             buf.append(ch)
+        i += 1
     parts.append("".join(buf))
     return [p.strip() for p in parts if p.strip()]
 
 
-def _scope_selector_list(selectors: str, scope: str) -> str:
-    scoped: list[str] = []
-    for sel in _split_top_level(selectors):
-        root = CSS_ROOT_SELECTOR_RE.match(sel)
-        if root:
-            rest = sel[root.end():].strip()
-            scoped.append(f"{scope} {rest}" if rest else scope)
+def _iter_css_style_rules(css_text: str):
+    """遍历 CSS 中的常规样式规则 ``(prelude, body)``（递归展开容器 at-rule，跳过 print/@keyframes/@font-face）。"""
+    buf: list[str] = []
+    i, n = 0, len(css_text)
+    in_quote: Optional[str] = None
+    while i < n:
+        ch = css_text[i]
+        if in_quote is not None:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(css_text[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "{":
+            prelude = "".join(buf).strip()
+            buf = []
+            depth = 1
+            i += 1
+            start = i
+            body_quote: Optional[str] = None
+            while i < n and depth:
+                bch = css_text[i]
+                if body_quote is not None:
+                    if bch == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if bch == body_quote:
+                        body_quote = None
+                    i += 1
+                    continue
+                if bch in ('"', "'"):
+                    body_quote = bch
+                    i += 1
+                    continue
+                if bch == "{":
+                    depth += 1
+                elif bch == "}":
+                    depth -= 1
+                i += 1
+            body = css_text[start : i - 1] if depth == 0 else css_text[start:]
+            if not prelude:
+                continue
+            if prelude.startswith("@"):
+                low = prelude.lower()
+                if low.startswith(CSS_AT_SCOPED) and not re.match(
+                    r"^@media\s+(?:only\s+)?print\b", low
+                ):
+                    yield from _iter_css_style_rules(body)
+            else:
+                yield (prelude, body)
+            continue
+        if ch == "}":
+            buf = []
+            i += 1
+            continue
+        if ch == ";":
+            buf.append(ch)
+            if "".join(buf).strip().startswith("@"):
+                buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+
+
+def _parse_css_declarations(body: str) -> list[tuple[str, str]]:
+    decls: list[tuple[str, str]] = []
+    for chunk in _split_top_level(body, ";"):
+        if ":" not in chunk:
+            continue
+        prop, val = chunk.split(":", 1)
+        prop_clean = prop.strip().lower()
+        val_clean = val.strip()
+        if prop_clean and val_clean:
+            decls.append((prop_clean, val_clean))
+    return decls
+
+
+def _strip_leading_root_selectors(sel: str) -> str:
+    rest = sel.strip()
+    while True:
+        m = CSS_ROOT_SELECTOR_RE.match(rest)
+        if not m:
+            break
+        after = rest[m.end() :].strip()
+        if after.startswith(">") and CSS_ROOT_SELECTOR_RE.match(after[1:].strip()):
+            rest = after[1:].strip()
         else:
-            scoped.append(f"{scope} {sel}")
+            rest = after
+    return rest
+
+
+_PSEUDO_FUNC_START_RE = re.compile(r":(not|is|where)\(", flags=re.I)
+
+
+def _find_matching_paren(text: str, open_idx: int) -> int:
+    depth = 1
+    i = open_idx + 1
+    n = len(text)
+    in_quote: Optional[str] = None
+    while i < n and depth > 0:
+        ch = text[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _expand_night_selector_variants(sel: str) -> list[tuple[str, str]]:
+    """Splits pseudo-function lists (`:not(...)`, `:is(...)`, `:where(...)`) containing night-mode tokens.
+
+    Returns list of `(force_mode, rewritten_sel)` where `force_mode` is `'not-night'` or `''`
+    (meaning inspect remaining selector for `.nightMode` tokens normally).
+    """
+    m = _PSEUDO_FUNC_START_RE.search(sel)
+    while m:
+        close_idx = _find_matching_paren(sel, m.end() - 1)
+        if close_idx < 0:
+            break
+        fn_name = m.group(1).lower()
+        args = _split_top_level(sel[m.end() : close_idx], ",")
+        if any(_CSS_NIGHT_TOKEN_RE.search(a) for a in args):
+            prefix = sel[: m.start()]
+            suffix = sel[close_idx + 1 :]
+            if fn_name == "not":
+                other_args = [a for a in args if not _CSS_NIGHT_TOKEN_RE.search(a)]
+                replacement = f":not({', '.join(other_args)})" if other_args else ""
+                rewritten = f"{prefix}{replacement}{suffix}".strip()
+                out: list[tuple[str, str]] = []
+                for sub_mode, sub_sel in _expand_night_selector_variants(rewritten):
+                    out.append((sub_mode or "not-night", sub_sel))
+                return out or [("not-night", rewritten)]
+            else:
+                night_args = [a for a in args if _CSS_NIGHT_TOKEN_RE.search(a)]
+                other_args = [a for a in args if not _CSS_NIGHT_TOKEN_RE.search(a)]
+                out = []
+                # Collapse pure/partial night-mode args into concrete branches
+                seen_night: set[str] = set()
+                for n_arg in night_args:
+                    collapsed = _CSS_NIGHT_TOKEN_RE.sub(".nightMode", n_arg)
+                    if collapsed in seen_night:
+                        continue
+                    seen_night.add(collapsed)
+                    candidate = f"{prefix}{n_arg}{suffix}".strip()
+                    out.extend(_expand_night_selector_variants(candidate))
+                if other_args:
+                    other_fn = f":{fn_name}({', '.join(other_args)})"
+                    candidate_other = f"{prefix}{other_fn}{suffix}".strip()
+                    out.extend(_expand_night_selector_variants(candidate_other))
+                return out
+        m = _PSEUDO_FUNC_START_RE.search(sel, close_idx + 1)
+    return [("", sel)]
+
+
+def _strip_night_tokens_preserving_boundary(sel: str) -> tuple[str, bool]:
+    """Strips night-mode class tokens from `sel`, returning `(rest, had_ws_before_leading_colon)`."""
+    first_match = _CSS_NIGHT_TOKEN_RE.search(sel)
+    had_ws_before_colon = False
+    if first_match:
+        before = sel[: first_match.start()]
+        after = sel[first_match.end() :]
+        if after and after[0].isspace() and after.lstrip().startswith(":") and (
+            not before.strip() or _CSS_BASIC_ROOT_SEL_RE.match(before.strip())
+        ):
+            had_ws_before_colon = True
+    cleaned = _CSS_NIGHT_TOKEN_RE.sub("", sel)
+    cleaned = _strip_leading_root_selectors(cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned, had_ws_before_colon
+
+
+def classify_card_css_dark_mode(css_text: str) -> str:
+    """判定模板 CSS 在非兼容模式（Track A）深色主题下的适配级别。
+
+    返回值：
+    - ``"dark-aware"``：模板显式声明了有效的 ``.nightMode`` / ``.night_mode`` / ``.night-mode``
+      深色样式（排除仅遗留一条 ``.nightMode .cloze`` 却对正文硬编码浅色/深字的老模板）；
+      深色下撤掉白纸兜底，并把夜色选择器接入宿主 ``.dark``。
+    - ``"basic"``：仅包含 Anki 默认 Basic / 极简排版规则（仅根 ``.card`` 设默认白底黑字，
+      子元素无硬编码颜色或背景）；深色下撤掉白纸兜底并切换为透明底 + 宿主文字色。
+    - ``"light-only"``：第三方浅色硬编码模板；深色下保留白纸兜底保护可读性。
+    """
+    if not css_text or not css_text.strip():
+        return "light-only"
+    clean_css = CSS_COMMENT_RE.sub("", css_text)
+    has_any_rule = False
+    has_any_night_rule = False
+    has_broad_night_rule = False
+    basic_safe = True
+    has_cloze_color_without_night = False
+
+    for prelude, body in _iter_css_style_rules(clean_css):
+        decls = _parse_css_declarations(body)
+        if not decls:
+            continue
+        has_any_rule = True
+        for raw_sel in _split_top_level(prelude):
+            for force_mode, sel in _expand_night_selector_variants(raw_sel):
+                is_pos_night = force_mode != "not-night" and bool(_CSS_NIGHT_TOKEN_RE.search(sel))
+                if is_pos_night:
+                    has_any_night_rule = True
+                    rem, _ = _strip_night_tokens_preserving_boundary(sel)
+                    rem = re.sub(
+                        r"^(?:div)?\.card(?:\s*>\s*|\s+)", "", rem, flags=re.I
+                    ).strip()
+                    rem = rem.lstrip(">").strip()
+                    if not _CSS_CLOZE_ONLY_SEL_RE.match(rem):
+                        has_broad_night_rule = True
+                    continue
+
+                norm_sel = sel.strip()
+                if _CSS_BASIC_ROOT_SEL_RE.match(norm_sel):
+                    for prop, val in decls:
+                        val_low = re.sub(r"\s+", "", val.lower())
+                        if prop in ("color", "background", "background-color"):
+                            if "!important" in val_low:
+                                basic_safe = False
+                                break
+                            if prop in ("background", "background-color"):
+                                if (
+                                    "url(" in val_low
+                                    or "gradient(" in val_low
+                                    or val_low not in _CSS_BASIC_LIGHT_BG_VALUES
+                                ):
+                                    basic_safe = False
+                                    break
+                            elif prop == "color":
+                                if val_low not in _CSS_BASIC_DARK_FG_VALUES:
+                                    basic_safe = False
+                                    break
+                        elif (
+                            prop == "background-image"
+                            and val_low not in _CSS_NEUTRAL_PROP_VALUES
+                        ):
+                            basic_safe = False
+                            break
+                elif _CSS_CLOZE_ONLY_SEL_RE.match(norm_sel):
+                    for prop, val in decls:
+                        val_low = re.sub(r"\s+", "", val.lower())
+                        if prop in (
+                            "color",
+                            "background",
+                            "background-color",
+                            "background-image",
+                        ):
+                            if val_low not in _CSS_NEUTRAL_PROP_VALUES:
+                                has_cloze_color_without_night = True
+                elif _CSS_BASIC_AUX_SEL_RE.match(norm_sel):
+                    continue
+                else:
+                    for prop, val in decls:
+                        val_low = re.sub(r"\s+", "", val.lower())
+                        if prop in (
+                            "color",
+                            "background",
+                            "background-color",
+                            "background-image",
+                        ):
+                            if val_low not in _CSS_NEUTRAL_PROP_VALUES:
+                                basic_safe = False
+                                break
+
+    if has_broad_night_rule:
+        return "dark-aware"
+    if has_any_night_rule and basic_safe:
+        return "dark-aware"
+    if has_any_rule and basic_safe and not has_cloze_color_without_night:
+        return "basic"
+    return "light-only"
+
+
+_NAMED_CSS_COLORS: Dict[str, Tuple[int, int, int]] = {
+    "black": (0, 0, 0),
+    "white": (255, 255, 255),
+    "snow": (255, 250, 250),
+    "ivory": (255, 255, 240),
+    "whitesmoke": (245, 245, 245),
+    "ghostwhite": (248, 248, 255),
+    "floralwhite": (255, 250, 240),
+    "linen": (250, 240, 230),
+    "beige": (245, 245, 220),
+    "gainsboro": (220, 220, 220),
+    "lightgray": (211, 211, 211),
+    "lightgrey": (211, 211, 211),
+    "silver": (192, 192, 192),
+    "darkgray": (169, 169, 169),
+    "darkgrey": (169, 169, 169),
+    "gray": (128, 128, 128),
+    "grey": (128, 128, 128),
+    "dimgray": (105, 105, 105),
+    "dimgrey": (105, 105, 105),
+    "slategray": (112, 128, 144),
+    "slategrey": (112, 128, 144),
+    "darkslategray": (47, 79, 79),
+    "darkslategrey": (47, 79, 79),
+    "red": (255, 0, 0),
+    "darkred": (139, 0, 0),
+    "crimson": (220, 20, 60),
+    "firebrick": (178, 34, 34),
+    "maroon": (128, 0, 0),
+    "coral": (255, 127, 80),
+    "tomato": (255, 99, 71),
+    "orange": (255, 165, 0),
+    "darkorange": (255, 140, 0),
+    "gold": (255, 215, 0),
+    "yellow": (255, 255, 0),
+    "olive": (128, 128, 0),
+    "green": (0, 128, 0),
+    "darkgreen": (0, 100, 0),
+    "forestgreen": (34, 139, 34),
+    "seagreen": (46, 139, 87),
+    "lime": (0, 255, 0),
+    "teal": (0, 128, 128),
+    "cyan": (0, 255, 255),
+    "aqua": (0, 255, 255),
+    "blue": (0, 0, 255),
+    "darkblue": (0, 0, 139),
+    "mediumblue": (0, 0, 205),
+    "navy": (0, 0, 128),
+    "royalblue": (65, 105, 225),
+    "dodgerblue": (30, 144, 255),
+    "steelblue": (70, 130, 180),
+    "skyblue": (135, 206, 235),
+    "lightblue": (173, 216, 230),
+    "indigo": (75, 0, 130),
+    "purple": (128, 0, 128),
+    "darkviolet": (148, 0, 211),
+    "magenta": (255, 0, 255),
+    "fuchsia": (255, 0, 255),
+    "pink": (255, 192, 203),
+    "deeppink": (255, 20, 147),
+    "brown": (165, 42, 42),
+    "chocolate": (210, 105, 30),
+}
+_LIGHT_CANVAS_RGB: Tuple[int, int, int] = (255, 255, 255)
+_DARK_CANVAS_RGB: Tuple[int, int, int] = (28, 30, 40)
+_RGBA_RE = re.compile(
+    r"^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$"
+)
+_BG_IMAGE_OR_GRADIENT_RE = re.compile(
+    r"\b(?:url|linear-gradient|radial-gradient|conic-gradient)\s*\(", re.I
+)
+_NIGHT_SEL_CHECK_RE = re.compile(r"\.(?:nightMode|night_mode|night-mode)\b")
+_PURE_ROOT_STRIP_NIGHT_RE = re.compile(r"(?:html|body)?\.(?:nightMode|night_mode|night-mode)\b")
+_PURE_ROOT_STRIP_TAG_RE = re.compile(r"^(?:html|body|:root)(?=\s|>|$|\.|#|\[|:)", re.I)
+
+
+def _parse_css_color_rgb(raw: str) -> Optional[Tuple[int, int, int]]:
+    s = re.sub(r"!\s*important", "", raw or "", flags=re.I).strip().lower()
+    if not s or s in ("transparent", "inherit", "currentcolor", "none") or s.startswith("var("):
+        return None
+    if s in _NAMED_CSS_COLORS:
+        return _NAMED_CSS_COLORS[s]
+    if s.startswith("#"):
+        hx = s[1:]
+        if len(hx) in (3, 4):
+            try:
+                return (int(hx[0] * 2, 16), int(hx[1] * 2, 16), int(hx[2] * 2, 16))
+            except ValueError:
+                return None
+        if len(hx) in (6, 8):
+            try:
+                return (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
+            except ValueError:
+                return None
+        return None
+    m = _RGBA_RE.match(s)
+    if not m:
+        return None
+    if m.group(4) is not None:
+        raw_a = m.group(4)
+        try:
+            alpha = float(raw_a[:-1]) / 100.0 if raw_a.endswith("%") else float(raw_a)
+            if alpha <= 0.12:
+                return None
+        except ValueError:
+            pass
+    try:
+        return (int(round(float(m.group(1)))), int(round(float(m.group(2)))), int(round(float(m.group(3)))))
+    except ValueError:
+        return None
+
+
+def _extract_bg_color_rgb(val: str) -> Tuple[Optional[Tuple[int, int, int]], bool]:
+    low = (val or "").strip().lower()
+    if _BG_IMAGE_OR_GRADIENT_RE.search(low):
+        return None, True
+    direct = _parse_css_color_rgb(low)
+    if direct is not None:
+        return direct, False
+    for tok in re.sub(r"!\s*important", "", low, flags=re.I).strip().split():
+        rgb = _parse_css_color_rgb(tok)
+        if rgb is not None:
+            return rgb, False
+    return None, False
+
+
+def _relative_luminance(rgb: Tuple[int, int, int]) -> float:
+    def _to_lin(v: int) -> float:
+        c = max(0.0, min(255.0, float(v))) / 255.0
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * _to_lin(rgb[0]) + 0.7152 * _to_lin(rgb[1]) + 0.0722 * _to_lin(rgb[2])
+
+
+def _contrast_ratio(a: Tuple[int, int, int], b: Tuple[int, int, int]) -> float:
+    l1, l2 = _relative_luminance(a), _relative_luminance(b)
+    return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+
+def _rgb_to_hsl(rgb: Tuple[int, int, int]) -> Tuple[float, float, float]:
+    r, g, b = rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0
+    mx, mn = max(r, g, b), min(r, g, b)
+    l = (mx + mn) / 2.0
+    if mx == mn:
+        return 0.0, 0.0, l
+    d = mx - mn
+    s = d / (2.0 - mx - mn) if l > 0.5 else d / (mx + mn)
+    if mx == r:
+        h = (g - b) / d + (6.0 if g < b else 0.0)
+    elif mx == g:
+        h = (b - r) / d + 2.0
+    else:
+        h = (r - g) / d + 4.0
+    return h / 6.0, s, l
+
+
+def _hsl_to_rgb(h: float, s: float, l: float) -> Tuple[int, int, int]:
+    if s == 0.0:
+        v = int(round(l * 255.0))
+        return (v, v, v)
+
+    def _hue2rgb(p: float, q: float, t: float) -> float:
+        if t < 0.0:
+            t += 1.0
+        if t > 1.0:
+            t -= 1.0
+        if t < 1.0 / 6.0:
+            return p + (q - p) * 6.0 * t
+        if t < 0.5:
+            return q
+        if t < 2.0 / 3.0:
+            return p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        return p
+
+    q = l * (1.0 + s) if l < 0.5 else l + s - l * s
+    p = 2.0 * l - q
+    return (
+        int(round(_hue2rgb(p, q, h + 1.0 / 3.0) * 255.0)),
+        int(round(_hue2rgb(p, q, h) * 255.0)),
+        int(round(_hue2rgb(p, q, h - 1.0 / 3.0) * 255.0)),
+    )
+
+
+def _rgb_to_hex(rgb: Tuple[int, int, int]) -> str:
+    return "#{:02x}{:02x}{:02x}".format(
+        max(0, min(255, int(round(rgb[0])))),
+        max(0, min(255, int(round(rgb[1])))),
+        max(0, min(255, int(round(rgb[2])))),
+    )
+
+
+def _adjust_accent_for_canvas(
+    rgb: Tuple[int, int, int],
+    target_canvas: Tuple[int, int, int],
+    direction: str,
+    target_ratio: float,
+) -> str:
+    h, s, start_l = _rgb_to_hsl(rgb)
+    lo = start_l if direction == "lighten" else 0.08
+    hi = 0.88 if direction == "lighten" else start_l
+    best = rgb
+    for _ in range(12):
+        mid = (lo + hi) / 2.0
+        cand = _hsl_to_rgb(h, min(s, 0.88), mid)
+        if _contrast_ratio(cand, target_canvas) >= target_ratio:
+            best = cand
+            if direction == "lighten":
+                hi = mid
+            else:
+                lo = mid
+        else:
+            if direction == "lighten":
+                lo = mid
+            else:
+                hi = mid
+    return _rgb_to_hex(best)
+
+
+def _parse_studio_css_decls(body: str) -> list[tuple[str, str, bool]]:
+    result: list[tuple[str, str, bool]] = []
+    cur: list[str] = []
+    quote: Optional[str] = None
+    paren_depth = 0
+
+    def _flush() -> None:
+        trimmed = "".join(cur).strip()
+        cur.clear()
+        if not trimmed or ":" not in trimmed:
+            return
+        colon = trimmed.index(":")
+        if colon <= 0:
+            return
+        prop = trimmed[:colon].strip().lower()
+        raw_val = trimmed[colon + 1 :].strip()
+        if not prop or not raw_val:
+            return
+        important = bool(re.search(r"!\s*important\s*$", raw_val, flags=re.I))
+        val = re.sub(r"!\s*important\s*$", "", raw_val, flags=re.I).strip() if important else raw_val
+        result.append((prop, val, important))
+
+    i, n = 0, len(body)
+    while i < n:
+        ch = body[i]
+        if quote is not None:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < n:
+                i += 1
+                cur.append(body[i])
+            elif ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            cur.append(ch)
+        elif ch == "(":
+            paren_depth += 1
+            cur.append(ch)
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+            cur.append(ch)
+        elif ch == ";" and paren_depth == 0:
+            _flush()
+        else:
+            cur.append(ch)
+        i += 1
+    _flush()
+    return result
+
+
+def _format_studio_css_decls(decls: list[tuple[str, str, bool]]) -> str:
+    if not decls:
+        return ""
+    return "; ".join(f"{p}: {v}{' !important' if imp else ''}" for p, v, imp in decls) + ";"
+
+
+def _is_pure_root_selector(sel: str) -> bool:
+    s = (sel or "").strip()
+    if not s:
+        return False
+    s = _PURE_ROOT_STRIP_NIGHT_RE.sub("", s).strip()
+    s = _PURE_ROOT_STRIP_TAG_RE.sub("", s).strip()
+    s = _PURE_ROOT_STRIP_TAG_RE.sub("", s).strip()
+    if s.startswith(">"):
+        s = s[1:].strip()
+    if not s:
+        return True
+    return bool(re.match(r"^\.card\d*$", s, flags=re.I))
+
+
+def _normalize_child_rule_for_studio_theme(
+    decls: list[tuple[str, str, bool]], scoped_selectors: list[str]
+) -> Tuple[str, list[str]]:
+    """Track A §5.5 child-element color normalization (parity with Studio Cards cardCssEngine.ts)."""
+    dark_decls: list[tuple[str, str, bool]] = []
+    color_idx = -1
+    color_rgb: Optional[Tuple[int, int, int]] = None
+    bg_idx = -1
+    bg_rgb: Optional[Tuple[int, int, int]] = None
+    bg_has_img = False
+    has_box_chrome = False
+
+    for idx, (prop, val, _imp) in enumerate(decls):
+        if prop == "color":
+            parsed = _parse_css_color_rgb(val)
+            if parsed is not None:
+                color_idx = idx
+                color_rgb = parsed
+        elif prop in ("background", "background-color"):
+            rgb, has_img = _extract_bg_color_rgb(val)
+            if rgb is not None or has_img:
+                bg_idx = idx
+                bg_rgb = rgb
+                bg_has_img = has_img
+        elif prop in ("border", "border-color", "border-left", "border-radius", "padding", "box-shadow"):
+            has_box_chrome = True
+
+    next_decls = list(decls)
+    has_own_bg = bg_idx >= 0
+    has_own_color = color_idx >= 0 and color_rgb is not None
+
+    # Case A: Paired container (declares both background and text color) -> preserve pair
+    if has_own_bg and has_own_color:
+        return _format_studio_css_decls(next_decls), []
+
+    # Case B: Text color without own background -> preserve semantic accents, rescue extreme grayscale
+    if not has_own_bg and has_own_color and color_rgb is not None:
+        orig_prop, orig_val, orig_imp = next_decls[color_idx]
+        lum = _relative_luminance(color_rgb)
+        spread = max(color_rgb) - min(color_rgb)
+        if spread <= 36:
+            if lum < 0.22:
+                dark_decls.append(("color", "var(--text-primary)" if lum < 0.05 else "var(--text-secondary)", orig_imp))
+            elif lum > 0.55:
+                next_decls[color_idx] = (orig_prop, "var(--text-primary)" if lum > 0.72 else "var(--text-secondary)", orig_imp)
+                dark_decls.append(("color", orig_val, orig_imp))
+        else:
+            if _contrast_ratio(color_rgb, _LIGHT_CANVAS_RGB) < 4.5:
+                next_decls[color_idx] = (orig_prop, _adjust_accent_for_canvas(color_rgb, _LIGHT_CANVAS_RGB, "darken", 4.8), orig_imp)
+            if _contrast_ratio(color_rgb, _DARK_CANVAS_RGB) < 4.5:
+                dark_decls.append(("color", _adjust_accent_for_canvas(color_rgb, _DARK_CANVAS_RGB, "lighten", 4.6), orig_imp))
+
+    # Case C: Unpaired high-luminance wrapper background -> strip in dark (and plain white in light)
+    if has_own_bg and not has_own_color and not bg_has_img and bg_rgb is not None:
+        lum = _relative_luminance(bg_rgb)
+        if lum > 0.72:
+            _bp, _bv, orig_bg_imp = next_decls[bg_idx]
+            if not has_box_chrome and lum > 0.88:
+                next_decls[bg_idx] = ("background-color", "transparent", orig_bg_imp)
+            dark_decls.append(("background-color", "var(--bg-subtle)" if has_box_chrome else "transparent", orig_bg_imp))
+
+    dark_rules: list[str] = []
+    if dark_decls:
+        dark_sels = [f".dark {s}" for s in scoped_selectors if not s.startswith(".dark ")]
+        if dark_sels:
+            dark_rules.append(f"{', '.join(dark_sels)}{{{_format_studio_css_decls(dark_decls)}}}")
+    return _format_studio_css_decls(next_decls), dark_rules
+
+
+_INLINE_COLOR_TAG_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*)>", re.S)
+_FONT_COLOR_ATTR_RE = re.compile(r'\bcolor\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'=<>`]+))', re.I)
+_STYLE_ATTR_RE = re.compile(r'\bstyle\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', re.I)
+
+
+def _compute_dual_theme_fg(raw_color: str) -> Optional[Tuple[str, str]]:
+    """Return ``(light_fg, dark_fg)`` when an unpaired foreground color fails WCAG contrast on light or dark canvas."""
+    rgb = _parse_css_color_rgb(raw_color)
+    if rgb is None:
+        return None
+    orig = raw_color.strip()
+    lum = _relative_luminance(rgb)
+    spread = max(rgb) - min(rgb)
+    light_override: Optional[str] = None
+    dark_override: Optional[str] = None
+
+    if spread <= 36:
+        if lum < 0.22:
+            dark_override = "var(--text-primary)" if lum < 0.05 else "var(--text-secondary)"
+        elif lum > 0.55:
+            light_override = "var(--text-primary)" if lum > 0.72 else "var(--text-secondary)"
+    else:
+        if _contrast_ratio(rgb, _LIGHT_CANVAS_RGB) < 4.5:
+            light_override = _adjust_accent_for_canvas(rgb, _LIGHT_CANVAS_RGB, "darken", 4.8)
+        if _contrast_ratio(rgb, _DARK_CANVAS_RGB) < 4.5:
+            dark_override = _adjust_accent_for_canvas(rgb, _DARK_CANVAS_RGB, "lighten", 4.6)
+
+    if light_override is None and dark_override is None:
+        return None
+    return (light_override or orig, dark_override or orig)
+
+
+def adapt_inline_colors_for_studio_theme(raw_html: str) -> str:
+    """Adapt unpaired HTML inline ``<font color="...">`` and ``style="color:..."`` for both Light and Dark Studio themes.
+
+    Leaves any element that declares its own ``background`` / ``background-color`` untouched
+    so paired badges/callouts keep their author-designed contrast.
+    """
+    if not raw_html or "color" not in raw_html.lower():
+        return raw_html
+
+    def _tag_repl(m: re.Match) -> str:
+        tag_name = m.group(1)
+        attrs = m.group(2)
+        if not attrs or "color" not in attrs.lower():
+            return m.group(0)
+        if "--anki-fg-l" in attrs or "--anki-fg-d" in attrs:
+            return m.group(0)
+
+        style_m = _STYLE_ATTR_RE.search(attrs)
+        style_val = ""
+        if style_m:
+            style_val = html.unescape(style_m.group(1) if style_m.group(1) is not None else (style_m.group(2) or ""))
+            # Paired container with explicit background -> preserve author contrast
+            if re.search(r"\bbackground(?:-color|-image)?\s*:", style_val, re.I):
+                return m.group(0)
+
+        raw_color = ""
+        if style_val:
+            for prop, val, _imp in _parse_studio_css_decls(style_val):
+                if prop == "color":
+                    raw_color = val
+        if not raw_color and tag_name.lower() == "font":
+            fc_m = _FONT_COLOR_ATTR_RE.search(attrs)
+            if fc_m:
+                raw_color = html.unescape(fc_m.group(1) or fc_m.group(2) or fc_m.group(3) or "").strip()
+
+        if not raw_color:
+            return m.group(0)
+
+        pair = _compute_dual_theme_fg(raw_color)
+        if pair is None:
+            return m.group(0)
+        light_fg, dark_fg = pair
+        var_patch = f"--anki-fg-l:{light_fg};--anki-fg-d:{dark_fg};"
+
+        if style_m:
+            sep = "" if (not style_val.strip() or style_val.rstrip().endswith(";")) else ";"
+            next_style = f"{style_val}{sep}{var_patch}"
+            new_attrs = attrs[: style_m.start()] + f'style="{html.escape(next_style, quote=True)}"' + attrs[style_m.end() :]
+        else:
+            new_attrs = f'{attrs} style="{html.escape(var_patch, quote=True)}"'
+        return f"<{tag_name}{new_attrs}>"
+
+    return _INLINE_COLOR_TAG_RE.sub(_tag_repl, raw_html)
+
+
+def _build_dark_card_preamble(scope: str) -> str:
+    """为 Track A（默认模式）生成 Studio 统一视觉基座规则（对齐 Studio Cards §5.5）。
+
+    - 浅色（净白/暖纸）与深色模式下，根选择器一律撤除白纸框，背景归一 transparent、字色归一 var(--text-primary)；
+    - 深色下将 ``.anki-cloze-*`` 配色变量还原为 Studio 深色主题语义 Token。
+    """
+    return (
+        f"{scope}, {scope} > .card{{background:transparent;background-color:transparent;background-image:none;color:var(--text-primary);}}\n"
+        f".dark {scope}{{background:transparent;color:var(--text-primary);"
+        "--anki-native-cloze-q-bg:var(--brand-soft-strong);"
+        "--anki-native-cloze-q-fg:var(--brand-text);"
+        "--anki-native-cloze-q-border:var(--brand-border);"
+        "--anki-native-cloze-a-bg:var(--status-success-soft);"
+        "--anki-native-cloze-a-fg:var(--status-success);"
+        "--anki-native-cloze-lib-fg:var(--brand-text);}\n"
+        f".dark {scope} > .card{{background:transparent;background-color:transparent;background-image:none;color:var(--text-primary);}}"
+    )
+
+
+def _insert_after_leading_at_statements(scoped_css: str, preamble: str) -> str:
+    """把暗色前导规则插在头部 ``@charset`` / ``@namespace`` 语句之后，保持 CSS 语法合法。"""
+    if not preamble:
+        return scoped_css
+    pos = 0
+    while True:
+        m = _CSS_LEADING_AT_STATEMENT_RE.match(scoped_css, pos)
+        if not m:
+            break
+        pos = m.end()
+    if pos == 0:
+        return f"{preamble}\n{scoped_css}"
+    return f"{scoped_css[:pos]}{preamble}\n{scoped_css[pos:]}"
+
+
+def _scope_single_selector(
+    sel: str,
+    scope: str,
+    enable_dark_mode: bool = False,
+    force_mode: str = "",
+) -> str:
+    if enable_dark_mode:
+        has_not_night = force_mode == "not-night"
+        has_pos_night = (not has_not_night) and bool(_CSS_NIGHT_TOKEN_RE.search(sel))
+        if has_pos_night or has_not_night:
+            if has_pos_night:
+                theme_prefix = ".dark"
+                rest, had_ws_before_colon = _strip_night_tokens_preserving_boundary(sel)
+            else:
+                theme_prefix = "html:not(.dark)"
+                rest = _strip_leading_root_selectors(sel)
+                rest = re.sub(r"\s{2,}", " ", rest).strip()
+                had_ws_before_colon = False
+            if not rest:
+                return f"{theme_prefix} {scope} > .card"
+            if rest.startswith(">"):
+                after_gt = rest[1:].strip()
+                if re.match(r"^(?:div)?\.card\b", after_gt, flags=re.I):
+                    return f"{theme_prefix} {scope} > {after_gt}"
+                return f"{theme_prefix} {scope} > .card > {after_gt}"
+            if rest.startswith("::"):
+                if had_ws_before_colon:
+                    return f"{theme_prefix} {scope} {rest}"
+                return f"{theme_prefix} {scope} > .card{rest}"
+            if rest.startswith(":"):
+                if had_ws_before_colon:
+                    return f"{theme_prefix} {scope} {rest}"
+                return f"{theme_prefix} {scope}{rest}"
+            return f"{theme_prefix} {scope} {rest}"
+
+    root = CSS_ROOT_SELECTOR_RE.match(sel)
+    if root:
+        rest = sel[root.end() :].strip()
+        return f"{scope} {rest}" if rest else scope
+    return f"{scope} {sel}"
+
+
+def _scope_selector_list(
+    selectors: str, scope: str, enable_dark_mode: bool = False
+) -> str:
+    scoped: list[str] = []
+    seen: set[str] = set()
+    for raw_sel in _split_top_level(selectors):
+        variants = (
+            _expand_night_selector_variants(raw_sel)
+            if enable_dark_mode
+            else [("", raw_sel)]
+        )
+        for force_mode, sel in variants:
+            mapped = _scope_single_selector(
+                sel, scope, enable_dark_mode=enable_dark_mode, force_mode=force_mode
+            )
+            if mapped not in seen:
+                seen.add(mapped)
+                scoped.append(mapped)
     return ", ".join(scoped) if scoped else scope
 
 
 def scope_card_css(
-    css_text: str, scope: str = f".{CARD_ROOT_CLASS}", reveal_hidden: bool = True
+    css_text: str,
+    scope: str = f".{CARD_ROOT_CLASS}",
+    reveal_hidden: bool = True,
+    enable_dark_mode: bool = False,
+    normalize_for_studio_theme: bool = False,
 ) -> str:
     """把模板 CSS 的每条选择器都收进 ``scope`` 之下，避免污染整个插件界面。
 
@@ -1660,6 +2644,10 @@ def scope_card_css(
     段落（``#ext_collins{{display:none}}`` 这种）本来靠 ``onclick="toggle('collins')"``
     点开，而脚本在本插件的 WebView 里不执行、内联事件也已清掉——留着这条规则，用户
     就永远看不到柯林斯解释。宁可比原生界面长一点，也不能让内容锁死在不可达状态。
+
+    ``enable_dark_mode=True`` 时，将模板中的 ``.nightMode`` / ``.night_mode`` /
+    ``.night-mode``（以及 ``:not(.nightMode)``）改写为依托宿主 ``.dark`` 的作用域选择器，
+    让声明了深色样式的模板在非兼容模式下也能随 Studio 明暗主题实时切换。
     """
     if not css_text:
         return ""
@@ -1667,18 +2655,48 @@ def scope_card_css(
     out: list[str] = []
     buf: list[str] = []
     i, n = 0, len(css_text)
+    in_quote: Optional[str] = None
     while i < n:
         ch = css_text[i]
+        if in_quote is not None:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(css_text[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            buf.append(ch)
+            i += 1
+            continue
         if ch == "{":
             prelude = "".join(buf).strip()
             buf = []
             depth = 1
             i += 1
             start = i
+            body_quote: Optional[str] = None
             while i < n and depth:
-                if css_text[i] == "{":
+                bch = css_text[i]
+                if body_quote is not None:
+                    if bch == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if bch == body_quote:
+                        body_quote = None
+                    i += 1
+                    continue
+                if bch in ('"', "'"):
+                    body_quote = bch
+                    i += 1
+                    continue
+                if bch == "{":
                     depth += 1
-                elif css_text[i] == "}":
+                elif bch == "}":
                     depth -= 1
                 i += 1
             body = css_text[start : i - 1] if depth == 0 else css_text[start:]
@@ -1687,7 +2705,7 @@ def scope_card_css(
             if prelude.startswith("@"):
                 if prelude.lower().startswith(CSS_AT_SCOPED):
                     out.append(
-                        f"{prelude}{{{scope_card_css(body, scope, reveal_hidden)}}}"
+                        f"{prelude}{{{scope_card_css(body, scope, reveal_hidden, enable_dark_mode=enable_dark_mode, normalize_for_studio_theme=normalize_for_studio_theme)}}}"
                     )
                 else:
                     out.append(f"{prelude}{{{body}}}")
@@ -1698,7 +2716,34 @@ def scope_card_css(
                 body = CSS_TALL_MIN_HEIGHT_RE.sub("", body)
                 if not body.strip():
                     continue
-                out.append(f"{_scope_selector_list(prelude, scope)}{{{body}}}")
+                scoped_sel_str = _scope_selector_list(
+                    prelude, scope, enable_dark_mode=enable_dark_mode
+                )
+                if not normalize_for_studio_theme:
+                    out.append(f"{scoped_sel_str}{{{body}}}")
+                    continue
+
+                decls = _parse_studio_css_decls(body)
+                if not decls:
+                    continue
+                raw_sels = [s for s in _split_top_level(prelude) if s.strip()]
+                if raw_sels and all(_is_pure_root_selector(s) for s in raw_sels):
+                    filtered = [
+                        d for d in decls
+                        if d[0] not in ("background", "background-color", "background-image", "color")
+                    ]
+                    if filtered:
+                        out.append(f"{scoped_sel_str}{{{_format_studio_css_decls(filtered)}}}")
+                    continue
+                if any(_NIGHT_SEL_CHECK_RE.search(s) for s in raw_sels):
+                    out.append(f"{scoped_sel_str}{{{_format_studio_css_decls(decls)}}}")
+                    continue
+
+                scoped_sel_list = [s.strip() for s in scoped_sel_str.split(",") if s.strip()]
+                primary_body, dark_rules = _normalize_child_rule_for_studio_theme(decls, scoped_sel_list)
+                if primary_body:
+                    out.append(f"{scoped_sel_str}{{{primary_body}}}")
+                out.extend(dark_rules)
             continue
         if ch == "}":
             buf = []
@@ -1756,7 +2801,19 @@ def build_card_css(
     merged = "\n".join(p for p in parts if p and p.strip())
     if not merged.strip():
         return ""
-    return scope_card_css(merged, scope, reveal_hidden=reveal_hidden)
+    dark_mode_tier = classify_card_css_dark_mode(merged)
+    scoped = scope_card_css(
+        merged,
+        scope,
+        reveal_hidden=reveal_hidden,
+        enable_dark_mode=True,
+        normalize_for_studio_theme=True,
+    )
+    if scoped or dark_mode_tier:
+        scoped = _insert_after_leading_at_statements(
+            scoped, _build_dark_card_preamble(scope)
+        )
+    return scoped
 
 
 _FONT_FACE_BLOCK_RE = re.compile(r"@font-face\s*\{([^}]*)\}", flags=re.I)
@@ -2251,7 +3308,7 @@ def resolve_media_script_src_for_sandbox(
             lower_src = src_clean.lower()
             if lower_src.startswith(("http://", "https://", "//", "data:", "blob:", "file://", "/")):
                 return src_match.group(0)
-            decoded_name = urllib.parse.unquote(src_clean)
+            decoded_name = _resolve_media_filename(media_dir, src_clean)
             uri = (
                 _to_http_uri(http_base_url, decoded_name)
                 if http_base_url
@@ -2302,7 +3359,7 @@ def _rewrite_relative_media_url(raw_url: str, media_dir: str, http_base_url: str
             except Exception:
                 return ""
         return ""
-    decoded_name = urllib.parse.unquote(clean)
+    decoded_name = _resolve_media_filename(media_dir, clean)
     return (
         _to_http_uri(http_base_url, decoded_name)
         if http_base_url

@@ -907,3 +907,316 @@ class TestResizeFilterGeometryGuard(unittest.TestCase):
         AnkiModernHost._sync_webview_rect(webview, self._FakeTarget(1024, 768))
         self.assertEqual(webview.calls, [(0, 0, 1024, 768)])
 
+
+class TestTrackASmartDarkModeCss(unittest.TestCase):
+    """非兼容模式（Track A）深色主题智能分级与 `.nightMode` 选择器改写回归。"""
+
+    def test_dark_aware_css_variables_template_drops_white_paper_and_rewrites_night_selectors(self):
+        from anki_modern_os.bridge.media_utils import (
+            build_card_css,
+            classify_card_css_dark_mode,
+        )
+
+        css = """
+        .card {
+          --paper-bg: #fff;
+          --paper-fg: #1a1a1a;
+          background-color: var(--paper-bg);
+          color: var(--paper-fg);
+          font-size: 17px;
+        }
+        .qa[data-deck="错题"] {
+          color: var(--paper-fg);
+        }
+        .card.nightMode,
+        .card.night_mode,
+        .nightMode .card,
+        .night_mode .card {
+          --paper-bg: #1c1c1e;
+          --paper-fg: #e8e6e3;
+        }
+        """
+        self.assertEqual(classify_card_css_dark_mode(css), "dark-aware")
+
+        back_css = build_card_css(css, "", scope=".anki-native-card", reveal_hidden=True)
+        front_css = build_card_css(css, "", scope=".anki-native-card-front", reveal_hidden=False)
+
+        self.assertIn(".dark .anki-native-card{background:transparent;", back_css)
+        self.assertIn(".dark .anki-native-card > .card{background:transparent;", back_css)
+        self.assertIn(".dark .anki-native-card .card{", back_css)
+        self.assertIn("--paper-bg: #1c1c1e;", back_css)
+        # 4 条等价夜色选择器去重折叠，且不混入正面作用域
+        self.assertEqual(back_css.count(".dark .anki-native-card .card{"), 1)
+        self.assertNotIn(".anki-native-card-front", back_css)
+        # 正面独立作用域同样具备暗色基座与夜色规则
+        self.assertIn(".dark .anki-native-card-front{background:transparent;", front_css)
+        self.assertIn(".dark .anki-native-card-front .card{", front_css)
+
+    def test_dark_aware_explicit_subelements_and_selector_variants(self):
+        from anki_modern_os.bridge.media_utils import (
+            build_card_css,
+            classify_card_css_dark_mode,
+        )
+
+        css = """
+        @charset "UTF-8";
+        .card { color: #1f2937; background-color: #f8fafc; }
+        .nightMode .card, .night_mode .card { color: #f1f5f9; background-color: #0f172a; }
+        .wrap { background: #fff; }
+        .nightMode .wrap { background: #1e293b; }
+        body.nightMode { border-color: #334155; }
+        :is(.nightMode, .night_mode) .badge { color: #93c5fd; }
+        .nightMode > .title { color: #f8fafc; }
+        .card:not(.nightMode) { box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
+        """
+        self.assertEqual(classify_card_css_dark_mode(css), "dark-aware")
+        scoped = build_card_css(css, "")
+        # @charset 必须仍位于样式表开头
+        self.assertTrue(scoped.startswith('@charset "UTF-8";'))
+        preamble_idx = scoped.index(".dark .anki-native-card > .card{background:transparent;")
+        template_dark_wrap_idx = scoped.index(".dark .anki-native-card .wrap{")
+        self.assertLess(
+            preamble_idx,
+            template_dark_wrap_idx,
+            "暗色基座必须排在模板夜色规则之前",
+        )
+        self.assertIn(".dark .anki-native-card .wrap{", scoped)
+        self.assertIn(".dark .anki-native-card > .card{border-color: #334155;}", scoped)
+        self.assertIn(".dark .anki-native-card .badge{", scoped)
+        self.assertIn(".dark .anki-native-card > .card > .title{", scoped)
+        self.assertIn("html:not(.dark) .anki-native-card .card{", scoped)
+
+    def test_default_basic_and_builtin_cloze_adapt_to_dark_mode(self):
+        from anki_modern_os.bridge.media_utils import (
+            build_card_css,
+            classify_card_css_dark_mode,
+        )
+
+        basic_css = """
+        .card {
+          font-family: arial;
+          font-size: 20px;
+          text-align: center;
+          color: black;
+          background-color: white;
+        }
+        .minnan { font-size: 30px; font-weight: bold; }
+        """
+        self.assertEqual(classify_card_css_dark_mode(basic_css), "basic")
+        basic_scoped = build_card_css(basic_css, "")
+        self.assertIn(".dark .anki-native-card{background:transparent;", basic_scoped)
+        self.assertIn(".dark .anki-native-card > .card{background:transparent;", basic_scoped)
+
+        builtin_cloze_css = """
+        .card { font-family: arial; font-size: 20px; color: black; background-color: white; }
+        .cloze { font-weight: bold; color: blue; }
+        .nightMode .cloze { color: lightblue; }
+        """
+        self.assertEqual(classify_card_css_dark_mode(builtin_cloze_css), "dark-aware")
+        cloze_scoped = build_card_css(builtin_cloze_css, "")
+        self.assertIn(".dark .anki-native-card > .card{background:transparent;", cloze_scoped)
+        self.assertIn(".dark .anki-native-card .cloze{", cloze_scoped)
+
+    def test_legacy_light_only_templates_keep_white_paper_protection(self):
+        from anki_modern_os.bridge.media_utils import (
+            build_card_css,
+            classify_card_css_dark_mode,
+        )
+
+        # 1. 第三方浅色词典模板（无 nightMode）：§5.5 统一融合——撤除白纸框并智能适配子元素颜色
+        collins_css = ".card { color: #686868; } .section { background: #fff; } .word { color: #222; }"
+        self.assertEqual(classify_card_css_dark_mode(collins_css), "light-only")
+        collins_scoped = build_card_css(collins_css, "")
+        self.assertIn(".dark .anki-native-card", collins_scoped)
+        self.assertIn(".dark .anki-native-card .section{background-color: transparent;}", collins_scoped)
+        self.assertIn(".dark .anki-native-card .word{color: var(--text-primary);}", collins_scoped)
+
+        # 2. 克隆 Cloze 改出来的第三方浅色模板：成对声明 background+color 的局部容器保留原配
+        cloned_cloze_legacy = """
+        .card { color: black; background-color: white; }
+        .cloze { color: blue; }
+        .nightMode .cloze { color: lightblue; }
+        .meaning { color: #222; background: #f5f5f5; }
+        """
+        self.assertEqual(classify_card_css_dark_mode(cloned_cloze_legacy), "light-only")
+        cloned_scoped = build_card_css(cloned_cloze_legacy, "")
+        self.assertIn(".dark .anki-native-card", cloned_scoped)
+        self.assertIn(".anki-native-card .meaning{color: #222; background: #f5f5f5;}", cloned_scoped)
+
+        # 3. 仅在注释或空块中提到 .nightMode，分类器仍识别为 light-only，且裸黑字在深色下自动提亮
+        commented_css = "/* .nightMode .card { background: #111; } */ .card { color: #333; } .box { color: #111; } .nightMode { }"
+        self.assertEqual(classify_card_css_dark_mode(commented_css), "light-only")
+        commented_scoped = build_card_css(commented_css, "")
+        self.assertIn(".dark .anki-native-card .box{color: var(--text-primary);}", commented_scoped)
+
+        # 4. .card 使用 !important 或背景图时保守保留白纸兜底
+        important_bg = ".card { color: black; background-color: white !important; }"
+        self.assertEqual(classify_card_css_dark_mode(important_bg), "light-only")
+        bg_image = ".card { color: black; background: url('_paper.png'); }"
+        self.assertEqual(classify_card_css_dark_mode(bg_image), "light-only")
+
+    def test_inline_font_and_style_colors_adapt_hue_preserving_for_light_and_dark(self):
+        from anki_modern_os.bridge.media_utils import (
+            _contrast_ratio,
+            _parse_css_color_rgb,
+            sanitize_rendered_card_html,
+        )
+
+        # 1. Dark-designed deck with neon yellow <font> and pale cyan inline style
+        html_in = (
+            '<font color="#ffff00">Max Ernst</font>'
+            '<span style="color: #80ffff;">The baby looked very content</span>'
+            '<span style="background: #111; color: #ffff00;">Paired Badge</span>'
+            '<p style="color: #000000;">Bare Black</p>'
+        )
+        out = sanitize_rendered_card_html(html_in)
+        import re as _re
+
+        # Max Ernst: darkened for light mode (>= 4.5:1), keeps #ffff00 in dark mode
+        m_yellow = _re.search(r"--anki-fg-l:(#[0-9a-f]{6});--anki-fg-d:#ffff00;", out, _re.I)
+        self.assertIsNotNone(m_yellow, out)
+        self.assertGreaterEqual(_contrast_ratio(_parse_css_color_rgb(m_yellow.group(1)), (255, 255, 255)), 4.5)
+
+        # Pale cyan: darkened for light mode (>= 4.5:1), keeps #80ffff in dark mode
+        m_cyan = _re.search(r"--anki-fg-l:(#[0-9a-f]{6});--anki-fg-d:#80ffff;", out, _re.I)
+        self.assertIsNotNone(m_cyan, out)
+        self.assertGreaterEqual(_contrast_ratio(_parse_css_color_rgb(m_cyan.group(1)), (255, 255, 255)), 4.5)
+
+        # Paired badge with explicit background stays completely untouched
+        self.assertIn('style="background: #111; color: #ffff00;">Paired Badge</span>', out)
+
+        # Bare black rescued to var(--text-primary) in dark mode
+        self.assertIn("--anki-fg-l:#000000;--anki-fg-d:var(--text-primary);", out)
+
+    def test_track_a_css_classifier_and_rewriter_edge_cases(self):
+        from anki_modern_os.bridge.media_utils import (
+            build_card_css,
+            classify_card_css_dark_mode,
+            scope_card_css,
+        )
+
+        # 1. .nightMode-btn must NOT match .nightMode identifier boundary
+        btn_css = ".card { color: #222; } .nightMode-btn { color: red; background: #eee; }"
+        self.assertEqual(classify_card_css_dark_mode(btn_css), "light-only")
+        scoped_btn = scope_card_css(btn_css, ".anki-native-card", enable_dark_mode=True)
+        self.assertIn(".anki-native-card .nightMode-btn", scoped_btn)
+        self.assertNotIn(" -btn", scoped_btn)
+
+        # 2. :not(.nightMode, .foo) preserves .foo without night inversion
+        not_list_css = ".card:not(.nightMode, .foo) { box-shadow: none; } .nightMode .card { background: #111; color: #eee; }"
+        self.assertEqual(classify_card_css_dark_mode(not_list_css), "dark-aware")
+        scoped_not = build_card_css(not_list_css, "")
+        self.assertIn("html:not(.dark) .anki-native-card .card:not(.foo)", scoped_not)
+
+        # 3. :is(.nightMode, .custom-dark) .text splits into valid night & custom branches
+        is_mixed_css = ":is(.nightMode, .custom-dark) .text { color: #e2e8f0; }"
+        self.assertEqual(classify_card_css_dark_mode(is_mixed_css), "dark-aware")
+        scoped_is = scope_card_css(is_mixed_css, ".anki-native-card", enable_dark_mode=True)
+        self.assertIn(".dark .anki-native-card .text", scoped_is)
+        self.assertIn(".anki-native-card :is(.custom-dark) .text", scoped_is)
+        self.assertNotIn(":is(,", scoped_is)
+
+        # 4. .nightMode :is(h1, h2) preserves descendant space before :is(...)
+        desc_pseudo_css = ".nightMode :is(h1, h2) { color: #f8fafc; }"
+        scoped_desc = scope_card_css(desc_pseudo_css, ".anki-native-card", enable_dark_mode=True)
+        self.assertIn(".dark .anki-native-card :is(h1, h2){", scoped_desc)
+
+        # 5. Quoted braces/semicolons/commas inside content strings never corrupt rule scanning
+        quoted_css = '.card::before { content: "{hello, }"; color: #111; } .nightMode .card { background: #111; color: #eee; }'
+        self.assertEqual(classify_card_css_dark_mode(quoted_css), "dark-aware")
+        scoped_quoted = scope_card_css(quoted_css, ".anki-native-card", enable_dark_mode=True)
+        self.assertIn('content: "{hello, }"', scoped_quoted)
+        self.assertIn(".dark .anki-native-card .card{", scoped_quoted)
+
+    def test_answer_card_retries_once_on_not_at_top_of_queue(self):
+        """Anki v3 'not at top of queue' invalidates the stale queue and succeeds on a single fresh retry."""
+        from types import ModuleType, SimpleNamespace
+        from unittest.mock import patch
+        from bridge.review_service import ReviewService
+
+        class _FakeCardAnswer:
+            AGAIN = 1
+            HARD = 2
+            GOOD = 3
+            EASY = 4
+
+        fake_v3 = ModuleType("anki.scheduler.v3")
+        fake_v3.CardAnswer = _FakeCardAnswer
+        fake_sched_pkg = ModuleType("anki.scheduler")
+        fake_sched_pkg.v3 = fake_v3
+        fake_anki_pkg = ModuleType("anki")
+        fake_anki_pkg.scheduler = fake_sched_pkg
+
+        attempts = []
+
+        class _FakeSched:
+            def __init__(self):
+                self.reps = 0
+
+            def build_answer(self, *, card, states, rating):
+                return SimpleNamespace(card_id=card.id, rating=rating, milliseconds_taken=0)
+
+            def answer_card(self, answer):
+                self.reps += 1
+                attempts.append(answer.card_id)
+                if len(attempts) == 1:
+                    raise RuntimeError("not at top of queue")
+
+        class _FakeCol:
+            def __init__(self):
+                self.sched = _FakeSched()
+                self._backend = SimpleNamespace(get_scheduling_states=lambda cid: {"cid": cid})
+
+            def get_card(self, cid):
+                return SimpleNamespace(id=cid, queue=1, type=2, due=100, start_timer=lambda: None)
+
+        col = _FakeCol()
+        svc = ReviewService(col_getter=lambda: col)
+        with patch.dict(
+            sys.modules,
+            {"anki": fake_anki_pkg, "anki.scheduler": fake_sched_pkg, "anki.scheduler.v3": fake_v3},
+        ):
+            res = svc.answer_card({"cardId": "42", "ease": 1, "elapsedMs": 1200})
+
+        self.assertTrue(res["answered"])
+        self.assertEqual(attempts, [42, 42])
+        self.assertEqual(col.sched.reps, 1, "failed first attempt must not double-count sched.reps")
+
+    def test_audio_volume_preferences_and_native_mpv_sync(self):
+        """Card audio & feedback sound volumes clamp to 0-100 and sync to mpvManager."""
+        from types import ModuleType
+        from unittest.mock import patch
+        from bridge.review_service import ReviewService
+        from bridge.router import BridgeRouter
+
+        mpv_calls = []
+
+        class _FakeMpv:
+            def set_property(self, name, value):
+                mpv_calls.append((name, value))
+
+        fake_sound = ModuleType("aqt.sound")
+        fake_sound.mpvManager = _FakeMpv()
+        fake_aqt = ModuleType("aqt")
+        fake_aqt.sound = fake_sound
+
+        cfg = {}
+        router = BridgeRouter(
+            col_getter=lambda: None,
+            mw_getter=lambda: None,
+            config_getter=lambda: dict(cfg),
+            config_writer=lambda patch: cfg.update(patch) or dict(cfg),
+        )
+        with patch.dict(sys.modules, {"aqt": fake_aqt, "aqt.sound": fake_sound}):
+            saved = router.action_save_preferences(
+                {"cardAudioVolume": 72, "reviewFeedbackSoundVolume": 140}
+            )
+            self.assertEqual(saved["preferences"]["cardAudioVolume"], 72)
+            self.assertEqual(saved["preferences"]["reviewFeedbackSoundVolume"], 100)
+            self.assertEqual(mpv_calls, [("volume", 72)])
+            self.assertTrue(ReviewService.apply_native_audio_volume(-10))
+            self.assertEqual(mpv_calls[-1], ("volume", 0))
+
+
+
+

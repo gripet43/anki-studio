@@ -25,22 +25,12 @@ function canTransitionDisplay(): boolean {
   if (supportsDisplayTransitionCache !== undefined) {
     return supportsDisplayTransitionCache;
   }
-  if (
-    typeof window === 'undefined' ||
-    typeof document === 'undefined' ||
-    !window.CSS?.supports?.('transition-behavior', 'allow-discrete') ||
-    !document.body
-  ) {
+  if (typeof window === 'undefined' || !window.CSS?.supports) {
     return false;
   }
-  const probe = document.createElement('div');
-  // Intentional shorthand: browsers without allow-discrete drop the rule so display:none applies immediately.
-  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
-  document.body.appendChild(probe);
-  window.getComputedStyle(probe).display;
-  probe.style.display = 'none';
-  supportsDisplayTransitionCache = window.getComputedStyle(probe).display === 'block';
-  probe.remove();
+  supportsDisplayTransitionCache = Boolean(
+    window.CSS.supports('transition-behavior', 'allow-discrete')
+  );
   return supportsDisplayTransitionCache;
 }
 

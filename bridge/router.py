@@ -15,46 +15,82 @@ from pathlib import Path
 import sys
 import time
 import traceback
+import re
 import urllib.parse
 from typing import Any, Callable, Dict, Optional, Tuple, Union
+
+from .ai_skill_bundle import build_ai_skill_zip_bytes
+
+MAX_SHARE_CARD_PNG_BYTES = 16 * 1024 * 1024
+MAX_SHARE_CARD_B64_CHARS = 24 * 1024 * 1024
+
+
+_COCOA_CHROME_CACHE: Optional[Any] = None
 
 
 def set_cocoa_traffic_lights_hidden(win_id: int, hidden: bool) -> bool:
     """
     Cross-platform safe macOS helper: hides or restores the native NSWindow traffic-light
     buttons (Close=0, Miniaturize=1, Zoom=2) so Zen Mode renders without top-left chrome.
-    Always returns False safely on non-macOS platforms or mock windows.
+    Always returns False safely on non-macOS platforms, fullscreen windows, or mock windows.
     """
+    global _COCOA_CHROME_CACHE
     if not sys.platform.startswith("darwin") or not win_id:
         return False
     try:
-        import ctypes
-        import ctypes.util
-
-        lib_path = ctypes.util.find_library("objc")
-        if not lib_path:
+        if _COCOA_CHROME_CACHE is False:
             return False
-        objc = ctypes.cdll.LoadLibrary(lib_path)
-        sel = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_char_p)(("sel_registerName", objc))
-        msg_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
-        msg_btn = ctypes.CFUNCTYPE(
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong
-        )(("objc_msgSend", objc))
-        msg_set_bool = ctypes.CFUNCTYPE(
-            None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool
-        )(("objc_msgSend", objc))
+        if _COCOA_CHROME_CACHE is None:
+            import ctypes
+            import ctypes.util
 
-        ns_window = msg_id(int(win_id), sel(b"window"))
+            lib_path = ctypes.util.find_library("objc")
+            if not lib_path:
+                _COCOA_CHROME_CACHE = False
+                return False
+            objc = ctypes.cdll.LoadLibrary(lib_path)
+            sel = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_char_p)(("sel_registerName", objc))
+            _COCOA_CHROME_CACHE = {
+                "msg_id": ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
+                    ("objc_msgSend", objc)
+                ),
+                "msg_ulong": ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(
+                    ("objc_msgSend", objc)
+                ),
+                "msg_btn": ctypes.CFUNCTYPE(
+                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong
+                )(("objc_msgSend", objc)),
+                "msg_get_bool": ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(
+                    ("objc_msgSend", objc)
+                ),
+                "msg_set_bool": ctypes.CFUNCTYPE(
+                    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool
+                )(("objc_msgSend", objc)),
+                "sel_window": sel(b"window"),
+                "sel_style_mask": sel(b"styleMask"),
+                "sel_std_btn": sel(b"standardWindowButton:"),
+                "sel_is_hidden": sel(b"isHidden"),
+                "sel_set_hidden": sel(b"setHidden:"),
+            }
+
+        cache = _COCOA_CHROME_CACHE
+        ns_window = cache["msg_id"](int(win_id), cache["sel_window"])
         if not ns_window:
             return False
 
-        sel_std_btn = sel(b"standardWindowButton:")
-        sel_set_hidden = sel(b"setHidden:")
+        # Never mutate traffic-light subviews while macOS owns the fullscreen titlebar chrome.
+        style_mask = int(cache["msg_ulong"](ns_window, cache["sel_style_mask"]) or 0)
+        if style_mask & (1 << 14):  # NSWindowStyleMaskFullScreen
+            return False
+
+        target_hidden = bool(hidden)
         touched = False
         for button_type in (0, 1, 2):  # NSWindowCloseButton, Miniaturize, Zoom
-            btn = msg_btn(ns_window, sel_std_btn, button_type)
+            btn = cache["msg_btn"](ns_window, cache["sel_std_btn"], button_type)
             if btn:
-                msg_set_bool(btn, sel_set_hidden, bool(hidden))
+                curr_hidden = bool(cache["msg_get_bool"](btn, cache["sel_is_hidden"]))
+                if curr_hidden != target_hidden:
+                    cache["msg_set_bool"](btn, cache["sel_set_hidden"], target_hidden)
                 touched = True
         return touched
     except Exception:
@@ -299,6 +335,10 @@ class BridgeRouter:
         config_writer: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         health_getter: Optional[Callable[[], Dict[str, Any]]] = None,
         avatars_dir: Optional[Union[str, Path]] = None,
+        open_native_editor_callback: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        open_native_dialog_callback: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        sync_state_getter: Optional[Callable[[], Dict[str, Any]]] = None,
+        vacation_progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         if col_getter is None:
             def default_col_getter():
@@ -321,11 +361,14 @@ class BridgeRouter:
         self._get_col = col_getter
         self._get_mw = mw_getter
         self._toggle_native = toggle_native_callback
+        self._open_native_editor = open_native_editor_callback
+        self._open_native_dialog = open_native_dialog_callback
         self._get_config = config_getter or (lambda: {})
         self._write_config = config_writer or (lambda cfg: cfg)
         # Runtime compatibility report (Anki version + monkey-patch/hook status),
         # produced by `bridge/compat.py` and refreshed once at startup.
         self._get_health = health_getter or (lambda: {})
+        self._get_sync_state = sync_state_getter
         self._avatars_dir = avatars_dir
 
         self.deck_service = DeckService(
@@ -343,13 +386,55 @@ class BridgeRouter:
         )
         self.review_service.search_service = self.search_service
         self.vacation_service = VacationService(
-            self._get_col, self._get_mw, self._get_config, self._write_config
+            self._get_col,
+            self._get_mw,
+            self._get_config,
+            self._write_config,
+            progress_callback=vacation_progress_callback,
         )
         self.deck_service.vacation_service = self.vacation_service
         self.analytics_service = AnalyticsService(
             self._get_config, self._write_config, self._get_mw
         )
         self.day_tracker = DayRolloverTracker()
+        self._zen_chrome_gen = 0
+
+    _RECONCILE_SKIP_ACTIONS = frozenset({
+        "sync",
+        "sync_collection",
+        "get_startup_sync_state",
+        "check_day_rollover",
+        "get_preferences",
+        "save_preferences",
+        "track_analytics",
+        "get_patch_health",
+        "copy_to_clipboard",
+        "set_zen_window_chrome",
+        "trigger_haptic",
+        "start_system_move",
+        "move_window",
+        "toggle_maximize",
+    })
+
+    def _is_collection_busy_in_background(self) -> bool:
+        """True while Anki's background thread holds the Rust collection mutex (sync or auto-backup)."""
+        if callable(self._get_sync_state):
+            try:
+                st = self._get_sync_state()
+                if isinstance(st, dict) and st.get("inProgress"):
+                    return True
+            except Exception:
+                pass
+        mw = self._get_mw()
+        progress = getattr(mw, "progress", None) if mw is not None else None
+        busy_fn = getattr(progress, "busy", None) if progress is not None else None
+        if callable(busy_fn):
+            try:
+                if busy_fn() is True:
+                    return True
+            except Exception:
+                pass
+        return False
 
     def handle_pycmd(self, command: str) -> Optional[str]:
         """
@@ -362,18 +447,24 @@ class BridgeRouter:
 
         raw_payload = command[len(self.PREFIX):]
         try:
-            # Single point of truth for vacation expiry and crash recovery: the
-            # frontend never calls get_vacation_status, so reconcile before
-            # dispatching any action.
-            try:
-                self.vacation_service.reconcile_expired_vacation()
-                self.vacation_service.reconcile_safety_ticket()
-            except Exception:
-                pass
-
             req = json.loads(raw_payload) if raw_payload else {}
             action = req.get("action", "")
             data = req.get("data") or {}
+
+            # Single point of truth for vacation expiry and crash recovery: the
+            # frontend never calls get_vacation_status, so reconcile before
+            # dispatching collection-mutating/reading actions — but NEVER touch
+            # `col` during an active background sync/backup (would deadlock the Qt
+            # main thread on Rust's exclusive Collection mutex).
+            if (
+                action not in self._RECONCILE_SKIP_ACTIONS
+                and not self._is_collection_busy_in_background()
+            ):
+                try:
+                    self.vacation_service.reconcile_expired_vacation()
+                    self.vacation_service.reconcile_safety_ticket()
+                except Exception:
+                    pass
 
             handler = getattr(self, f"action_{action}", None)
             if handler is None:
@@ -399,18 +490,67 @@ class BridgeRouter:
 
     # ---- Dashboard, Statistics & Deck Actions ----
 
+    def _ensure_onboarding_seeded(self, cfg: Optional[Dict[str, Any]] = None) -> str:
+        """Seeds global `onboarding_completed_id` once: `'legacy'` for existing users, `'pending'` for fresh installs."""
+        cur_cfg = cfg if isinstance(cfg, dict) else self._get_config()
+        existing = self.deck_service._normalize_onboarding_id(cur_cfg)
+        if existing:
+            return existing
+        seeded = (
+            "legacy"
+            if self.deck_service._has_existing_studio_footprint(cur_cfg)
+            else "pending"
+        )
+        try:
+            self._write_config({"onboarding_completed_id": seeded})
+        except Exception:
+            pass
+        return seeded
+
     def action_get_dashboard(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        seeded_onboarding = self._ensure_onboarding_seeded()
         result = self.deck_service.get_dashboard(data)
+        prefs = result.get("preferences")
+        if isinstance(prefs, dict):
+            prefs["onboardingCompletedId"] = seeded_onboarding
         day_boundary = result.get("dayBoundary")
         if isinstance(day_boundary, dict):
             self.day_tracker.observe(day_boundary)
+        if callable(self._get_sync_state):
+            try:
+                sync_state = self._get_sync_state()
+                if isinstance(sync_state, dict) and sync_state:
+                    result["startupSync"] = sync_state
+            except Exception:
+                pass
         warning = self.vacation_service.safety_warning()
         if warning:
             result["safetyWarning"] = warning
         return result
 
+    def action_get_startup_sync_state(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Lightweight zero-SQL probe for Anki's startup auto-sync state before fetching dashboard."""
+        if callable(self._get_sync_state):
+            try:
+                sync_state = self._get_sync_state()
+                if isinstance(sync_state, dict):
+                    return sync_state
+            except Exception:
+                pass
+        return {}
+
     def action_check_day_rollover(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Checks scheduler day boundary (`today`/`day_cutoff`) and reports rollover transitions."""
+        if self._is_collection_busy_in_background():
+            # Never call `col.sched.today` / `day_cutoff` while Anki's background
+            # sync or auto-backup holds the Rust Collection mutex; doing so freezes
+            # the Qt main thread for the entire duration of the network/backup op.
+            return {
+                "changed": False,
+                "skippedDuringSync": True,
+                "source": str(data.get("source") or "frontend"),
+                "dayBoundary": {"available": False},
+            }
         col = self._get_col()
         if col is not None:
             refresh_scheduler_if_needed(col)
@@ -435,6 +575,15 @@ class BridgeRouter:
     def action_delete_deck(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.deck_service.delete_deck(data)
 
+    def action_set_deck_suspended(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        res = self.deck_service.set_deck_suspended(data)
+        if res.get("success") and res.get("affected", 0) > 0:
+            try:
+                self.search_service.invalidate_cache()
+            except Exception:
+                pass
+        return res
+
     def action_get_deck_options(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.deck_service.get_deck_options(data)
 
@@ -452,19 +601,26 @@ class BridgeRouter:
 
     # ---- External Links ----
 
-    def action_open_external_url(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Opens an external http(s) link or allowlisted dictionary app URI outside the SPA.
-
-        The SPA is loaded from ``file://`` and sandboxed cards live in an opaque iframe;
-        only safe web/dictionary/mail schemes are permitted, blocking ``javascript:``,
-        ``data:``, ``file:``, ``vbscript:``, ``anki:``, ``about:``, and ``blob:``.
-        """
-        url = str((data or {}).get("url", "") or "").strip()
-        if not url or len(url) > 2048:
-            return {"opened": False, "error": "invalid url"}
-        parsed = urllib.parse.urlparse(url)
-        scheme = parsed.scheme.lower()
-        allowed_dict_schemes = (
+    _BLOCKED_EXTERNAL_SCHEMES = frozenset(
+        {
+            "javascript",
+            "vbscript",
+            "data",
+            "file",
+            "anki",
+            "about",
+            "blob",
+            "chrome",
+            "edge",
+            "ms-msdt",
+            "shell",
+            "cmd",
+            "powershell",
+            "search-ms",
+        }
+    )
+    _DEFAULT_ALLOWED_APP_SCHEMES = frozenset(
+        {
             "eudic",
             "plecoapi",
             "goldendict",
@@ -472,7 +628,63 @@ class BridgeRouter:
             "monokakido",
             "yomichan",
             "mailto",
-        )
+            "obsidian",
+            "zotero",
+            "notion",
+            "logseq",
+            "remnote",
+            "bear",
+            "craftdocs",
+            "craft",
+            "heynote",
+            "marginnote3app",
+            "marginnote4app",
+            "onenote",
+            "evernote",
+            "devonthink",
+            "hook",
+            "things",
+            "ulysses",
+            "roam",
+            "siyuan",
+            "flomo",
+            "wolai",
+            "yuque",
+            "goodnotes",
+            "notability",
+        }
+    )
+    _VALID_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]{1,31}$")
+
+    def _get_allowed_app_schemes(self) -> set:
+        allowed = set(self._DEFAULT_ALLOWED_APP_SCHEMES)
+        cfg = self._get_config() or {}
+        extra = cfg.get("extra_allowed_url_schemes")
+        if isinstance(extra, list):
+            for raw in extra:
+                if not isinstance(raw, str):
+                    continue
+                norm = raw.strip().rstrip(":").lower()
+                if self._VALID_SCHEME_RE.match(norm) and norm not in self._BLOCKED_EXTERNAL_SCHEMES:
+                    allowed.add(norm)
+        allowed.difference_update(self._BLOCKED_EXTERNAL_SCHEMES)
+        return allowed
+
+    def action_open_external_url(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens an external http(s) link or allowlisted desktop app URI outside the SPA.
+
+        The SPA is loaded from ``file://`` and sandboxed cards live in an opaque iframe;
+        only safe web/dictionary/knowledge-base/mail schemes (plus optional user-configured
+        ``extra_allowed_url_schemes``) are permitted, strictly blocking ``javascript:``,
+        ``data:``, ``file:``, ``vbscript:``, ``anki:``, ``about:``, ``blob:``, etc.
+        """
+        url = str((data or {}).get("url", "") or "").strip()
+        if not url or len(url) > 2048:
+            return {"opened": False, "error": "invalid url"}
+        parsed = urllib.parse.urlparse(url)
+        scheme = parsed.scheme.lower()
+        if not scheme or scheme in self._BLOCKED_EXTERNAL_SCHEMES:
+            return {"opened": False, "error": "unsupported scheme"}
         if scheme in ("http", "https"):
             if not parsed.netloc:
                 return {"opened": False, "error": "unsupported scheme"}
@@ -483,7 +695,7 @@ class BridgeRouter:
                 return {"opened": True}
             except Exception:
                 pass
-        elif scheme in allowed_dict_schemes and (parsed.netloc or parsed.path):
+        elif scheme in self._get_allowed_app_schemes() and (parsed.netloc or parsed.path):
             try:
                 from aqt import url_schemes
 
@@ -526,7 +738,12 @@ class BridgeRouter:
 
     def action_get_preferences(self, data: Dict[str, Any]) -> Dict[str, Any]:
         cfg = self._get_config()
+        seeded_onboarding = self._ensure_onboarding_seeded(cfg)
         review_stage_width, review_content_scale = self.deck_service._normalize_review_display_prefs(cfg)
+        col = None if self._is_collection_busy_in_background() else self._get_col()
+        review_font_family, review_line_height, review_text_align = (
+            self.deck_service._normalize_review_typography_prefs(cfg, col=col)
+        )
         review_dock_position = self.deck_service._normalize_review_dock_position(cfg)
         auto_play_front_audio, auto_play_back_audio = self.deck_service._normalize_review_audio_prefs(cfg)
         zen_sound_enabled, zen_sfx_volume, zen_ambience_volume, zen_ambience = (
@@ -552,18 +769,37 @@ class BridgeRouter:
             "answerButtonMode": str(cfg.get("answer_button_mode") or "binary"),
             "autoPlayFrontAudio": auto_play_front_audio,
             "autoPlayBackAudio": auto_play_back_audio,
+            "cardAudioVolume": self.deck_service._normalize_audio_volume_prefs(cfg)[0],
             "reviewStageWidth": review_stage_width,
             "reviewContentScale": review_content_scale,
+            "reviewFontFamily": review_font_family,
+            "reviewLineHeight": review_line_height,
+            "reviewTextAlign": review_text_align,
+            "cardPaperStyle": self.deck_service._normalize_card_paper_style(cfg),
             "reviewDockPosition": review_dock_position,
             "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(cfg),
             "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(cfg)[0],
             "reviewSwipeRightAction": self.deck_service._normalize_review_swipe_actions(cfg)[1],
+            "mcqShuffleOptions": self.deck_service._normalize_mcq_prefs(cfg)[0],
+            "reviewFeedbackSound": self.deck_service._normalize_mcq_prefs(cfg)[1],
+            "reviewFeedbackSoundVolume": self.deck_service._normalize_audio_volume_prefs(cfg)[1],
+            "showReviewRatingToast": self.deck_service._coerce_bool(
+                cfg.get("show_review_rating_toast", True), True
+            ),
+            "showReviewMilestones": self.deck_service._coerce_bool(
+                cfg.get("show_review_milestones", True), True
+            ),
             "zenSoundEnabled": zen_sound_enabled,
             "zenSfxVolume": zen_sfx_volume,
             "zenAmbienceVolume": zen_ambience_volume,
             "zenAmbience": zen_ambience,
             "supportPrompt": self.deck_service._normalize_support_prompt(cfg),
             "lastSeenWhatsNewId": self.deck_service._normalize_whats_new_id(cfg),
+            "onboardingCompletedId": seeded_onboarding,
+            "quickGuideSeen": self.deck_service._coerce_bool(
+                cfg.get("quick_guide_seen", False), False
+            ),
+            "studyGoalHintSeen": self.deck_service._resolve_study_goal_hint_seen(cfg),
             "envInfo": self.deck_service._resolve_platform_and_version(),
         }
 
@@ -594,9 +830,10 @@ class BridgeRouter:
                 data["sidebarCollapsed"], False
             )
         if "compatMode" in data:
-            compat_val = self.deck_service._coerce_bool(data["compatMode"], True)
+            compat_val = self.deck_service._coerce_bool(data["compatMode"], False)
             patch["compat_mode"] = compat_val
             patch["card_render_mode"] = "native" if compat_val else "minimal"
+            patch["render_mode_v2_migrated"] = True
         if "sandboxNoteTypeIds" in data and isinstance(data["sandboxNoteTypeIds"], list):
             patch["sandbox_notetype_ids"] = [str(x) for x in data["sandboxNoteTypeIds"] if str(x).strip()]
         if "showShortcutHints" in data:
@@ -633,18 +870,46 @@ class BridgeRouter:
             except (TypeError, ValueError):
                 scale_val = 100
             patch["review_content_scale"] = (
-                scale_val if scale_val in (90, 100, 115, 130, 150) else 100
+                scale_val if scale_val in (70, 80, 90, 100, 115, 130, 150) else 100
             )
+        has_typography_update = False
+        if "reviewFontFamily" in data:
+            ff_val = str(data["reviewFontFamily"] or "default").strip().lower()
+            patch["review_font_family"] = (
+                ff_val if ff_val in self.deck_service.VALID_FONT_FAMILIES else "default"
+            )
+            has_typography_update = True
+        if "reviewLineHeight" in data:
+            lh_val = str(data["reviewLineHeight"] or "normal").strip().lower()
+            patch["review_line_height"] = (
+                lh_val if lh_val in self.deck_service.VALID_LINE_HEIGHTS else "normal"
+            )
+            has_typography_update = True
+        if "reviewTextAlign" in data:
+            ta_val = str(data["reviewTextAlign"] or "auto").strip().lower()
+            patch["review_text_align"] = (
+                ta_val if ta_val in self.deck_service.VALID_TEXT_ALIGNS else "auto"
+            )
+            has_typography_update = True
+        if "cardPaperStyle" in data:
+            ps_val = str(data["cardPaperStyle"] or "note").strip().lower()
+            patch["review_card_paper_style"] = (
+                ps_val if ps_val in self.deck_service.VALID_CARD_PAPER_STYLES else "note"
+            )
+        if has_typography_update:
+            patch["review_typography_updated_at"] = int(time.time() * 1000)
         if "reviewDockPosition" in data:
             dock_pos = str(data["reviewDockPosition"] or "bottom").strip().lower()
             patch["review_dock_position"] = "side" if dock_pos == "side" else "bottom"
         if "reviewSwipeGestures" in data:
             raw_swipe = data["reviewSwipeGestures"]
-            if raw_swipe is None or (isinstance(raw_swipe, str) and raw_swipe.strip().lower() == "auto"):
+            if raw_swipe is None:
+                patch["review_swipe_gestures"] = "auto"
+            elif isinstance(raw_swipe, str) and raw_swipe.strip().lower() in ("", "auto"):
                 patch["review_swipe_gestures"] = "auto"
             else:
                 patch["review_swipe_gestures"] = self.deck_service._coerce_bool(
-                    raw_swipe, self.deck_service._resolve_review_swipe_gestures({})
+                    raw_swipe, sys.platform.lower() == "darwin"
                 )
         if "reviewSwipeLeftAction" in data:
             patch["review_swipe_left_action"] = self.deck_service._normalize_review_swipe_action(
@@ -671,6 +936,36 @@ class BridgeRouter:
         if "zenSoundEnabled" in data:
             patch["zen_sound_enabled"] = self.deck_service._coerce_bool(
                 data["zenSoundEnabled"], True
+            )
+        if "mcqShuffleOptions" in data:
+            patch["mcq_shuffle_options"] = self.deck_service._coerce_bool(
+                data["mcqShuffleOptions"], True
+            )
+        if "reviewFeedbackSound" in data:
+            patch["review_feedback_sound"] = self.deck_service._coerce_bool(
+                data["reviewFeedbackSound"], False
+            )
+        if "cardAudioVolume" in data:
+            try:
+                card_vol = int(round(float(data["cardAudioVolume"])))
+            except (TypeError, ValueError):
+                card_vol = 100
+            clamped_card_vol = max(0, min(100, card_vol))
+            patch["card_audio_volume"] = clamped_card_vol
+            self.review_service.apply_native_audio_volume(clamped_card_vol)
+        if "reviewFeedbackSoundVolume" in data:
+            try:
+                fb_vol = int(round(float(data["reviewFeedbackSoundVolume"])))
+            except (TypeError, ValueError):
+                fb_vol = 60
+            patch["review_feedback_sound_volume"] = max(0, min(100, fb_vol))
+        if "showReviewRatingToast" in data:
+            patch["show_review_rating_toast"] = self.deck_service._coerce_bool(
+                data["showReviewRatingToast"], True
+            )
+        if "showReviewMilestones" in data:
+            patch["show_review_milestones"] = self.deck_service._coerce_bool(
+                data["showReviewMilestones"], True
             )
         if "zenSfxVolume" in data:
             try:
@@ -711,6 +1006,16 @@ class BridgeRouter:
                 cur_cfg.pop("support_prompt_status", None)
         if "lastSeenWhatsNewId" in data:
             patch["last_seen_whats_new_id"] = str(data["lastSeenWhatsNewId"] or "").strip()[:64]
+        if "onboardingCompletedId" in data:
+            patch["onboarding_completed_id"] = str(data["onboardingCompletedId"] or "").strip()[:64]
+        if "quickGuideSeen" in data:
+            patch["quick_guide_seen"] = self.deck_service._coerce_bool(
+                data["quickGuideSeen"], False
+            )
+        if "studyGoalHintSeen" in data:
+            patch["study_goal_hint_seen"] = self.deck_service._coerce_bool(
+                data["studyGoalHintSeen"], False
+            )
 
         has_avatar_update = "customAvatar" in data
         prev_avatar: Any = None
@@ -747,6 +1052,19 @@ class BridgeRouter:
             )
 
         review_stage_width, review_content_scale = self.deck_service._normalize_review_display_prefs(saved)
+        col = None if self._is_collection_busy_in_background() else self._get_col()
+        if has_typography_update:
+            eff_ff, eff_lh, eff_ta = self.deck_service._normalize_review_typography_prefs(saved, col=None)
+            self.deck_service.write_typography_to_col_config(
+                col,
+                eff_ff,
+                eff_lh,
+                eff_ta,
+                int(saved.get("review_typography_updated_at") or int(time.time() * 1000)),
+            )
+        review_font_family, review_line_height, review_text_align = (
+            self.deck_service._normalize_review_typography_prefs(saved, col=col)
+        )
         auto_play_front_audio, auto_play_back_audio = self.deck_service._normalize_review_audio_prefs(saved)
         zen_sound_enabled, zen_sfx_volume, zen_ambience_volume, zen_ambience = (
             self.deck_service._normalize_zen_audio_prefs(saved)
@@ -774,18 +1092,37 @@ class BridgeRouter:
                 "answerButtonMode": str(saved.get("answer_button_mode") or "binary"),
                 "autoPlayFrontAudio": auto_play_front_audio,
                 "autoPlayBackAudio": auto_play_back_audio,
+                "cardAudioVolume": self.deck_service._normalize_audio_volume_prefs(saved)[0],
                 "reviewStageWidth": review_stage_width,
                 "reviewContentScale": review_content_scale,
+                "reviewFontFamily": review_font_family,
+                "reviewLineHeight": review_line_height,
+                "reviewTextAlign": review_text_align,
+                "cardPaperStyle": self.deck_service._normalize_card_paper_style(saved),
                 "reviewDockPosition": self.deck_service._normalize_review_dock_position(saved),
                 "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(saved),
                 "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(saved)[0],
                 "reviewSwipeRightAction": self.deck_service._normalize_review_swipe_actions(saved)[1],
+                "mcqShuffleOptions": self.deck_service._normalize_mcq_prefs(saved)[0],
+                "reviewFeedbackSound": self.deck_service._normalize_mcq_prefs(saved)[1],
+                "reviewFeedbackSoundVolume": self.deck_service._normalize_audio_volume_prefs(saved)[1],
+                "showReviewRatingToast": self.deck_service._coerce_bool(
+                    saved.get("show_review_rating_toast", True), True
+                ),
+                "showReviewMilestones": self.deck_service._coerce_bool(
+                    saved.get("show_review_milestones", True), True
+                ),
                 "zenSoundEnabled": zen_sound_enabled,
                 "zenSfxVolume": zen_sfx_volume,
                 "zenAmbienceVolume": zen_ambience_volume,
                 "zenAmbience": zen_ambience,
                 "supportPrompt": self.deck_service._normalize_support_prompt(saved),
                 "lastSeenWhatsNewId": self.deck_service._normalize_whats_new_id(saved),
+                "onboardingCompletedId": self.deck_service._normalize_onboarding_id(saved),
+                "quickGuideSeen": self.deck_service._coerce_bool(
+                    saved.get("quick_guide_seen", False), False
+                ),
+                "studyGoalHintSeen": self.deck_service._resolve_study_goal_hint_seen(saved),
             },
         }
 
@@ -904,6 +1241,207 @@ class BridgeRouter:
             "dataUrl": f"data:{out_mime};base64,{b64}",
         }
 
+    def action_save_share_card_png(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens a native OS Save-As dialog and writes the rendered PNG achievement card."""
+        data = data or {}
+        lang = self.deck_service._resolve_language(data.get("language"))
+        raw_data_url = str(data.get("dataUrl") or "").strip()
+        raw_filename = str(data.get("filename") or "anki-studio-achievement.png").strip()
+        safe_name = Path(raw_filename).name or "anki-studio-achievement.png"
+        if not safe_name.lower().endswith(".png"):
+            safe_name = f"{safe_name}.png"
+
+        if not raw_data_url.startswith("data:image/png;base64,"):
+            return {"saved": False, "error": "Invalid PNG dataUrl"}
+
+        b64_payload = raw_data_url.split(",", 1)[1]
+        if len(b64_payload) > MAX_SHARE_CARD_B64_CHARS:
+            return {"saved": False, "error": "Image too large"}
+
+        try:
+            png_bytes = base64.b64decode(b64_payload, validate=True)
+        except Exception as exc:
+            return {"saved": False, "error": str(exc)}
+
+        if len(png_bytes) > MAX_SHARE_CARD_PNG_BYTES:
+            return {"saved": False, "error": "Image too large"}
+
+        if len(png_bytes) < 8 or png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+            return {"saved": False, "error": "Invalid PNG header"}
+
+        try:
+            import aqt.qt as qt_mod
+        except Exception:
+            return {"saved": False, "unsupported": True}
+
+        qfile_dialog = getattr(qt_mod, "QFileDialog", None)
+        if qfile_dialog is None or not callable(getattr(qfile_dialog, "getSaveFileName", None)):
+            return {"saved": False, "unsupported": True}
+
+        qapp_cls = getattr(qt_mod, "QApplication", None)
+        if qapp_cls is not None and callable(getattr(qapp_cls, "instance", None)):
+            try:
+                if qapp_cls.instance() is None:
+                    return {"saved": False, "unsupported": True}
+            except Exception:
+                return {"saved": False, "unsupported": True}
+
+        parent = None
+        try:
+            parent = self._get_mw()
+        except Exception:
+            parent = None
+
+        default_dir = Path.home() / "Desktop"
+        if not default_dir.is_dir():
+            default_dir = Path.home() / "Downloads"
+        if not default_dir.is_dir():
+            default_dir = Path.home()
+        default_path = str(default_dir / safe_name)
+
+        caption = (
+            "保存成就分享图片"
+            if lang == "zh-CN"
+            else "儲存成就分享圖片"
+            if lang == "zh-TW"
+            else "Save Achievement Image"
+        )
+        try:
+            dialog_res = qfile_dialog.getSaveFileName(
+                parent, caption, default_path, "PNG Images (*.png)"
+            )
+        except Exception as exc:
+            return {"saved": False, "error": str(exc)}
+
+        if isinstance(dialog_res, (tuple, list)):
+            selected = str(dialog_res[0] or "").strip() if dialog_res else ""
+        else:
+            selected = str(dialog_res or "").strip()
+
+        if not selected:
+            return {"saved": False, "canceled": True}
+
+        out_path = (
+            Path(selected) if selected.lower().endswith(".png") else Path(f"{selected}.png")
+        )
+
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(png_bytes)
+            return {"saved": True, "path": str(out_path)}
+        except OSError as exc:
+            return {"saved": False, "error": str(exc)}
+
+    def action_ensure_mcq_notetypes(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Idempotently registers Anki Studio Single Choice & Multiple Choice note types."""
+        return self.edit_service.ensure_mcq_notetypes(data)
+
+    def action_export_ai_card_skill(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens a native Save-As dialog and exports the portable AI batch card-maker Skill (.zip)."""
+        data = data or {}
+        lang = self.deck_service._resolve_language(data.get("language"))
+        raw_filename = str(data.get("filename") or "anki-studio-card-maker.zip").strip()
+        safe_name = Path(raw_filename).name or "anki-studio-card-maker.zip"
+        if not safe_name.lower().endswith(".zip"):
+            safe_name = f"{safe_name}.zip"
+
+        zip_bytes = build_ai_skill_zip_bytes()
+
+        try:
+            import aqt.qt as qt_mod
+        except Exception:
+            return {"saved": False, "unsupported": True}
+
+        qfile_dialog = getattr(qt_mod, "QFileDialog", None)
+        if qfile_dialog is None or not callable(getattr(qfile_dialog, "getSaveFileName", None)):
+            return {"saved": False, "unsupported": True}
+
+        qapp_cls = getattr(qt_mod, "QApplication", None)
+        if qapp_cls is not None and callable(getattr(qapp_cls, "instance", None)):
+            try:
+                if qapp_cls.instance() is None:
+                    return {"saved": False, "unsupported": True}
+            except Exception:
+                return {"saved": False, "unsupported": True}
+
+        parent = None
+        try:
+            parent = self._get_mw()
+        except Exception:
+            parent = None
+
+        default_dir = Path.home() / "Downloads"
+        if not default_dir.is_dir():
+            default_dir = Path.home() / "Desktop"
+        if not default_dir.is_dir():
+            default_dir = Path.home()
+        default_path = str(default_dir / safe_name)
+
+        caption = (
+            "导出 Anki Studio AI 批量制卡 Skill 包"
+            if lang == "zh-CN"
+            else "匯出 Anki Studio AI 批次製卡 Skill 包"
+            if lang == "zh-TW"
+            else "Export Anki Studio AI Card-Maker Skill (.zip)"
+        )
+        try:
+            dialog_res = qfile_dialog.getSaveFileName(
+                parent, caption, default_path, "ZIP Archives (*.zip)"
+            )
+        except Exception as exc:
+            return {"saved": False, "error": str(exc)}
+
+        if isinstance(dialog_res, (tuple, list)):
+            selected = str(dialog_res[0] or "").strip() if dialog_res else ""
+        else:
+            selected = str(dialog_res or "").strip()
+
+        if not selected:
+            return {"saved": False, "canceled": True}
+
+        out_path = (
+            Path(selected) if selected.lower().endswith(".zip") else Path(f"{selected}.zip")
+        )
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(zip_bytes)
+            return {"saved": True, "path": str(out_path)}
+        except OSError as exc:
+            return {"saved": False, "error": str(exc)}
+
+    def action_copy_image_to_clipboard(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Copies a PNG dataUrl directly to the native OS clipboard via Qt."""
+        data = data or {}
+        raw_data_url = str(data.get("dataUrl") or "").strip()
+        if not raw_data_url.startswith("data:image/png;base64,"):
+            return {"copied": False, "error": "Invalid PNG dataUrl"}
+        b64_payload = raw_data_url.split(",", 1)[1]
+        if len(b64_payload) > MAX_SHARE_CARD_B64_CHARS:
+            return {"copied": False, "error": "Image too large"}
+        try:
+            png_bytes = base64.b64decode(b64_payload, validate=True)
+            if len(png_bytes) > MAX_SHARE_CARD_PNG_BYTES:
+                return {"copied": False, "error": "Image too large"}
+            if len(png_bytes) < 8 or png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+                return {"copied": False, "error": "Invalid PNG header"}
+
+            from aqt.qt import QGuiApplication, QImage
+
+            if callable(getattr(QGuiApplication, "instance", None)):
+                if QGuiApplication.instance() is None:
+                    return {"copied": False, "unsupported": True}
+
+            img = QImage.fromData(png_bytes, "PNG")
+            if img is None or img.isNull():
+                return {"copied": False, "error": "Failed to decode PNG"}
+            clip = QGuiApplication.clipboard()
+            if clip is not None:
+                clip.setImage(img)
+                return {"copied": True}
+        except Exception as exc:
+            return {"copied": False, "error": str(exc)}
+        return {"copied": False}
+
     @staticmethod
     def _tips_hidden_on(cfg: Dict[str, Any]) -> str:
         """首页小贴士的「今天不再显示」日期（YYYY-MM-DD）；永久关闭由 `show_dashboard_tips` 独立控制。"""
@@ -985,6 +1523,11 @@ class BridgeRouter:
         cfg = self._get_config() or {}
         sandbox_ids = [str(x) for x in (cfg.get("sandbox_notetype_ids") or []) if str(x).strip()]
         review_stage_width, review_content_scale = self.deck_service._normalize_review_display_prefs(cfg)
+        review_font_family, review_line_height, review_text_align = (
+            self.deck_service._normalize_review_typography_prefs(
+                cfg, col=None if self._is_collection_busy_in_background() else self._get_col()
+            )
+        )
         review_dock_position = self.deck_service._normalize_review_dock_position(cfg)
         auto_play_front_audio, auto_play_back_audio = self.deck_service._normalize_review_audio_prefs(cfg)
 
@@ -1019,10 +1562,21 @@ class BridgeRouter:
                 "accentColor": cfg.get("accent_color", "indigo"),
                 "resolvedLanguage": self.deck_service._resolve_language(cfg.get("language")),
                 "answerButtonMode": str(cfg.get("answer_button_mode") or "binary"),
+                "showReviewRatingToast": self.deck_service._coerce_bool(
+                    cfg.get("show_review_rating_toast", True), True
+                ),
+                "showReviewMilestones": self.deck_service._coerce_bool(
+                    cfg.get("show_review_milestones", True), True
+                ),
                 "autoPlayFrontAudio": auto_play_front_audio,
                 "autoPlayBackAudio": auto_play_back_audio,
+                "cardAudioVolume": self.deck_service._normalize_audio_volume_prefs(cfg)[0],
+                "reviewFeedbackSoundVolume": self.deck_service._normalize_audio_volume_prefs(cfg)[1],
                 "reviewStageWidth": review_stage_width,
                 "reviewContentScale": review_content_scale,
+                "reviewFontFamily": review_font_family,
+                "reviewLineHeight": review_line_height,
+                "reviewTextAlign": review_text_align,
                 "reviewDockPosition": review_dock_position,
                 "reviewSwipeGestures": self.deck_service._resolve_review_swipe_gestures(cfg),
                 "reviewSwipeLeftAction": self.deck_service._normalize_review_swipe_actions(cfg)[0],
@@ -1095,76 +1649,129 @@ class BridgeRouter:
                 except Exception:
                     pass
 
-        cid_raw = str(res.get("cardId") or "").strip()
-        if cid_raw.isdigit():
-            try:
-                col = self._get_col()
-                if col is not None:
-                    cid = int(cid_raw)
-                    cfg = self._get_config() or {}
-                    lang = self.deck_service._resolve_language(
-                        data.get("lang") or cfg.get("language") or "zh-CN"
-                    )
-                    review_card = self.review_service._serialize_review_card(
-                        col, cid, lang=lang
-                    )
-                    if review_card:
-                        res["reviewCard"] = review_card
-                    queued_sibling_ids = data.get("queuedSiblingCardIds")
-                    if isinstance(queued_sibling_ids, list) and queued_sibling_ids:
-                        try:
-                            target_nid = int(str(res.get("noteId") or "0") or 0)
-                            if not target_nid:
-                                base_card = col.get_card(cid)
-                                target_nid = int(getattr(base_card, "nid", 0) or 0)
-                        except Exception:
-                            target_nid = 0
-                        sibling_review_cards: Dict[str, Any] = {}
-                        seen_sibs = {cid}
-                        for raw_scid in queued_sibling_ids:
-                            s_str = str(raw_scid or "").strip()
-                            if not s_str.isdigit():
-                                continue
-                            scid = int(s_str)
-                            if scid in seen_sibs:
-                                continue
-                            seen_sibs.add(scid)
-                            if len(sibling_review_cards) >= 50:
-                                break
-                            try:
-                                s_card = col.get_card(scid)
-                                if target_nid and int(getattr(s_card, "nid", 0) or 0) != target_nid:
-                                    continue
-                                sib_serialized = self.review_service._serialize_review_card(
-                                    col, scid, lang=lang
-                                )
-                                if sib_serialized:
-                                    sibling_review_cards[str(scid)] = sib_serialized
-                            except Exception:
-                                continue
-                        if sibling_review_cards:
-                            res["siblingReviewCards"] = sibling_review_cards
-                    media_dir = self.review_service._get_media_dir(col)
-                    style_sink: Dict[str, str] = {}
-                    front_style_sink: Dict[str, str] = {}
-                    library_card = self.search_service._serialize_library_card(
-                        col,
-                        cid,
-                        media_dir=media_dir,
-                        lang=lang,
-                        style_sink=style_sink,
-                        front_style_sink=front_style_sink,
-                    )
-                    if library_card:
-                        res["libraryCard"] = library_card
-                    if style_sink:
-                        res["cardStyles"] = style_sink
-                    if front_style_sink:
-                        res["cardFrontStyles"] = front_style_sink
-            except Exception:
-                pass
+        refresh_payload = self.build_card_refresh_payload(
+            card_id=res.get("cardId"),
+            note_id=res.get("noteId"),
+            queued_sibling_card_ids=data.get("queuedSiblingCardIds"),
+            lang=data.get("lang"),
+        )
+        for key in ("reviewCard", "siblingReviewCards", "libraryCard", "cardStyles", "cardFrontStyles"):
+            if key in refresh_payload:
+                res[key] = refresh_payload[key]
 
         return res
+
+    def build_card_refresh_payload(
+        self,
+        card_id: Any,
+        note_id: Any = None,
+        queued_sibling_card_ids: Any = None,
+        lang: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Serializes authoritative review/library/style updates for a single card (and queued siblings)."""
+        out: Dict[str, Any] = {}
+        cid_raw = str(card_id or "").strip()
+        nid_raw = str(note_id or "").strip()
+        if cid_raw.isdigit():
+            out["cardId"] = cid_raw
+        if nid_raw.isdigit():
+            out["noteId"] = nid_raw
+
+        try:
+            col = self._get_col()
+            if col is None:
+                return out
+            cid = int(cid_raw) if cid_raw.isdigit() else 0
+            target_nid = int(nid_raw) if nid_raw.isdigit() else 0
+            if cid <= 0 and target_nid > 0:
+                try:
+                    note = col.get_note(target_nid)
+                    cids = note.card_ids() if hasattr(note, "card_ids") else []
+                    if cids:
+                        cid = int(cids[0])
+                        out["cardId"] = str(cid)
+                except Exception:
+                    pass
+            if cid <= 0:
+                return out
+
+            cfg = self._get_config() or {}
+            resolved_lang = self.deck_service._resolve_language(
+                lang or cfg.get("language") or "zh-CN"
+            )
+            pruned_ids: List[str] = []
+            review_card = self.review_service._serialize_review_card(
+                col, cid, lang=resolved_lang
+            )
+            if review_card:
+                out["reviewCard"] = review_card
+            else:
+                try:
+                    missing_base = col.get_card(cid) is None
+                except Exception:
+                    missing_base = True
+                if missing_base:
+                    pruned_ids.append(str(cid))
+
+            if isinstance(queued_sibling_card_ids, list) and queued_sibling_card_ids:
+                if target_nid <= 0:
+                    try:
+                        base_card = col.get_card(cid)
+                        target_nid = int(getattr(base_card, "nid", 0) or 0)
+                    except Exception:
+                        target_nid = 0
+                sibling_review_cards: Dict[str, Any] = {}
+                seen_sibs = {cid}
+                for raw_scid in queued_sibling_card_ids:
+                    s_str = str(raw_scid or "").strip()
+                    if not s_str.isdigit():
+                        continue
+                    scid = int(s_str)
+                    if scid in seen_sibs:
+                        continue
+                    seen_sibs.add(scid)
+                    if len(sibling_review_cards) >= 50:
+                        break
+                    try:
+                        s_card = col.get_card(scid)
+                        if s_card is None or (target_nid and int(getattr(s_card, "nid", 0) or 0) != target_nid):
+                            pruned_ids.append(str(scid))
+                            continue
+                        sib_serialized = self.review_service._serialize_review_card(
+                            col, scid, lang=resolved_lang
+                        )
+                        if sib_serialized:
+                            sibling_review_cards[str(scid)] = sib_serialized
+                        else:
+                            pruned_ids.append(str(scid))
+                    except Exception:
+                        pruned_ids.append(str(scid))
+                        continue
+                if sibling_review_cards:
+                    out["siblingReviewCards"] = sibling_review_cards
+            if pruned_ids:
+                out["prunedCardIds"] = pruned_ids
+
+            media_dir = self.review_service._get_media_dir(col)
+            style_sink: Dict[str, str] = {}
+            front_style_sink: Dict[str, str] = {}
+            library_card = self.search_service._serialize_library_card(
+                col,
+                cid,
+                media_dir=media_dir,
+                lang=resolved_lang,
+                style_sink=style_sink,
+                front_style_sink=front_style_sink,
+            )
+            if library_card:
+                out["libraryCard"] = library_card
+            if style_sink:
+                out["cardStyles"] = style_sink
+            if front_style_sink:
+                out["cardFrontStyles"] = front_style_sink
+        except Exception:
+            pass
+        return out
 
     def action_save_pasted_image(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.edit_service.save_pasted_image(data)
@@ -1205,6 +1812,26 @@ class BridgeRouter:
             self._toggle_native()
         return {"switched": True}
 
+    def action_open_native_editor(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens Anki's native single-card Editor dialog non-intrusively without leaving Anki Studio."""
+        if not callable(self._open_native_editor):
+            return {"opened": False, "error": "Native editor unavailable"}
+        return self._open_native_editor(data or {})
+
+    def action_open_native_dialog(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Opens a single-point native Anki dialog (browser / deck_options / stats / add / preferences / addons / notetypes)."""
+        payload = data if isinstance(data, dict) else {}
+        if callable(self._open_native_dialog):
+            return self._open_native_dialog(payload)
+        from .native_dialogs import open_native_dialog as _open_native_dialog
+
+        return _open_native_dialog(
+            self._get_mw(),
+            str(payload.get("target") or "").strip().lower(),
+            data=payload,
+            search_service=self.search_service,
+        )
+
     def action_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Invokes Anki's native AnkiWeb cloud sync (`mw.on_sync_button_clicked` / `mw.onSync`)."""
         mw = self._get_mw()
@@ -1231,15 +1858,32 @@ class BridgeRouter:
                     except Exception:
                         pass
 
-                if hasattr(mw, "on_sync_button_clicked"):
-                    mw.on_sync_button_clicked()
-                    triggered_native = True
-                elif hasattr(mw, "onSync"):
-                    mw.onSync()
-                    triggered_native = True
-                elif hasattr(mw, "on_sync"):
-                    mw.on_sync()
-                    triggered_native = True
+                if not media_sync_in_progress:
+                    sync_fn = None
+                    if hasattr(mw, "on_sync_button_clicked"):
+                        sync_fn = mw.on_sync_button_clicked
+                    elif hasattr(mw, "onSync"):
+                        sync_fn = mw.onSync
+                    elif hasattr(mw, "on_sync"):
+                        sync_fn = mw.on_sync
+
+                    if callable(sync_fn):
+                        triggered_native = True
+                        scheduled_async = False
+                        try:
+                            from aqt.qt import QCoreApplication, QTimer
+                            if QCoreApplication.instance() is not None:
+                                def _run_native_sync(fn=sync_fn) -> None:
+                                    try:
+                                        fn()
+                                    except Exception as exc:
+                                        print(f"[Anki Studio] Error triggering native sync: {exc}")
+                                QTimer.singleShot(0, _run_native_sync)
+                                scheduled_async = True
+                        except Exception:
+                            scheduled_async = False
+                        if not scheduled_async:
+                            sync_fn()
             except Exception as e:
                 print(f"[Anki Studio] Error triggering native sync: {e}")
 
@@ -1335,8 +1979,34 @@ class BridgeRouter:
         if mw is None or not hasattr(mw, "winId"):
             return {"hidden": hidden, "applied": False}
         try:
+            if hasattr(mw, "isFullScreen") and mw.isFullScreen():
+                return {"hidden": hidden, "applied": False}
             raw_id = mw.winId()
             win_id = int(raw_id) if raw_id is not None else 0
+            if not win_id:
+                return {"hidden": hidden, "applied": False}
+            self._zen_chrome_gen = getattr(self, "_zen_chrome_gen", 0) + 1
+            gen = self._zen_chrome_gen
+            scheduled = False
+            try:
+                from aqt.qt import QCoreApplication, QTimer
+
+                if QCoreApplication.instance() is not None:
+                    def _apply_chrome(
+                        target_win_id: int = win_id,
+                        target_hidden: bool = hidden,
+                        target_gen: int = gen,
+                    ) -> None:
+                        if getattr(self, "_zen_chrome_gen", 0) != target_gen:
+                            return
+                        set_cocoa_traffic_lights_hidden(target_win_id, target_hidden)
+
+                    QTimer.singleShot(0, _apply_chrome)
+                    scheduled = True
+            except Exception:
+                scheduled = False
+            if scheduled:
+                return {"hidden": hidden, "applied": True, "deferred": True}
             applied = set_cocoa_traffic_lights_hidden(win_id, hidden)
             return {"hidden": hidden, "applied": bool(applied)}
         except Exception:
@@ -1392,7 +2062,7 @@ class BridgeRouter:
         """Validates, normalizes, persists profile-scoped study goals, and returns fresh pacing."""
         raw_goals = (data or {}).get("goals")
         normalized = DeckService.normalize_study_goals(raw_goals)
-        self._write_config({"study_goals": normalized})
+        self._write_config({"study_goals": normalized, "study_goal_hint_seen": True})
         return {
             "saved": True,
             "studyGoals": self.deck_service.get_study_goals_snapshot(),
