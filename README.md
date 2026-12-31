@@ -8,9 +8,9 @@
 
 <a id="english"></a>
 
-> A calm, Apple HIG–inspired desktop workspace for Anki — featuring **Zen Mode**, **macOS trackpad swipe review**, **FSRS analytics**, **Vacation Mode**, and **Schedule Relief**, with **zero mini-games**. Completely compatible with official AnkiWeb sync and 16 interface languages.
+> A quiet desktop workspace for Anki with paper-styled cards, Zen Mode, FSRS analytics, multi-goal pacing, and Easy Days scheduling. No mini-games, XP bars, or streak penalties — only a calm hand-drawn cat companion (Coco) you can hide in Settings. Works with official AnkiWeb sync and 16 interface languages.
 
-![Anki Studio Showcase — Indigo Minimal, Zen Mode & Sage Botanical](docs/assets/showcase-triptych.png)
+![Anki Studio Showcase — Today Workspace, Zen Mode & Paper Styles](docs/assets/showcase-triptych.png)
 
 [![Watch Anki Studio Zen Mode Demo on YouTube](docs/assets/zen-demo-video-card.png)](https://youtu.be/g6Fx8M_FuNA)
 
@@ -23,51 +23,73 @@
 3. Enter add-on code: **`1071937836`**
 4. Restart Anki.
 
-> **Instant Escape Hatch:** Press `Ctrl+Opt+M` (macOS) / `Ctrl+Alt+M` (Windows & Linux), or click the toolbar/Tools menu toggle anytime to switch back to classic Anki in one second.
+> **Return to Classic Anki:** Press `Ctrl+Opt+M` (macOS) / `Ctrl+Alt+M` (Windows & Linux), or use the toolbar and Tools menu entry.
 
 ---
 
-## Highlights (v1.7)
+## Highlights (v1.8–v1.11)
 
-- **Zen Mode (`Cmd/Ctrl+Shift+Z`)** — Step into a zero-number Washi study sanctuary. Light virtual sandalwood incense, hear a synthesized singing-bowl chime, and review calmly beside a 15-minute burning desk incense timer and pure offline ambient soundscapes (*Eaves rain, Pine wind, Warm stillness*).
-- **macOS Trackpad Swipe Review (`v1.7.1`)** — 120fps GPU-driven Tinder-style card swiping (`Left = Again`, `Right = Good`), two-finger pull-to-flip, and native Cocoa haptic feedback — engineered with zero-rerender compositing and smart safeguards against accidental triggers.
-- **Calm Workspace & Today Dashboard** — Collapsible spring-animated sidebar (`Cmd/Ctrl+\`), animated daily goal ring, streak tracker, soft-tile `26×7` activity heatmap, weekly rhythm with average baseline, custom circular avatar cropping/rotation, and harmonious deck mastery bars.
-- **Focused Reviewer** — Centered card stage with FSRS interval previews (`Again / Hard / Good / Easy`), Cloze, MathJax/KaTeX, flags, tags, `Aa` stage width & scale controls, **75%–500% pan-and-zoom image lightbox**, independent front/back audio auto-play switches, and a `2×3` card drawer with **Reset Progress** and unified undo (`Cmd/Ctrl+Z`).
-- **Auto, Light & Dark + 8 Themes** — Auto-follows your OS appearance across 8 accent palettes: keep **Indigo** for 100% pure neutral minimalism, or pick 7 optional warm-paper themes with hand-crafted watercolor-mask illustrations (*Botanical, Kyoto Washi, Café, Study Cat, Observatory, Cloudscape, Classic Library*).
-- **Redesigned FSRS Analytics** — 30-day workload forecast, 6-stage maturity lifecycle breakdown, 12-week retention curve with a 90% target baseline, 24-hour peak focus window, and strict FSRS True Retention.
-- **Burnout Protection (`Vacation Mode` & `Schedule Relief`)** — Freeze new-card limits and shift due dates without breaking intervals or streaks, spread overdue backlogs smoothly over *N* days, or trigger a curated 10–15 card **Light Session** on low-energy days.
-- **Instant Large-Collection Performance & Script Sandbox** — Read-only SQL fast paths keep filtering, sorting, and previews snappy on 10,000+ card collections. Global **Compatibility Mode** and automatic sandbox detection handle `Enhanced Cloze`, `Cloze Overlapping`, custom JS/CSS templates, and Image Occlusion seamlessly without touching your notes.
-- **16 Interface Languages** — Auto-matches your Anki locale across English, 简体中文, 繁體中文, 日本語, 한국어, Deutsch, Français, Español, Italiano, Português (Brasil), Русский, Nederlands, Polski, Türkçe, Tiếng Việt, and العربية (including RTL).
+- **Card Paper Styles (`v1.11`)** — Four surfaces for regular review cards: **Default** (clean canvas), **Sticky Note** (layered colored paper stack), **Cotton Washi**, and **Dot Grid**. Tuned for both light and dark modes; switch from the `Aa` menu or Settings.
+- **Native Windows & Dialogs (`v1.9` / `v1.11`)** — Open Anki's native Browser, Deck Options, Statistics, Add, Preferences, Add-ons, and Note Types directly from Studio via subtle `Native ↗` links. An independent native single-card editor supports third-party add-ons such as HyperTTS, AwesomeTTS, AnkiHub, and Image Occlusion.
+- **Easy Days & Multi-Goal Pacing (`v1.8` / `v1.11`)** — Vacation shifts and Schedule Relief automatically follow Anki's native Easy Days weekday weights. Track multiple exam countdowns with live daily new-card recommendations and a 7-day workload peak notice on the Dashboard.
+- **Full-Stage Scratchpad (`v1.9`)** — Press `Cmd/Ctrl+D` during review to write over cards with pen, highlighter, and eraser tools while still scrolling the card underneath.
+- **Upgraded FSRS Analytics (`v1.9`)** — Switch between **7d / 30d / 90d / All** periods, compare decks side by side in the Deck Health table, and export 2× PNG achievement cards (ticket or polaroid style).
+- **Single & Multiple Choice + AI Card Maker (`v1.9`)** — Built-in interactive MCQ templates work across AnkiMobile, AnkiDroid, and AnkiWeb without add-on lock-in. Export the offline card-maker skill from Settings to turn notes or PDFs into installable `.apkg` decks.
+- **Unified Coco Companion & Quiet Milestones (`v1.8` / `v1.10`)** — All 8 color palettes share the same hand-drawn monochrome cat companion (Coco), with gentle 25% / 50% / 75% progress bar milestones. Every illustration can be turned off in Settings.
+
+---
+
+## Workspace Overview
+
+### Today Dashboard & Multi-Goal Planning
+Collapsible sidebar (`Cmd/Ctrl+\`), daily goal ring, streak tracker, `26×7` activity heatmap, weekly rhythm with average baseline, custom circular avatar cropping and rotation, per-deck drag ordering, multi-goal exam countdowns, and a 4-step interactive onboarding flow.
+
+### Reviewer & Paper Controls
+Switch between bottom and full-height **right-hand dock** layouts. Adjust card font family, line height, text alignment, stage width, and content scale (`70%–150%`, synced across devices). Includes offline **KaTeX** math rendering, **75%–500% pan-and-zoom image lightbox**, independent front/back audio auto-play switches, auto-focus on typed-answer (`#typeans`) cards, **30-minute Snooze (`S`)**, customizable **trackpad swipe gestures** (macOS on by default; Windows/Linux optional), and unified undo (`Cmd/Ctrl+Z`).
+
+### Zen Mode (`Cmd/Ctrl+Shift+Z`)
+A quiet Washi paper study room without numbers or FSRS intervals. Light a virtual stick of sandalwood incense, hear a synthesized singing-bowl chime, and review beside a 15-minute burning incense timer with offline ambient soundscapes (*Eaves rain, Pine wind, Warm stillness*).
+
+### Burnout Protection
+Freeze new cards and shift due dates during breaks (**Vacation Mode**), distribute overdue backlogs evenly across *N* days (**Schedule Relief** with local undo snapshots), or pick a 10–15 card **Light Session** on low-energy days. Both tools follow Anki's native **Easy Days** rules.
+
+### Card Library & Custom Study
+Filter across decks, tags, flags, difficulty, and status; bulk edit, suspend, bury, move, reset, or delete. Launch filter-free **Custom Study** sessions directly from selected or filtered cards while preserving FSRS scheduling and learning steps. Global **Compatibility Mode** handles script-heavy templates (such as `Enhanced Cloze`, `Cloze Overlapping`, and Image Occlusion) without modifying your notes, and suggests switching when Studio detects complex scripts.
 
 ---
 
 ## Screenshots
 
-| Today Dashboard (Classic Minimal · Indigo) | Sage Botanical Theme (Warm Paper + Watercolor) |
+| Today Dashboard (Studio Blue · Goals & Coco) | Sage Forest Theme (Warm Paper · Tinted Coco) |
 |---|---|
-| ![Dashboard Indigo](docs/assets/screenshots/01-dashboard.png) | ![Dashboard Sage Botanical](docs/assets/screenshots/08-dashboard-sage.png) |
+| ![Dashboard Studio Blue](docs/assets/screenshots/01-dashboard.png) | ![Dashboard Sage Forest](docs/assets/screenshots/08-dashboard-sage.png) |
 
-| Zen Mode Courtyard (Incense Ritual & Ensō) | Zen Mode Review (Washi Paper + 15-Min Incense Timer) |
+| Reviewer (Sticky Note Paper & Progress Milestones) | Reviewer Scratchpad (Dot Grid & KaTeX) |
+|---|---|
+| ![Reviewer Sticky Note](docs/assets/screenshots/02-reviewer.png) | ![Reviewer Scratchpad](docs/assets/screenshots/09-reviewer-scratchpad.png) |
+
+| Card Library (Faceted Grid & Native Browser Link) | FSRS Analytics (Dark Mode · Period Switcher) |
+|---|---|
+| ![Card Library](docs/assets/screenshots/03-library.png) | ![FSRS Stats](docs/assets/screenshots/04-stats-dark.png) |
+
+| Schedule Relief (Easy Days Respect) | Vacation Mode |
+|---|---|
+| ![Schedule Relief](docs/assets/screenshots/05-relief.png) | ![Vacation Mode](docs/assets/screenshots/05-vacation.png) |
+
+| Zen Mode Courtyard | Zen Mode Review (15-Min Incense Timer) |
 |---|---|
 | ![Zen Mode Courtyard](docs/assets/screenshots/06-zen-home.png) | ![Zen Mode Review](docs/assets/screenshots/07-zen-review.png) |
 
-| Calm Cloze Reviewer | Card Library (Faceted Grid) |
-|---|---|
-| ![Reviewer](docs/assets/screenshots/02-reviewer.png) | ![Card Library](docs/assets/screenshots/03-library.png) |
-
-| FSRS Analytics (Dark Mode) | Schedule Relief | Vacation Mode |
-|---|---|---|
-| ![FSRS Stats](docs/assets/screenshots/04-stats-dark.png) | ![Schedule Relief](docs/assets/screenshots/05-relief.png) | ![Vacation Mode](docs/assets/screenshots/05-vacation.png) |
-
 ---
 
-## Safety, Compatibility & Privacy
+## Compatibility, Safety & Privacy
 
 - **Anki Requirement**: **Anki 26.09.4 or later** (`min_point_version: 260904`, Qt6 / Python 3.13) on macOS, Windows, and Linux.
-- **100% Native Anki Writes**: All writes go exclusively through Anki's official Python API (`col.update_card`, `col.sched.*`), letting Anki maintain `mod` / `usn` directly so **AnkiWeb sync remains untouched**.
-- **Per-Profile Isolation**: Custom avatars, nicknames, and workspace preferences are stored per Anki Profile cleanly.
-- **Privacy First**: Card contents, deck names, tags, and search queries **never leave your device**. Optional anonymous usage counters (launches, daily active days, session-size buckets, feature counts) can be disabled anytime in **Settings → About**, or pointed to a self-hosted endpoint (`scripts/analytics-worker/`).
-- **AI Disclosure**: Most of the code was written with AI under my direction, and verified jointly by me and AI through automated unit/smoke tests plus manual testing on real decks across macOS and Windows.
+- **Official Anki APIs**: All writes go through Anki's Python API (`col.update_card`, `col.sched.*`), so FSRS scheduling and **AnkiWeb sync** stay intact.
+- **Per-Profile Isolation**: Avatars, nicknames, deck ordering, and workspace settings stay isolated per Anki profile.
+- **16 Interface Languages**: English, 简体中文, 繁體中文, 日本語, 한국어, Deutsch, Français, Español, Italiano, Português (Brasil), Русский, Nederlands, Polski, Türkçe, Tiếng Việt, and العربية (including RTL).
+- **Privacy**: Card contents, deck names, tags, and search queries never leave your device. Optional anonymous usage counters can be disabled in **Settings → About**, or routed to a self-hosted endpoint (`scripts/analytics-worker/`).
+- **AI Disclosure**: Most of the code was written with AI under the author's direction, and verified through automated tests plus manual review on real decks across macOS and Windows.
 
 ---
 
@@ -75,33 +97,44 @@
 
 ## 简体中文
 
-> 专为 Anki 打造的现代化、桌面级沉浸式学习工作区。以 Apple 人机交互设计规范（HIG）为审美基准，集成了**极简禅模式**、**macOS 触控板 120fps 跟手划卡**、**FSRS 深度记忆统计**与**防倦怠休假/积压减负**；支持 16 种语言，所有写操作均走 Anki 原生官方 API，与 AnkiWeb 双向同步完全兼容。
+> 为 Anki 打造的桌面学习工作区，包含卡片纸面风格、禅模式、FSRS 统计、多目标倒计时与原生轻松日排期。没有小游戏、经验条或惩罚机制，仅保留一只可在设置中关闭的手绘伴读小猫 Coco。与官方 AnkiWeb 同步兼容，支持 16 种界面语言。
 
-### 🌟 核心特性（v1.7）
+### 安装
 
-- **🕯️ 极简禅模式（`Cmd/Ctrl+Shift+Z`）**：步入无数字焦虑的纯纸背诵空间。亲手点亮案头檀香，伴随青铜颂钵混响与水墨圆相「开卷」；背诵时隐藏一切统计数字与 FSRS 间隔，书案一角静置 15 分钟流体燃香计时，支持纯离线 Web Audio 声景（檐雨 / 松风 / 暖寂）。
-- **👆 macOS 触控板跟手划卡与触觉反馈（`v1.7.1`）**：背面固定 `左滑重来 · 右滑良好`、顶部双指下拉翻面，基于原生滚轮相位事件实现 120fps 零重渲染跟手物理动效与 Cocoa Taptic 轻震反馈，并内置捏合/横滚/鼠标防误触保护。
-- **🗂️ 桌面级工作台与动态首页**：左侧边栏支持点击与 `Cmd/Ctrl+\` 弹簧缩放；首页集成动态目标圆环、连续打卡、柔角 26×7 热力图、周均虚线复习节奏、个人圆形头像交互裁切与旋转，以及由强调色和谐派生的牌组掌握度条。
-- **📖 沉浸复习与 `2×3` 操作抽屉**：支持 `Aa` 舞台宽度与字号调节、**75%–500% 图片/思维导图缩放灯箱**、正面/背面独立自动播音双开关、`2×3` 六宫格卡片操作抽屉（含**重置进度**与全局 `Cmd/Ctrl+Z` 统一撤销）。
-- **🎨 三态显示 × 8 套主题与淡墨插画**：支持 `跟随系统 / 浅色 / 深色` 三种显示模式；默认经典蓝（`Indigo`）严格保持零插画纯白极简，其余 7 款强调色各自搭配温润纸感底色与手绘水彩蒙版微插画（植物手账、京都和纸、窗边咖啡馆、橘猫伴读、星夜天文台、云端纸飞机、古典藏书阁）。
-- **📊 重制版 FSRS 深度统计**：未来 30 天复习负荷预测、6 阶段卡片生命周期分布、带 90% 目标线的近 12 周保持率平滑面积图、24 小时黄金时段分析，以及严格口径 FSRS True Retention。
-- **🌴 休假守护与雪崩急救**：事前休假支持冻结新卡、顺延到期日并冰冻连胜；事后积压减负支持将逾期卡片均匀平摊至 *N* 天（内置快照一键撤销）；低能量日可选 10–15 张轻量队列。
-- **⚡ 大卡库 SQL 快路径与通用兼容沙盒**：万张以上卡库的卡片库筛选/排序、自定义学习预览与批量动作全部重构为只读 SQL 快路径；全局兼容模式 + `Enhanced Cloze` / `Cloze Overlapping` / 图像遮挡通用沙盒开箱即用，不篡改原笔记。
-- **🛡️ 三重返回原生安全网 & 16 语种**：快捷键 `Ctrl+Opt+M` / `Ctrl+Alt+M`、工具菜单与顶栏入口一秒切回原版 Anki；支持含 RTL（阿拉伯语）在内的 16 种界面语言。
+1. 打开 Anki（**26.09.4 及以上**，macOS / Windows / Linux）。
+2. 前往 **工具 → 插件 → 获取插件...**
+3. 输入插件代码：**`1071937836`**
+4. 重启 Anki。
 
----
+> 按 `Ctrl+Opt+M`（macOS）或 `Ctrl+Alt+M`（Windows / Linux），或通过顶部工具栏与工具菜单，可切回原版 Anki。
 
-### ✅ 兼容性
+### 近期更新（v1.8–v1.11）
+
+- **卡片纸面风格（`v1.11`）**：提供**默认**（纯色画布）、**拟真便签**（彩纸层叠）、**棉绒和纸**与**点阵手账** 4 种纸面，适配浅色与深色模式，可在复习顶栏 `Aa` 或设置中切换。
+- **打开原生窗口（`v1.9` / `v1.11`）**：通过克制的 `原生 ↗` 链接直接打开原生浏览器、牌组选项、统计、添加卡片、偏好、插件与笔记类型窗口；独立原生单卡编辑器可配合 HyperTTS、AwesomeTTS、AnkiHub 与图片遮挡等插件使用。
+- **轻松日与多目标倒计时（`v1.8` / `v1.11`）**：休假与进度减负自动遵循 Anki 原生轻松日（Easy Days）权重；首页支持多考试目标对比、建议每日新卡计算与未来 7 天复习高峰提示。
+- **复习草稿纸（`v1.9`）**：复习时按 `Cmd/Ctrl+D` 开启透明草稿纸，支持画笔、荧光笔与橡皮擦，并保留卡片滚动。
+- **FSRS 统计与成就卡片（`v1.9`）**：支持 **近 7 天 / 近 30 天 / 近 90 天 / 全部** 周期切换、全部牌组健康度对比表，以及 2× PNG 票根/拍立得打卡卡片导出。
+- **单选 / 多选题与 AI 制卡 Skill（`v1.9`）**：内置交互式选择题模板，不依赖插件也可在 AnkiMobile / AnkiDroid / AnkiWeb 使用；可在设置导出离线制卡 Skill，将笔记或 PDF 编译为 `.apkg` 牌组。
+- **统一伴读小猫与进度里程碑（`v1.8` / `v1.10`）**：8 套配色共用同一套手绘单色小猫 Coco（默认纯白经典蓝，其余 7 色配轻纸感底色），进度条在 25% / 50% / 75% 处提供轻量节点反馈，均可在设置中关闭。
+
+### 核心功能
+
+- **今日工作台**：可收起侧边栏（`Cmd/Ctrl+\`）、每日目标圆环、连续打卡、`26×7` 热力图、本周节奏与均值基线、头像裁切旋转、牌组拖拽排序、4 步交互式新手引导。
+- **复习与排版控制**：支持底部 / 右侧全高控制栏双布局、字体/行距/对齐与 `70%–150%` 缩放跨端同步、离线 **KaTeX** 公式、**75%–500% 图片缩放灯箱**、正反面独立自动播音开关、拼写输入卡自动聚焦、**30 分钟跳过（`S`）**、可自定义触控板滑卡手势（macOS 默认开启，Windows / Linux 可选）及全局撤销（`Cmd/Ctrl+Z`）。
+- **禅模式（`Cmd/Ctrl+Shift+Z`）**：隐藏待学数字与 FSRS 间隔的和纸复习空间。点燃虚拟檀香，伴随合成颂钵声与 15 分钟燃香计时，提供纯离线环境声（檐雨 / 松风 / 暖寂）。
+- **防倦怠守护**：**休假模式**冻结新卡并后移到期日、保护连胜；**进度减负**将逾期卡均匀分配到 *N* 天（内置快照撤销）；低能量日可选 10–15 张轻量队列。
+- **卡片库与自定义学习**：按牌组、标签、旗标、难度与状态筛选，支持批量编辑、暂停、搁置、移动、重置进度与删除；可直接基于筛选或选定卡片开启不创建筛选牌组的自定义学习，完整保留 FSRS 与学习步；全局兼容模式处理脚本卡型、Enhanced Cloze 与图片遮挡，检测到复杂模板时给出切换提示。
+
+### 兼容性、安全与隐私
 
 | 项 | 说明 |
 |---|---|
-| Anki 版本 | **26.09.4 及以上**（`min_point_version: 260904`） |
-| 运行环境 | Qt6 / Anki 内置 Python 3.13 |
-| 操作系统 | macOS、Windows、Linux（三端均已适配平台快捷键与路径） |
-| 数据安全 | 全部写操作走 Anki 官方 API（`col.update_card` / `col.sched.*`），由 Anki 维护 `mod` / `usn`，不直接改写合集数据库文件 |
-| 档案隔离 | 个性化头像、昵称与偏好按 Anki Profile 隔离保存，绝不混入发布包 |
-| 网络与隐私 | 卡片内容、牌组名、标签与搜索词**永远不会离开你的设备**；可选匿名使用计数可在「设置 → 关于」关闭或自建统计服务端（`scripts/analytics-worker/`） |
+| Anki 版本 | **26.09.4 及以上**（`min_point_version: 260904`，Qt6 / Python 3.13） |
+| 操作系统 | macOS、Windows、Linux |
+| 数据安全 | 全部写操作走 Anki 官方 Python API，保持 FSRS 与 **AnkiWeb 同步** 完整 |
+| 档案隔离 | 头像、昵称、牌组顺序与界面偏好按 Anki Profile 隔离保存 |
+| 界面语言 | 16 种语言（含阿拉伯语 RTL） |
+| 隐私 | 卡片内容、牌组名、标签与搜索词不会离开设备；可选匿名计数可在「设置 → 关于」关闭，或指向自建端点（`scripts/analytics-worker/`） |
 
-### 📄 许可与源码
-
-本项目以 [MIT License](LICENSE) 发布，欢迎前往 [GitHub Issues](https://github.com/gripet43/anki-studio/issues) 提交建议与问题反馈。
+本项目采用 [MIT License](LICENSE)，问题反馈与建议请提交至 [GitHub Issues](https://github.com/gripet43/anki-studio/issues)。
