@@ -492,25 +492,22 @@ class DeckService:
     ) -> bool:
         """Resolves trackpad swipe toggle.
 
-        - Missing / empty / explicit bool: defaults OFF across all platforms
-          (fresh installs ship ``"review_swipe_gestures": false`` in ``config.default.json``).
-        - Legacy ``"auto"`` (persisted in ``meta.json`` from pre-1.10 upgrades): preserves
-          historical platform behavior (``True`` on macOS, ``False`` on Windows/Linux)
-          so existing macOS users who rely on swipe gestures are not disrupted on upgrade.
+        - Missing / empty / ``"auto"``: platform-adaptive default
+          (``True`` on macOS, ``False`` on Windows/Linux).
+        - Explicit bool / bool-like string: user choice wins across all platforms.
         """
         plat = (platform if platform is not None else sys.platform).lower()
+        default_on = plat == "darwin"
         if not isinstance(cfg, dict):
-            return False
+            return default_on
         raw = cfg.get("review_swipe_gestures")
         if raw is None:
-            return False
+            return default_on
         if isinstance(raw, str):
             cleaned = raw.strip().lower()
-            if cleaned == "":
-                return False
-            if cleaned == "auto":
-                return plat == "darwin"
-        return cls._coerce_bool(raw, False)
+            if cleaned in ("", "auto"):
+                return default_on
+        return cls._coerce_bool(raw, default_on)
 
     @staticmethod
     def _normalize_review_swipe_action(raw: Any, default: str = "again") -> str:

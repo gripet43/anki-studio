@@ -1469,24 +1469,55 @@ function applyInlineUpdateResponse(cardId: string, res: any) {
     setAppState((prev) => {
       const patch: Partial<AppState> = {};
       if (reviewCard || siblingReviewCards || prunedSet.size > 0) {
+        const prevIdx = prev.currentCardIndex;
         const nextQueue: ReviewCardItem[] = [];
-        const seenReviewIds = new Set<string>();
-        for (const c of prev.reviewQueue) {
+        const seenUpcomingIds = new Set<string>();
+        let nextCurrentCardIndex = prevIdx;
+        let activeRowKept = false;
+        let upcomingKeptCount = 0;
+
+        for (let i = 0; i < prev.reviewQueue.length; i += 1) {
+          const c = prev.reviewQueue[i];
           const isEditedRow = c.id === cardId || (reviewCard && c.id === String(reviewCard.id));
           const sibCard = siblingReviewCards ? siblingReviewCards[c.id] : undefined;
           const replacement = isEditedRow && reviewCard ? reviewCard : sibCard;
           if (!replacement && prunedSet.has(c.id)) {
+            if (i < prevIdx) {
+              nextCurrentCardIndex -= 1;
+            }
             continue;
           }
           const updatedRow = replacement
             ? { ...replacement, isPreviewOnly: c.isPreviewOnly }
             : c;
-          if (!seenReviewIds.has(updatedRow.id)) {
-            seenReviewIds.add(updatedRow.id);
+          if (i < prevIdx) {
             nextQueue.push(updatedRow);
+          } else if (!seenUpcomingIds.has(updatedRow.id)) {
+            seenUpcomingIds.add(updatedRow.id);
+            if (i === prevIdx) {
+              nextCurrentCardIndex = nextQueue.length;
+              activeRowKept = true;
+            }
+            nextQueue.push(updatedRow);
+            upcomingKeptCount += 1;
           }
         }
         patch.reviewQueue = nextQueue;
+        if (prev.reviewQueue.length > 0) {
+          if (activeRowKept) {
+            if (nextCurrentCardIndex !== prevIdx) {
+              patch.currentCardIndex = nextCurrentCardIndex;
+            }
+          } else {
+            patch.currentCardIndex =
+              nextQueue.length === 0
+                ? 0
+                : Math.min(Math.max(0, nextCurrentCardIndex), nextQueue.length - 1);
+            if (prev.inReviewMode && upcomingKeptCount === 0) {
+              patch.isSessionComplete = true;
+            }
+          }
+        }
 
         if (Object.keys(prev.snoozedCards).length > 0) {
           let snoozedChanged = false;
@@ -2682,13 +2713,15 @@ export const appActions = {
         if (patch.language !== undefined) {
           trackAnalytics('feature_use', { feature: 'language_change' });
         }
+        if (patch.cardPaperStyle !== undefined) {
+          trackAnalytics('feature_use', { feature: 'card_paper_style' });
+        }
         if (
           patch.reviewStageWidth !== undefined ||
           patch.reviewContentScale !== undefined ||
           patch.reviewFontFamily !== undefined ||
           patch.reviewLineHeight !== undefined ||
           patch.reviewTextAlign !== undefined ||
-          patch.cardPaperStyle !== undefined ||
           patch.reviewDockPosition !== undefined ||
           patch.reviewSwipeGestures !== undefined ||
           patch.reviewSwipeLeftAction !== undefined ||
@@ -3619,6 +3652,8 @@ export const appActions = {
       trackAnalytics('feature_use', { feature: 'onboarding_start_study' });
     } else if (source === 'skip') {
       trackAnalytics('feature_use', { feature: 'onboarding_skip' });
+    } else if (source === 'explore' || source === 'enter') {
+      trackAnalytics('feature_use', { feature: 'onboarding_explore' });
     }
   },
 
@@ -4018,7 +4053,7 @@ export const appActions = {
 
       await appActions.initFromAnki(true);
       if (state.profileGeneration !== gen) return false;
-      trackAnalytics('feature_use', { feature: 'deck_options' });
+      trackAnalytics('feature_use', { feature: 'study_goal_apply_limit' });
       if (nativeUpdates.length === 1 && succeeded === 1) {
         showToast(tState('studyGoalAppliedLimitToast', { n: nativeUpdates[0].newPerDay }));
       } else if (succeeded === nativeUpdates.length) {
@@ -4527,6 +4562,7 @@ export const appActions = {
         message?: string;
         vacation?: any;
         vacationHistory?: any[];
+        easyDaysApplied?: boolean;
       }>('set_vacation', params);
       if (reqGen !== state.profileGeneration) return;
       if (res?.success === false) {
@@ -4555,6 +4591,9 @@ export const appActions = {
         vacationProgress: null,
       });
       trackAnalytics('feature_use', { feature: 'vacation' });
+      if (res?.easyDaysApplied) {
+        trackAnalytics('feature_use', { feature: 'easy_days_schedule' });
+      }
       showToast(`${tState('vacationActiveBadge')} (${params.days} ${tState('daysUnit')})`);
       setTimeout(() => {
         if (reqGen !== state.profileGeneration) return;
@@ -4831,6 +4870,7 @@ export const appActions = {
         count: number;
         receipt?: RescueReceipt;
         rescueHistory?: RescueReceipt[];
+        easyDaysApplied?: boolean;
       }>('rescue_backlog', params);
       if (reqGen !== state.profileGeneration) return { success: false, message: '' };
 
@@ -4859,6 +4899,9 @@ export const appActions = {
       });
 
       trackAnalytics('feature_use', { feature: 'relief' });
+      if (res?.easyDaysApplied || receipt?.easyDaysApplied) {
+        trackAnalytics('feature_use', { feature: 'easy_days_schedule' });
+      }
       showToast(res?.message || tState('backlogModalTitle'));
       setTimeout(() => {
         if (reqGen !== state.profileGeneration) return;
@@ -5211,7 +5254,7 @@ export const appActions = {
         ...(params || {}),
       });
       if (res?.opened) {
-        trackAnalytics('feature_use', { feature: 'switch_native' });
+        trackAnalytics('feature_use', { feature: 'native_dialog_open' });
         return true;
       }
       showToast(res?.error || tState('operationFailedToast'));
@@ -7790,24 +7833,23 @@ export const appActions = {
       }
     }
 
-    const qIdx = state.reviewQueue.findIndex((c) => c.id === payload.cardId);
-    const updatedQueue = [...state.reviewQueue];
-    if (qIdx >= 0) {
-      const cur = updatedQueue[qIdx];
-      updatedQueue[qIdx] = {
-        ...cur,
-        deckId: payload.deckId,
-        deckName: payload.deckName,
-        front: payload.front,
-        meaning: payload.back,
-        frontHtml: optimisticFrontHtml,
-        frontAnswerHtml: optimisticFrontAnswerHtml,
-        backHtml: payload.back,
-        tags: payload.tags,
-        isCloze,
-        fields: payload.fields ? { ...cur.fields, ...payload.fields } : cur.fields,
-      };
-    }
+    const updatedQueue = state.reviewQueue.map((cur) =>
+      cur.id === payload.cardId
+        ? {
+            ...cur,
+            deckId: payload.deckId,
+            deckName: payload.deckName,
+            front: payload.front,
+            meaning: payload.back,
+            frontHtml: optimisticFrontHtml,
+            frontAnswerHtml: optimisticFrontAnswerHtml,
+            backHtml: payload.back,
+            tags: payload.tags,
+            isCloze,
+            fields: payload.fields ? { ...cur.fields, ...payload.fields } : cur.fields,
+          }
+        : cur
+    );
 
     const updatedLib = state.libraryCards.map((c) =>
       c.id === payload.cardId

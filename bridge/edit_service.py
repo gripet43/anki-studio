@@ -743,15 +743,55 @@ class EditService:
             target_did = int(out.id)
 
         if target_did is not None and target_cids:
-            col.set_deck(target_cids, target_did)
+            target_is_filtered = False
+            if hasattr(col, "decks") and hasattr(col.decks, "get"):
+                try:
+                    target_deck = col.decks.get(target_did, default=False)
+                except TypeError:
+                    try:
+                        target_deck = col.decks.get(target_did)
+                    except Exception:
+                        target_deck = None
+                except Exception:
+                    target_deck = None
+                if isinstance(target_deck, dict) and int(target_deck.get("dyn", 0) or 0) == 1:
+                    target_is_filtered = True
+            if not target_is_filtered:
+                relocate_cids: List[int] = []
+                for cid_val in target_cids:
+                    cur_did = None
+                    if hasattr(col, "get_card"):
+                        try:
+                            c_obj = col.get_card(cid_val)
+                            if c_obj is not None and getattr(c_obj, "did", None) is not None:
+                                cur_did = int(c_obj.did)
+                        except Exception:
+                            cur_did = None
+                    if cur_did is None or cur_did != target_did:
+                        relocate_cids.append(cid_val)
+                if relocate_cids:
+                    col.set_deck(relocate_cids, target_did)
 
         # Bug #2 Fix: Persist `suspended` status to Anki's scheduler database
         if "suspended" in data and target_cids:
             should_suspend = bool(data["suspended"])
-            if should_suspend:
-                col.sched.suspend_cards(target_cids)
-            else:
-                col.sched.unsuspend_cards(target_cids)
+            change_cids: List[int] = []
+            for cid_val in target_cids:
+                cur_queue = None
+                if hasattr(col, "get_card"):
+                    try:
+                        c_obj = col.get_card(cid_val)
+                        if c_obj is not None and getattr(c_obj, "queue", None) is not None:
+                            cur_queue = int(c_obj.queue)
+                    except Exception:
+                        cur_queue = None
+                if cur_queue is None or (should_suspend and cur_queue != -1) or (not should_suspend and cur_queue == -1):
+                    change_cids.append(cid_val)
+            if change_cids:
+                if should_suspend:
+                    col.sched.suspend_cards(change_cids)
+                else:
+                    col.sched.unsuspend_cards(change_cids)
 
         if "flags" in data and target_cids:
             try:

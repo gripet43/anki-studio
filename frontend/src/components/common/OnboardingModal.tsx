@@ -279,6 +279,7 @@ export const OnboardingModal: React.FC<{ initialStepIndex?: number }> = ({
 
   const handleDemoRate = useCallback((grade: 1 | 2 | 3 | 4) => {
     if (demoSwipeDir !== 'none') return;
+    appActions.trackFeature('onboarding_try_card');
     const prefersReduced =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
@@ -1192,7 +1193,10 @@ export const OnboardingModal: React.FC<{ initialStepIndex?: number }> = ({
                           {!demoFlipped ? (
                             <button
                               type="button"
-                              onClick={() => setDemoFlipped(true)}
+                              onClick={() => {
+                                appActions.trackFeature('onboarding_try_card');
+                                setDemoFlipped(true);
+                              }}
                               style={
                                 useLightNoteCta
                                   ? {

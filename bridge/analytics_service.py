@@ -52,11 +52,26 @@ ALLOWED_PROP_KEYS = {
     "show_illustrations",
     "review_dock_position",
     "answer_button_mode",
+    "card_paper_style",
+    "compat_mode",
+    "review_swipe_gestures",
+    "review_stage_width",
+    "review_content_scale",
+    "review_font_family",
+    "review_feedback_sound",
+    "show_review_milestones",
+    "zen_ambience",
+    "sidebar_collapsed",
 }
 VALID_ACCENT_COLORS = {"indigo", "emerald", "cyan", "rose", "amber", "teal", "violet", "slate"}
 VALID_THEMES = {"auto", "light", "dark"}
 VALID_DOCK_POSITIONS = {"bottom", "side"}
 VALID_ANSWER_MODES = {"binary", "four"}
+VALID_CARD_PAPER_STYLES = {"clean", "note", "cotton", "grid"}
+VALID_STAGE_WIDTHS = {"standard", "auto", "wide", "full"}
+VALID_CONTENT_SCALES = {70, 80, 90, 100, 115, 130, 150}
+VALID_FONT_FAMILIES = {"default", "sans", "serif", "mono"}
+VALID_ZEN_AMBIENCES = {"silent", "rain", "wind", "warmth"}
 CARD_BUCKETS = ((1, 20, "1-20"), (21, 50, "21-50"), (51, 100, "51-100"))
 
 
@@ -221,6 +236,21 @@ class AnalyticsService:
             self.flush_async()
         return True
 
+    @staticmethod
+    def _coerce_bool(raw: Any, default: bool) -> bool:
+        if raw is None:
+            return default
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, str):
+            lowered = raw.strip().lower()
+            if lowered in {"true", "1", "yes", "on"}:
+                return True
+            if lowered in {"false", "0", "no", "off"}:
+                return False
+            return default
+        return bool(raw)
+
     def _appearance_snapshot(self, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Collects non-personal UI preference snapshot for daily_active."""
         source = cfg if isinstance(cfg, dict) else self._cfg()
@@ -233,15 +263,7 @@ class AnalyticsService:
             raw_theme = "dark"
         theme = raw_theme if raw_theme in VALID_THEMES else "auto"
 
-        raw_illus = source.get("show_illustrations")
-        if raw_illus is None:
-            show_illustrations = True
-        elif isinstance(raw_illus, bool):
-            show_illustrations = raw_illus
-        elif isinstance(raw_illus, str):
-            show_illustrations = raw_illus.strip().lower() not in {"false", "0", "no", "off"}
-        else:
-            show_illustrations = bool(raw_illus)
+        show_illustrations = self._coerce_bool(source.get("show_illustrations"), True)
 
         raw_dock = str(source.get("review_dock_position") or "bottom").strip().lower()
         review_dock_position = raw_dock if raw_dock in VALID_DOCK_POSITIONS else "bottom"
@@ -249,12 +271,63 @@ class AnalyticsService:
         raw_answer_mode = str(source.get("answer_button_mode") or "binary").strip().lower()
         answer_button_mode = raw_answer_mode if raw_answer_mode in VALID_ANSWER_MODES else "binary"
 
+        raw_paper = str(source.get("review_card_paper_style") or "note").strip().lower()
+        card_paper_style = raw_paper if raw_paper in VALID_CARD_PAPER_STYLES else "note"
+
+        compat_mode = self._coerce_bool(source.get("compat_mode"), False)
+
+        default_swipe_on = platform.system().lower() == "darwin"
+        raw_swipe = source.get("review_swipe_gestures")
+        if raw_swipe is None:
+            review_swipe_gestures = default_swipe_on
+        elif isinstance(raw_swipe, bool):
+            review_swipe_gestures = raw_swipe
+        elif isinstance(raw_swipe, str):
+            lowered = raw_swipe.strip().lower()
+            if lowered in ("", "auto"):
+                review_swipe_gestures = default_swipe_on
+            else:
+                review_swipe_gestures = self._coerce_bool(lowered, default_swipe_on)
+        else:
+            review_swipe_gestures = bool(raw_swipe)
+
+        raw_stage_width = str(source.get("review_stage_width") or "auto").strip().lower()
+        review_stage_width = raw_stage_width if raw_stage_width in VALID_STAGE_WIDTHS else "auto"
+
+        raw_scale = source.get("review_content_scale", 100)
+        try:
+            scale_val = int(raw_scale) if not isinstance(raw_scale, bool) else 100
+        except (TypeError, ValueError):
+            scale_val = 100
+        review_content_scale = scale_val if scale_val in VALID_CONTENT_SCALES else 100
+
+        raw_font = str(source.get("review_font_family") or "default").strip().lower()
+        review_font_family = raw_font if raw_font in VALID_FONT_FAMILIES else "default"
+
+        review_feedback_sound = self._coerce_bool(source.get("review_feedback_sound"), False)
+        show_review_milestones = self._coerce_bool(source.get("show_review_milestones"), True)
+
+        raw_zen = str(source.get("zen_ambience") or "silent").strip().lower()
+        zen_ambience = raw_zen if raw_zen in VALID_ZEN_AMBIENCES else "silent"
+
+        sidebar_collapsed = self._coerce_bool(source.get("sidebar_collapsed"), False)
+
         return {
             "accent_color": accent_color,
             "theme": theme,
             "show_illustrations": show_illustrations,
             "review_dock_position": review_dock_position,
             "answer_button_mode": answer_button_mode,
+            "card_paper_style": card_paper_style,
+            "compat_mode": compat_mode,
+            "review_swipe_gestures": review_swipe_gestures,
+            "review_stage_width": review_stage_width,
+            "review_content_scale": review_content_scale,
+            "review_font_family": review_font_family,
+            "review_feedback_sound": review_feedback_sound,
+            "show_review_milestones": show_review_milestones,
+            "zen_ambience": zen_ambience,
+            "sidebar_collapsed": sidebar_collapsed,
         }
 
     def start(self) -> Dict[str, Any]:

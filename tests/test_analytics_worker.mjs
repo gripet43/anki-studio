@@ -9,7 +9,7 @@
  * and the (mocked) batch call are asserted.
  */
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
@@ -142,7 +142,14 @@ if (scriptMatch) {
     console.error("Dashboard script syntax error:", err);
   }
 }
-check("/dashboard 内嵌脚本语法有效", scriptSyntaxOk);
+check(
+  "/dashboard 内嵌脚本语法有效且包含独立用户偏好洞察标签页",
+  scriptSyntaxOk &&
+    dashHtml.includes("用户偏好洞察") &&
+    dashHtml.includes('id="paper-card"') &&
+    dashHtml.includes("renderInsightsView") &&
+    dashHtml.includes("Classic Blue") === false
+);
 
 const unconfiguredEnv = makeEnv();
 const unconfiguredRes = await worker.fetch(new Request("https://example.workers.dev/v1/stats"), unconfiguredEnv);
@@ -206,6 +213,16 @@ const statsEnv = makeEnv({
           show_illustrations: true,
           review_dock_position: "bottom",
           answer_button_mode: "binary",
+          card_paper_style: "clean",
+          compat_mode: false,
+          review_swipe_gestures: false,
+          review_stage_width: "auto",
+          review_content_scale: 100,
+          review_font_family: "default",
+          review_feedback_sound: false,
+          show_review_milestones: true,
+          zen_ambience: "silent",
+          sidebar_collapsed: false,
         }),
       },
       // 11111111 installed 2 days ago and returned yesterday -> counts as completed D1 retained
@@ -252,6 +269,16 @@ const statsEnv = makeEnv({
           show_illustrations: false,
           review_dock_position: "side",
           answer_button_mode: "four",
+          card_paper_style: "cotton",
+          compat_mode: true,
+          review_swipe_gestures: true,
+          review_stage_width: "wide",
+          review_content_scale: 115,
+          review_font_family: "serif",
+          review_feedback_sound: true,
+          show_review_milestones: false,
+          zen_ambience: "rain",
+          sidebar_collapsed: true,
         }),
       },
       {
@@ -378,6 +405,26 @@ check(
     okStats.appearance?.dock_positions?.some((x) => x.position === "side" && x.installs === 1) &&
     okStats.appearance?.answer_modes?.some((x) => x.mode === "four" && x.installs === 1) &&
     okStats.appearance?.answer_modes?.some((x) => x.mode === "binary" && x.installs === 1) &&
+    okStats.appearance?.counts?.paper_style === 2 &&
+    okStats.appearance?.paper_styles?.some((x) => x.style === "cotton" && x.installs === 1) &&
+    okStats.appearance?.paper_styles?.some((x) => x.style === "clean" && x.installs === 1) &&
+    okStats.appearance?.compat_modes?.some((x) => x.state === "on" && x.installs === 1) &&
+    okStats.appearance?.compat_modes?.some((x) => x.state === "off" && x.installs === 1) &&
+    okStats.appearance?.swipe_gestures?.some((x) => x.state === "on" && x.installs === 1) &&
+    okStats.appearance?.swipe_gestures?.some((x) => x.state === "off" && x.installs === 1) &&
+    okStats.appearance?.customized_installs === 2 &&
+    okStats.appearance?.stage_widths?.some((x) => x.width === "wide" && x.installs === 1) &&
+    okStats.appearance?.stage_widths?.some((x) => x.width === "auto" && x.installs === 1) &&
+    okStats.appearance?.content_scales?.some((x) => String(x.scale) === "115" && x.installs === 1) &&
+    okStats.appearance?.content_scales?.some((x) => String(x.scale) === "100" && x.installs === 1) &&
+    okStats.appearance?.font_families?.some((x) => x.font === "serif" && x.installs === 1) &&
+    okStats.appearance?.feedback_sounds?.some((x) => x.state === "on" && x.installs === 1) &&
+    okStats.appearance?.review_milestones?.some((x) => x.state === "off" && x.installs === 1) &&
+    okStats.appearance?.zen_ambiences?.some((x) => x.scene === "rain" && x.installs === 1) &&
+    okStats.appearance?.sidebar_states?.some((x) => x.state === "collapsed" && x.installs === 1) &&
+    okStats.appearance?.sidebar_states?.some((x) => x.state === "expanded" && x.installs === 1) &&
+    okStats.appearance?.theme_paper_combos?.some((x) => x.accent_color === "emerald" && x.paper_style === "cotton" && x.installs === 1) &&
+    okStats.appearance?.theme_paper_combos?.some((x) => x.accent_color === "indigo" && x.paper_style === "clean" && x.installs === 1) &&
     okStats.recent?.find((r) => r.id_prefix === "22222222")?.is_new === true &&
     okStats.recent?.find((r) => r.id_prefix === "11111111" && r.event === "review_session")?.is_new === false &&
     JSON.stringify(okStats.excluded) === JSON.stringify(["d31d6419", "abcd1234"]) &&
@@ -460,25 +507,46 @@ check(
   `clampedTs=${clampedTs}, now=${nowSec}`
 );
 
-// 7. Guard: every feature key tracked in frontend/src/ must have a Chinese label in FEATURE_NAMES.
-const frontendFiles = [
-  "frontend/src/stores/useAppStore.ts",
-  "frontend/src/components/reviewer/ReviewerView.tsx",
-  "frontend/src/components/zen/ZenReviewView.tsx",
-  "frontend/src/components/stats/StatsView.tsx",
-];
+// 7. Guard: recursively scan ALL frontend/src/**/*.ts* so no feature key can ever ship without a Chinese label in FEATURE_NAMES.
+function walkSourceFiles(dir) {
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkSourceFiles(full));
+    } else if (/\.(ts|tsx)$/.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
 const trackedKeys = new Set();
-for (const rel of frontendFiles) {
-  const content = readFileSync(path.join(root, rel), "utf8");
+for (const absPath of walkSourceFiles(path.join(root, "frontend/src"))) {
+  const content = readFileSync(absPath, "utf8");
   for (const m of content.matchAll(/feature:\s*['"]([a-z0-9_]+)['"]/g)) trackedKeys.add(m[1]);
   for (const m of content.matchAll(/trackFeature\(\s*['"]([a-z0-9_]+)['"]\s*\)/g)) trackedKeys.add(m[1]);
 }
 const featBlock = src.match(/const FEATURE_NAMES = \{([\s\S]*?)\};/)?.[1] || "";
 const missingLabels = [...trackedKeys].filter((k) => !new RegExp(`\\b${k}\\s*:`).test(featBlock));
 check(
-  "前端所有埋点 feature 键均已在 FEATURE_NAMES 配置中文名",
-  trackedKeys.size > 30 && missingLabels.length === 0,
+  "前端全量源码埋点 feature 键均已在 FEATURE_NAMES 配置中文名",
+  trackedKeys.size >= 50 && missingLabels.length === 0,
   `tracked=${trackedKeys.size}, missing=${missingLabels.join(",")}`
+);
+
+// 8. Guard: every preference snapshot key in bridge/analytics_service.py ALLOWED_PROP_KEYS must be handled by extractPrefObject in worker.js.
+const analyticsPy = readFileSync(path.join(root, "bridge/analytics_service.py"), "utf8");
+const allowedPropsBlock = analyticsPy.match(/ALLOWED_PROP_KEYS\s*=\s*\{([\s\S]*?)\}/)?.[1] || "";
+const nonPrefPropKeys = new Set(["feature", "cards_bucket", "duration_bucket", "source"]);
+const prefPropKeys = [...allowedPropsBlock.matchAll(/"([a-z0-9_]+)"/g)]
+  .map((m) => m[1])
+  .filter((k) => !nonPrefPropKeys.has(k));
+const extractBlock = src.match(/function extractPrefObject\([\s\S]*?\n\}/)?.[0] || "";
+const missingPrefKeys = prefPropKeys.filter((k) => !new RegExp(`\\bobj\\.${k}\\b`).test(extractBlock));
+check(
+  "后端偏好快照键均已在 Worker extractPrefObject 同步解析",
+  prefPropKeys.length >= 15 && missingPrefKeys.length === 0,
+  `prefKeys=${prefPropKeys.join(",")}, missing=${missingPrefKeys.join(",")}`
 );
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

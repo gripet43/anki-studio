@@ -5634,51 +5634,26 @@ class BridgeRouterAuditTest(unittest.TestCase):
         )
 
     def test_58_windows_swipe_defaults_and_qt_wheel_phase(self):
-        """Fresh installs default OFF everywhere; legacy 'auto' preserves macOS ON / Win+Linux OFF."""
+        """Fresh installs default to 'auto' (macOS ON, Win/Linux OFF); explicit bool wins."""
         from anki_modern_os.bridge.deck_service import DeckService
 
         default_cfg_path = Path(__file__).resolve().parent.parent / "config.default.json"
         default_cfg = json.loads(default_cfg_path.read_text(encoding="utf-8"))
-        self.assertIs(default_cfg.get("review_swipe_gestures"), False)
+        self.assertEqual(default_cfg.get("review_swipe_gestures"), "auto")
 
-        # Missing / None / empty / False default OFF across all platforms
+        # Missing / None / empty / "auto" follow platform-adaptive default
+        for cfg_sample in ({}, {"review_swipe_gestures": None}, {"review_swipe_gestures": ""}, {"review_swipe_gestures": "auto"}):
+            self.assertTrue(DeckService._resolve_review_swipe_gestures(cfg_sample, platform="darwin"))
+            self.assertFalse(DeckService._resolve_review_swipe_gestures(cfg_sample, platform="win32"))
+            self.assertFalse(DeckService._resolve_review_swipe_gestures(cfg_sample, platform="linux"))
+
+        # Explicit False / True overrides win regardless of platform
         for plat in ("darwin", "win32", "linux"):
-            self.assertFalse(DeckService._resolve_review_swipe_gestures({}, platform=plat))
-            self.assertFalse(
-                DeckService._resolve_review_swipe_gestures(
-                    {"review_swipe_gestures": None}, platform=plat
-                )
-            )
-            self.assertFalse(
-                DeckService._resolve_review_swipe_gestures(
-                    {"review_swipe_gestures": ""}, platform=plat
-                )
-            )
             self.assertFalse(
                 DeckService._resolve_review_swipe_gestures(
                     {"review_swipe_gestures": False}, platform=plat
                 )
             )
-
-        # Legacy "auto" preserves historical pre-1.10 behavior so upgraded macOS users stay ON
-        self.assertTrue(
-            DeckService._resolve_review_swipe_gestures(
-                {"review_swipe_gestures": "auto"}, platform="darwin"
-            )
-        )
-        self.assertFalse(
-            DeckService._resolve_review_swipe_gestures(
-                {"review_swipe_gestures": "auto"}, platform="win32"
-            )
-        )
-        self.assertFalse(
-            DeckService._resolve_review_swipe_gestures(
-                {"review_swipe_gestures": "auto"}, platform="linux"
-            )
-        )
-
-        # Explicit True overrides win regardless of platform
-        for plat in ("darwin", "win32", "linux"):
             self.assertTrue(
                 DeckService._resolve_review_swipe_gestures(
                     {"review_swipe_gestures": True}, platform=plat
@@ -5698,11 +5673,11 @@ class BridgeRouterAuditTest(unittest.TestCase):
 
             saved_reset = self._call("save_preferences", {"reviewSwipeGestures": None})["data"]
             self.assertFalse(saved_reset["preferences"]["reviewSwipeGestures"])
-            self.assertIs(self.config_store["review_swipe_gestures"], False)
+            self.assertEqual(self.config_store["review_swipe_gestures"], "auto")
 
         self.config_store["review_swipe_gestures"] = "auto"
         with unittest.mock.patch.object(sys, "platform", "darwin"):
-            # Upgraded macOS user with legacy "auto" remains ON
+            # macOS default ("auto") is ON
             self.assertTrue(self._call("get_preferences")["data"]["reviewSwipeGestures"])
             self.assertTrue(
                 self._call("get_dashboard")["data"]["preferences"]["reviewSwipeGestures"]
@@ -5712,11 +5687,10 @@ class BridgeRouterAuditTest(unittest.TestCase):
             self.assertFalse(saved_off["preferences"]["reviewSwipeGestures"])
             self.assertIs(self.config_store["review_swipe_gestures"], False)
             self.assertFalse(self._call("get_preferences")["data"]["reviewSwipeGestures"])
-            # None resets to new global default (False)
-            self.config_store["review_swipe_gestures"] = True
+            # None resets to platform-adaptive "auto" (ON on macOS)
             saved_reset = self._call("save_preferences", {"reviewSwipeGestures": None})["data"]
-            self.assertFalse(saved_reset["preferences"]["reviewSwipeGestures"])
-            self.assertIs(self.config_store["review_swipe_gestures"], False)
+            self.assertTrue(saved_reset["preferences"]["reviewSwipeGestures"])
+            self.assertEqual(self.config_store["review_swipe_gestures"], "auto")
 
     def test_note_scope_suspend_and_bury(self):
         """scope='note' expands suspend/bury to all sibling cards of the same note."""

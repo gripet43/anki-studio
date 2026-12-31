@@ -904,12 +904,12 @@ class BridgeRouter:
         if "reviewSwipeGestures" in data:
             raw_swipe = data["reviewSwipeGestures"]
             if raw_swipe is None:
-                patch["review_swipe_gestures"] = False
-            elif isinstance(raw_swipe, str) and raw_swipe.strip().lower() == "auto":
+                patch["review_swipe_gestures"] = "auto"
+            elif isinstance(raw_swipe, str) and raw_swipe.strip().lower() in ("", "auto"):
                 patch["review_swipe_gestures"] = "auto"
             else:
                 patch["review_swipe_gestures"] = self.deck_service._coerce_bool(
-                    raw_swipe, False
+                    raw_swipe, sys.platform.lower() == "darwin"
                 )
         if "reviewSwipeLeftAction" in data:
             patch["review_swipe_left_action"] = self.deck_service._normalize_review_swipe_action(

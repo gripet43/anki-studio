@@ -55,7 +55,7 @@
   学习卡片正文对齐方式（通过 `col.config` 跨端同步；`"auto"` 尊重卡片模板默认对齐）。
 - `review_card_paper_style`：`"note"` | `"cotton"` | `"grid"` | `"clean"`（默认 `"note"`）
   常规学习卡片纸面材质（Track A 精排与选择题适用；兼容沙盒 Track B 与禅模式保持豁免）。`clean` 为默认（极简纯色）、`note` 为拟真便签再生纸碎四槽位循环、`cotton` 为细腻棉绒和纸、`grid` 为三槽位点阵手账。
-- `review_swipe_gestures`：`false` | `true` | `"auto"`（默认 `false`：全新安装全平台默认关闭，可在「设置 → 答题设置」按需开启；旧版本升级用户 `meta.json` 中保留的历史 `"auto"` 会延续原行为——macOS 默认开启，Windows / Linux 默认关闭，避免影响已有使用习惯）
+- `review_swipe_gestures`：`"auto"` | `true` | `false`（默认 `"auto"`：macOS 默认开启，Windows / Linux 默认关闭；可在「设置 → 答题设置」手动开关，显式布尔值优先）
   学习页面触控板双指滑动快捷手势开关（未翻面下拉翻面、翻面后左右滑动评分）。关闭后仅保留常规上下滚动与按钮/键盘操作。
 - `review_swipe_left_action` / `review_swipe_right_action`：`"again"` | `"hard"` | `"good"` | `"easy"`（默认左滑 `"again"`、右滑 `"good"`）
   自定义学习页面翻面后双指左滑与右滑各自对应的评分动作（支持四档评分，左右可独立选择相同或不同动作）。

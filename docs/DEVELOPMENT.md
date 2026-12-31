@@ -148,6 +148,17 @@ Anki 的 `mw.addonManager.getConfig / writeConfig` 全局共用同一份 `meta.j
 3. 在 `tests/frontend/specs/` 下补充同步单元测试（`renderToStaticMarkup` 渲染断言 + 纯函数逻辑断言），并在 `tests/frontend/suite.ts` 中引入。
 4. 若新增前端核心模块或护栏点，可视情况同步登记到 [`tests/test_frontend_bundle.mjs`](../tests/test_frontend_bundle.mjs)。
 
+### 4.4 匿名埋点与偏好快照规范（Analytics SOP）
+
+- **何时必须补埋点**：
+  1. 任何新增的独立用户入口、弹窗、工作流或核心交互按钮 → 必须在前端通过 `trackAnalytics('feature_use', { feature: '<snake_case>' })`（Store 内）或 `appActions.trackFeature('<snake_case>')`（组件内）上报独立 `feature` 键。**禁止把新功能混入语义不同的旧事件**（例如单点原生弹窗用 `native_dialog_open`，不得混入代表全屏弃用切离的 `switch_native`；目标一键调额用 `study_goal_apply_limit`，不得混入手动 `deck_options`）。
+  2. 任何新增的枚举/开关型界面核心偏好（如纸面风格、答题按键数、兼容模式、划卡手势）→ 必须同步接入 [`bridge/analytics_service.py`](../bridge/analytics_service.py) 的 `ALLOWED_PROP_KEYS` 与 `_appearance_snapshot()`，随 `daily_active` 上报（总 JSON 长度须保持 `< 512` 字节）。
+- **三处强同步（缺一不可）**：
+  1. 客户端上报点（`frontend/src/` 或 `bridge/analytics_service.py`）。
+  2. 看板映射（[`scripts/analytics-worker/worker.js`](../scripts/analytics-worker/worker.js) 的 `FEATURE_NAMES` 中文名；若为偏好快照则同步更新 `extractPrefObject`、`mergePrefs`、聚合统计、`fmtProps` 与看板卡片渲染）。
+  3. 自动化回归测试（[`tests/test_analytics_worker.mjs`](../tests/test_analytics_worker.mjs) 会递归扫描全部 `frontend/src/**/*.ts*` 拦截未映射的 `feature` 键，并校验 `analytics_service.py` 偏好快照键均已被 Worker 接收；新增偏好快照须同步补测 [`tests/test_analytics_service.py`](../tests/test_analytics_service.py)）。
+- **隐私红线**：仅采集匿名计数与有限白名单枚举值，严禁上传任何卡片正文、牌组名、搜索词、标签、文件路径或个人标识。
+
 ---
 
 ## 5. 本地开发与五层测试门禁
@@ -196,6 +207,7 @@ export PATH="$HOME/Library/Application Support/AnkiProgramFiles/.venv/bin:/opt/h
 ### 6.3 发版前核对清单
 
 - [ ] `manifest.json` 版本号与 [`CHANGELOG.md`](../CHANGELOG.md) 已更新。
+- [ ] 新增功能与界面核心偏好均已按 §4.4 补齐匿名埋点与看板映射，且 `node tests/test_analytics_worker.mjs` 通过（若有 Worker 变更须同步部署）。
 - [ ] 全套 5 层门禁（`lint` / `build_ankiaddon.py` / `tests/frontend/run.mjs` / `test_frontend_bundle.mjs` / `unittest` / `gate.sh --with-project`）全部通过。
 - [ ] `git status` 确认无 `config.json`、`meta.json`、`user_files/` 等用户运行时隐私文件混入。
 - [ ] macOS 与 Windows（参考 [`tests/WINDOWS_HANDOFF.md`](../tests/WINDOWS_HANDOFF.md)）核心流程验证通过后，再上传 `anki_modern_os-v<version>.ankiaddon` 至 AnkiWeb（`1071937836`）。

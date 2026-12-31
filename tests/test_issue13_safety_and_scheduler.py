@@ -630,6 +630,77 @@ class TestIssue13RealAnkiScheduler(unittest.TestCase):
         self.assertEqual(self.col.get_card(c_overdue.id).reps, reviewed_after.reps)
         self.assertEqual(self.col.get_card(c_overdue2.id).due, self.col.sched.today - 2)
 
+    def test_2e_edit_during_review_in_filtered_and_normal_decks(self):
+        from bridge.edit_service import EditService
+        from bridge.router import BridgeRouter
+
+        router = BridgeRouter(col_getter=lambda: self.col)
+        normal_did = self.col.decks.id("EditNormalDeck")
+        c_norm = self._make_overdue_review(self._add_card(normal_did, "Normal Edit Card"))
+        c_filt_src = self._make_overdue_review(self._add_card(normal_did, "Filtered Edit Card"))
+
+        filt_did = self.col.decks.new_filtered("EditFilteredDeck")
+        filt_deck = self.col.decks.get(filt_did)
+        filt_deck["terms"][0][0] = 'front:"Filtered Edit Card"'
+        self.col.decks.save(filt_deck)
+        self.col.sched.rebuild_filtered_deck(filt_did)
+
+        # Editing inside a filtered deck with its current filtered deckId must NOT raise FilteredDeckError.
+        q_filt = router.action_start_review({"deckId": str(filt_did), "limit": 10})
+        self.assertEqual(len(q_filt["cards"]), 1)
+        fc = q_filt["cards"][0]
+        upd_filt = router.action_update_card_inline({
+            "cardId": fc["id"],
+            "noteId": fc["noteId"],
+            "deckId": fc["deckId"],
+            "deckName": fc["deckName"],
+            "front": "Filtered Edit Card Updated",
+            "meaning": "Updated Back",
+            "tags": ["filtered-edit"],
+            "fields": {"Front": "Filtered Edit Card Updated", "Back": "Updated Back"},
+        })
+        self.assertTrue(upd_filt.get("saved"))
+        c_filt_after = self.col.get_card(int(fc["id"]))
+        self.assertEqual(c_filt_after.did, filt_did)
+        self.assertEqual(c_filt_after.odid, normal_did)
+        ans_filt = router.action_answer_card({
+            "cardId": fc["id"],
+            "ease": 3,
+            "elapsedMs": 1500,
+            "answerToken": f"{fc['id']}:filt-after-edit",
+            "expectedReps": upd_filt["reviewCard"]["cardReps"],
+            "fetchNextNative": True,
+            "scopeDeckId": str(filt_did),
+        })
+        self.assertTrue(ans_filt.get("answered"))
+
+        # Editing in a normal deck without changing deckId keeps card.did intact and answers cleanly.
+        q_norm = router.action_start_review({"deckId": str(normal_did), "limit": 10})
+        nc = next(c for c in q_norm["cards"] if c["id"] == str(c_norm.id))
+        upd_norm = EditService(lambda: self.col).update_card_inline({
+            "cardId": nc["id"],
+            "noteId": nc["noteId"],
+            "deckId": nc["deckId"],
+            "deckName": nc["deckName"],
+            "front": "Normal Edit Card Updated",
+            "meaning": "Updated Normal Back",
+            "tags": [],
+            "suspended": False,
+            "fields": {"Front": "Normal Edit Card Updated", "Back": "Updated Normal Back"},
+        })
+        self.assertTrue(upd_norm.get("saved"))
+        self.assertEqual(self.col.get_card(c_norm.id).did, normal_did)
+        ans_norm = router.action_answer_card({
+            "cardId": nc["id"],
+            "ease": 3,
+            "elapsedMs": 1500,
+            "answerToken": f"{nc['id']}:norm-after-edit",
+            "expectedReps": nc["cardReps"],
+            "fetchNextNative": True,
+            "scopeDeckId": str(normal_did),
+        })
+        self.assertTrue(ans_norm.get("answered"))
+
 
 if __name__ == "__main__":
     unittest.main()

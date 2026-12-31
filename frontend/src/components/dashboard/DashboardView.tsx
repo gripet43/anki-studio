@@ -1588,21 +1588,25 @@ export const DashboardView: React.FC = () => {
                 <div className="flex items-center gap-1.5 shrink-0 ms-auto">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      appActions.trackFeature('upcoming_peak_action');
                       appActions.openCustomStudyModal(
                         'ahead',
                         undefined,
                         undefined,
                         snapAheadPresetDays(peak.dayOffset)
-                      )
-                    }
+                      );
+                    }}
                     className="h-7 px-2.5 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand-text)] hover:bg-[var(--brand-soft-strong)] text-[11.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
                   >
                     {t('statsActionSmoothAhead')}
                   </button>
                   <button
                     type="button"
-                    onClick={() => appActions.openStatsForecast()}
+                    onClick={() => {
+                      appActions.trackFeature('upcoming_peak_action');
+                      appActions.openStatsForecast();
+                    }}
                     className="h-7 px-2 rounded-lg text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.07] cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--brand-text)] focus-visible:outline-offset-2"
                   >
                     {t('dashboardPeakViewForecastBtn')}

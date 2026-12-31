@@ -5334,6 +5334,7 @@ export const ReviewerView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
+                          appActions.trackFeature('compat_auto_prompt');
                           if (currentCard.notetypeId) {
                             void appActions.toggleNoteTypeSandbox(
                               String(currentCard.notetypeId),
@@ -5349,7 +5350,10 @@ export const ReviewerView: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => appActions.toggleCompatMode(true)}
+                        onClick={() => {
+                          appActions.trackFeature('compat_auto_prompt');
+                          appActions.toggleCompatMode(true);
+                        }}
                         className="h-7 px-2 rounded-lg text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--brand)] focus-visible:outline-offset-2"
                       >
                         {t('compatPromptEnableGlobalBtn')}

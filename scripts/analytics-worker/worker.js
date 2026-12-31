@@ -114,6 +114,40 @@ function extractPrefObject(rawProps) {
   if (typeof obj.answer_button_mode === "string" && obj.answer_button_mode) {
     out.answer_button_mode = obj.answer_button_mode.toLowerCase();
   }
+  if (typeof obj.card_paper_style === "string" && obj.card_paper_style) {
+    out.card_paper_style = obj.card_paper_style.toLowerCase();
+  }
+  if (typeof obj.compat_mode === "boolean") {
+    out.compat_mode = obj.compat_mode;
+  }
+  if (typeof obj.review_swipe_gestures === "boolean") {
+    out.review_swipe_gestures = obj.review_swipe_gestures;
+  }
+  if (typeof obj.review_stage_width === "string" && obj.review_stage_width) {
+    out.review_stage_width = obj.review_stage_width.toLowerCase();
+  }
+  if (
+    typeof obj.review_content_scale === "number" &&
+    Number.isFinite(obj.review_content_scale) &&
+    [70, 80, 90, 100, 115, 130, 150].includes(Math.trunc(obj.review_content_scale))
+  ) {
+    out.review_content_scale = Math.trunc(obj.review_content_scale);
+  }
+  if (typeof obj.review_font_family === "string" && obj.review_font_family) {
+    out.review_font_family = obj.review_font_family.toLowerCase();
+  }
+  if (typeof obj.review_feedback_sound === "boolean") {
+    out.review_feedback_sound = obj.review_feedback_sound;
+  }
+  if (typeof obj.show_review_milestones === "boolean") {
+    out.show_review_milestones = obj.show_review_milestones;
+  }
+  if (typeof obj.zen_ambience === "string" && obj.zen_ambience) {
+    out.zen_ambience = obj.zen_ambience.toLowerCase();
+  }
+  if (typeof obj.sidebar_collapsed === "boolean") {
+    out.sidebar_collapsed = obj.sidebar_collapsed;
+  }
   return Object.keys(out).length ? out : null;
 }
 
@@ -134,6 +168,36 @@ function mergePrefs(target, incoming) {
   }
   if (out.answer_button_mode === undefined && incoming.answer_button_mode !== undefined) {
     out.answer_button_mode = incoming.answer_button_mode;
+  }
+  if (out.card_paper_style === undefined && incoming.card_paper_style !== undefined) {
+    out.card_paper_style = incoming.card_paper_style;
+  }
+  if (out.compat_mode === undefined && incoming.compat_mode !== undefined) {
+    out.compat_mode = incoming.compat_mode;
+  }
+  if (out.review_swipe_gestures === undefined && incoming.review_swipe_gestures !== undefined) {
+    out.review_swipe_gestures = incoming.review_swipe_gestures;
+  }
+  if (out.review_stage_width === undefined && incoming.review_stage_width !== undefined) {
+    out.review_stage_width = incoming.review_stage_width;
+  }
+  if (out.review_content_scale === undefined && incoming.review_content_scale !== undefined) {
+    out.review_content_scale = incoming.review_content_scale;
+  }
+  if (out.review_font_family === undefined && incoming.review_font_family !== undefined) {
+    out.review_font_family = incoming.review_font_family;
+  }
+  if (out.review_feedback_sound === undefined && incoming.review_feedback_sound !== undefined) {
+    out.review_feedback_sound = incoming.review_feedback_sound;
+  }
+  if (out.show_review_milestones === undefined && incoming.show_review_milestones !== undefined) {
+    out.show_review_milestones = incoming.show_review_milestones;
+  }
+  if (out.zen_ambience === undefined && incoming.zen_ambience !== undefined) {
+    out.zen_ambience = incoming.zen_ambience;
+  }
+  if (out.sidebar_collapsed === undefined && incoming.sidebar_collapsed !== undefined) {
+    out.sidebar_collapsed = incoming.sidebar_collapsed;
   }
   return out;
 }
@@ -157,7 +221,7 @@ function sanitize(event, serverNow = Math.trunc(Date.now() / 1000)) {
   let props = null;
   if (event.props && typeof event.props === "object") {
     try {
-      props = JSON.stringify(event.props).slice(0, 512);
+      props = JSON.stringify(event.props).slice(0, 1024);
     } catch {
       props = null;
     }
@@ -775,7 +839,19 @@ function aggregateStats(allRows, opts) {
   const themeCount = new Map();
   const dockCount = new Map();
   const answerModeCount = new Map();
+  const paperStyleCount = new Map();
+  const compatModeCount = new Map();
+  const swipeGestureCount = new Map();
+  const stageWidthCount = new Map();
+  const contentScaleCount = new Map();
+  const fontFamilyCount = new Map();
+  const feedbackSoundCount = new Map();
+  const milestonesCount = new Map();
+  const zenAmbienceCount = new Map();
+  const sidebarCount = new Map();
+  const comboCount = new Map();
   let prefReportedInstalls = 0;
+  let customizedInstalls = 0;
   const illustrations = {
     total: 0,
     enabled: 0,
@@ -788,6 +864,14 @@ function aggregateStats(allRows, opts) {
     const pref = allTimeLatestPrefs.get(id);
     if (!pref) continue;
     prefReportedInstalls += 1;
+    const isCustomized =
+      (pref.accent_color && pref.accent_color !== "indigo") ||
+      (pref.card_paper_style && pref.card_paper_style !== "note") ||
+      (pref.theme && pref.theme !== "auto") ||
+      (pref.answer_button_mode && pref.answer_button_mode !== "binary") ||
+      (pref.review_dock_position && pref.review_dock_position !== "bottom") ||
+      pref.show_illustrations === false;
+    if (isCustomized) customizedInstalls += 1;
     if (pref.accent_color) {
       accentCount.set(pref.accent_color, (accentCount.get(pref.accent_color) || 0) + 1);
     }
@@ -800,6 +884,46 @@ function aggregateStats(allRows, opts) {
     if (pref.answer_button_mode) {
       answerModeCount.set(pref.answer_button_mode, (answerModeCount.get(pref.answer_button_mode) || 0) + 1);
     }
+    if (pref.card_paper_style) {
+      paperStyleCount.set(pref.card_paper_style, (paperStyleCount.get(pref.card_paper_style) || 0) + 1);
+    }
+    if (pref.accent_color && pref.card_paper_style) {
+      const ck = `${pref.accent_color}|${pref.card_paper_style}`;
+      comboCount.set(ck, (comboCount.get(ck) || 0) + 1);
+    }
+    if (typeof pref.compat_mode === "boolean") {
+      const k = pref.compat_mode ? "on" : "off";
+      compatModeCount.set(k, (compatModeCount.get(k) || 0) + 1);
+    }
+    if (typeof pref.review_swipe_gestures === "boolean") {
+      const k = pref.review_swipe_gestures ? "on" : "off";
+      swipeGestureCount.set(k, (swipeGestureCount.get(k) || 0) + 1);
+    }
+    if (pref.review_stage_width) {
+      stageWidthCount.set(pref.review_stage_width, (stageWidthCount.get(pref.review_stage_width) || 0) + 1);
+    }
+    if (typeof pref.review_content_scale === "number") {
+      const sk = String(pref.review_content_scale);
+      contentScaleCount.set(sk, (contentScaleCount.get(sk) || 0) + 1);
+    }
+    if (pref.review_font_family) {
+      fontFamilyCount.set(pref.review_font_family, (fontFamilyCount.get(pref.review_font_family) || 0) + 1);
+    }
+    if (typeof pref.review_feedback_sound === "boolean") {
+      const k = pref.review_feedback_sound ? "on" : "off";
+      feedbackSoundCount.set(k, (feedbackSoundCount.get(k) || 0) + 1);
+    }
+    if (typeof pref.show_review_milestones === "boolean") {
+      const k = pref.show_review_milestones ? "on" : "off";
+      milestonesCount.set(k, (milestonesCount.get(k) || 0) + 1);
+    }
+    if (pref.zen_ambience) {
+      zenAmbienceCount.set(pref.zen_ambience, (zenAmbienceCount.get(pref.zen_ambience) || 0) + 1);
+    }
+    if (typeof pref.sidebar_collapsed === "boolean") {
+      const k = pref.sidebar_collapsed ? "collapsed" : "expanded";
+      sidebarCount.set(k, (sidebarCount.get(k) || 0) + 1);
+    }
     if (typeof pref.show_illustrations === "boolean") {
       illustrations.total += 1;
       if (pref.show_illustrations) illustrations.enabled += 1;
@@ -811,6 +935,13 @@ function aggregateStats(allRows, opts) {
       }
     }
   }
+  const themePaperCombos = Array.from(comboCount.entries())
+    .map(([ck, installs]) => {
+      const [accent_color, paper_style] = ck.split("|");
+      return { accent_color, paper_style, installs };
+    })
+    .sort((a, b) => b.installs - a.installs)
+    .slice(0, 8);
   const sortPrefMap = (map, keyName) =>
     Array.from(map.entries())
       .map(([k, installs]) => ({ [keyName]: k, installs }))
@@ -874,18 +1005,41 @@ function aggregateStats(allRows, opts) {
     features,
     appearance: {
       reported_installs: prefReportedInstalls,
+      customized_installs: customizedInstalls,
       counts: {
         accent: sumMap(accentCount),
         theme: sumMap(themeCount),
         illustrations: illustrations.total,
         dock: sumMap(dockCount),
         answer_mode: sumMap(answerModeCount),
+        paper_style: sumMap(paperStyleCount),
+        compat_mode: sumMap(compatModeCount),
+        swipe_gesture: sumMap(swipeGestureCount),
+        stage_width: sumMap(stageWidthCount),
+        content_scale: sumMap(contentScaleCount),
+        font_family: sumMap(fontFamilyCount),
+        feedback_sound: sumMap(feedbackSoundCount),
+        review_milestones: sumMap(milestonesCount),
+        zen_ambience: sumMap(zenAmbienceCount),
+        sidebar: sumMap(sidebarCount),
+        combos: sumMap(comboCount),
       },
       accent_colors: sortPrefMap(accentCount, "accent_color"),
       themes: sortPrefMap(themeCount, "theme"),
       illustrations,
       dock_positions: sortPrefMap(dockCount, "position"),
       answer_modes: sortPrefMap(answerModeCount, "mode"),
+      paper_styles: sortPrefMap(paperStyleCount, "style"),
+      compat_modes: sortPrefMap(compatModeCount, "state"),
+      swipe_gestures: sortPrefMap(swipeGestureCount, "state"),
+      stage_widths: sortPrefMap(stageWidthCount, "width"),
+      content_scales: sortPrefMap(contentScaleCount, "scale"),
+      font_families: sortPrefMap(fontFamilyCount, "font"),
+      feedback_sounds: sortPrefMap(feedbackSoundCount, "state"),
+      review_milestones: sortPrefMap(milestonesCount, "state"),
+      zen_ambiences: sortPrefMap(zenAmbienceCount, "scene"),
+      sidebar_states: sortPrefMap(sidebarCount, "state"),
+      theme_paper_combos: themePaperCombos,
     },
     recent_total: recentTotal,
     recent: annotatedRecent,
@@ -1177,6 +1331,55 @@ const DASHBOARD_HTML = `<!doctype html>
       min-width: 18px; min-height: 18px;
     }
     .chip button:hover { color: var(--danger); }
+    .view-nav {
+      display: inline-flex; gap: 4px; padding: 3px; border-radius: 11px;
+      background: var(--card); border: 1px solid var(--border); margin-bottom: 10px;
+    }
+    .view-tab {
+      border: 0; background: transparent; color: var(--muted); cursor: pointer;
+      padding: 6px 14px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; min-height: 30px;
+      transition: background .15s, color .15s;
+    }
+    .view-tab:hover { color: var(--text); }
+    .view-tab[aria-selected="true"] { background: var(--accent); color: #fff; }
+    .tab-badge {
+      font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 99px;
+      background: var(--accent-soft); color: var(--accent); font-variant-numeric: tabular-nums;
+    }
+    .view-tab[aria-selected="true"] .tab-badge {
+      background: rgba(255, 255, 255, 0.22); color: #fff;
+    }
+    .paper-chip {
+      width: 14px; height: 14px; border-radius: 3.5px; display: inline-block; flex-shrink: 0;
+      border: 1px solid rgba(15, 23, 42, 0.16); vertical-align: middle;
+    }
+    .paper-chip.paper-note {
+      background: linear-gradient(155deg, #fff5c8 0%, #f5df86 100%);
+      border-color: rgba(180, 128, 22, 0.42);
+    }
+    .paper-chip.paper-clean {
+      background: #ffffff;
+      border-color: rgba(100, 116, 139, 0.38);
+    }
+    .paper-chip.paper-cotton {
+      background: linear-gradient(155deg, #faf6ee 0%, #eee4d2 100%);
+      border-color: rgba(161, 136, 102, 0.42);
+    }
+    .paper-chip.paper-grid {
+      background-color: #fbfcfe;
+      background-image: radial-gradient(rgba(71, 85, 105, 0.42) 0.9px, transparent 0.9px);
+      background-size: 4.5px 4.5px;
+      background-position: 1px 1px;
+      border-color: rgba(71, 85, 105, 0.35);
+    }
+    .combo-swatches {
+      display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+    }
+    .insight-note {
+      font-size: 11.5px; color: var(--muted); background: var(--bg);
+      border: 1px dashed var(--border); border-radius: 9px; padding: 9px 11px; margin-top: 2px;
+    }
     .auth-box {
       max-width: 400px; margin: 10vh auto; background: var(--card); border: 1px solid var(--border);
       border-radius: 16px; padding: 24px;
@@ -1313,11 +1516,19 @@ const DASHBOARD_HTML = `<!doctype html>
       import_export: "导入 / 导出",
       maintenance: "数据库维护",
       switch_native: "切回原生界面",
+      native_dialog_open: "单点原生弹窗",
+      card_paper_style: "切换卡片纸面",
+      compat_auto_prompt: "自动提示开启兼容",
+      study_goal_apply_limit: "目标一键调额",
+      upcoming_peak_action: "点击高峰提醒",
+      easy_days_schedule: "原生轻松日排期",
       whats_new_open: "查看更新日志",
       whats_new_cta_countdown: "更新弹窗跳转倒计时",
       onboarding_open: "打开新手引导",
       onboarding_complete: "完成新手引导",
       onboarding_start_study: "引导页一键首刷",
+      onboarding_try_card: "引导页试刷卡片",
+      onboarding_explore: "引导页进入首页",
       onboarding_skip: "跳过新手引导",
       quick_guide_open: "常用功能速查",
       native_editor_open: "原生编辑器",
@@ -1326,23 +1537,40 @@ const DASHBOARD_HTML = `<!doctype html>
       skip_card_30m: "跳过卡片（30 分钟）"
     };
     const ACCENT_META = {
-      indigo:  { name: "Linear 靛蓝 · 纯净默认", short: "靛蓝", color: "#6366f1" },
-      emerald: { name: "森林翠绿 · 植物手账", short: "翠绿", color: "#10b981" },
-      teal:    { name: "北欧青碧 · 京都和纸", short: "青碧", color: "#14b8a6" },
-      amber:   { name: "温暖琥珀 · 窗边咖啡馆", short: "琥珀", color: "#f59e0b" },
-      rose:    { name: "柔和珊瑚 · 橘猫伴读", short: "珊瑚", color: "#f43f5e" },
-      violet:  { name: "皇家紫罗兰 · 星夜天文台", short: "紫罗兰", color: "#8b5cf6" },
-      cyan:    { name: "海洋青蓝 · 云端纸飞机", short: "青蓝", color: "#06b6d4" },
-      slate:   { name: "石墨岩灰 · 古典藏书阁", short: "岩灰", color: "#64748b" },
+      indigo:  { name: "经典蓝 · Studio Blue（默认）", short: "经典蓝", color: "#3076C3" },
+      emerald: { name: "松石绿 · Sage", short: "松石绿", color: "#247A4F" },
+      cyan:    { name: "雾海蓝 · Ocean", short: "雾海蓝", color: "#2B7ABF" },
+      rose:    { name: "赤陶粉 · Rose", short: "赤陶粉", color: "#C44D6C" },
+      amber:   { name: "琥珀金 · Ochre", short: "琥珀金", color: "#9F5915" },
+      teal:    { name: "峡湾青 · Fjord", short: "峡湾青", color: "#1D757A" },
+      violet:  { name: "暮光紫 · Iris", short: "暮光紫", color: "#7A50B6" },
+      slate:   { name: "石墨灰 · Graphite", short: "石墨灰", color: "#475569" },
     };
     const THEME_NAMES = { auto: "跟随系统", light: "浅色模式", dark: "深色模式" };
     const DOCK_NAMES = { bottom: "底部控制栏", side: "右侧全高控制栏" };
     const ANSWER_MODE_NAMES = { binary: "双按钮（简洁 2 键）", four: "四按钮（经典 4 键）" };
+    const PAPER_META = {
+      note:   { name: "拟真便签（默认）", short: "拟真便签", swatchClass: "paper-note", barColor: "#d99b26" },
+      clean:  { name: "默认纯净（净面）", short: "纯净净面", swatchClass: "paper-clean", barColor: "#64748b" },
+      cotton: { name: "棉绒和纸", short: "棉绒和纸", swatchClass: "paper-cotton", barColor: "#b59d7e" },
+      grid:   { name: "点阵手账", short: "点阵手账", swatchClass: "paper-grid", barColor: "#3b82f6" },
+    };
+    const PAPER_STYLE_NAMES = { note: "拟真便签", clean: "纯净净面", cotton: "棉绒和纸", grid: "点阵手账" };
+    const STAGE_WIDTH_NAMES = { auto: "智能自适应（默认）", standard: "标准画幅", wide: "宽幅阅读", full: "铺满窗口" };
+    const STAGE_WIDTH_SHORT = { standard: "标准", wide: "宽幅", full: "铺满" };
+    const FONT_FAMILY_NAMES = { default: "卡片自带字体（默认）", sans: "现代无衬线", serif: "书卷衬线", mono: "等宽代码" };
+    const FONT_FAMILY_SHORT = { sans: "无衬线", serif: "衬线", mono: "等宽" };
+    const ZEN_AMBIENCE_NAMES = { silent: "静音（默认）", rain: "细雨白噪音", wind: "微风白噪音", warmth: "壁炉暖意" };
+    const ZEN_AMBIENCE_SHORT = { rain: "雨声", wind: "微风", warmth: "暖意" };
+    const SIDEBAR_STATE_NAMES = { expanded: "常驻展开（默认）", collapsed: "收起折叠" };
+    const BOOL_STATE_NAMES = { on: "已开启", off: "未开启" };
     const BUCKET_ORDER = ["1-20", "21-50", "51-100", "100+"];
+    const SCALE_ORDER = ["70", "80", "90", "100", "115", "130", "150"];
 
     const state = {
       token: localStorage.getItem(STORAGE_KEY) || sessionStorage.getItem(STORAGE_KEY) || "",
       excludedIds: (localStorage.getItem(EXCLUDE_KEY) || "").split(/[\s,]+/).map((x) => x.trim().toLowerCase()).filter(Boolean),
+      view: location.hash === "#insights" ? "insights" : "overview",
       range: "today",
       hourlyMetric: "installs", // "installs" | "events"
       featureSort: "installs",  // "installs" | "uses"
@@ -1352,6 +1580,7 @@ const DASHBOARD_HTML = `<!doctype html>
       countriesExpanded: false,
       versionsExpanded: false,
       accentExcludeDefault: false,
+      paperExcludeDefault: false,
       recentFilter: "all",
       recentQuery: "",
       recentOnlyNew: false,
@@ -1412,6 +1641,24 @@ const DASHBOARD_HTML = `<!doctype html>
         if (typeof obj.show_illustrations === "boolean") parts.push(obj.show_illustrations ? "插画开" : "插画关");
         if (obj.review_dock_position) parts.push(obj.review_dock_position === "side" ? "右侧栏" : "底栏");
         if (obj.answer_button_mode) parts.push(obj.answer_button_mode === "four" ? "四按钮" : "双按钮");
+        if (obj.card_paper_style) parts.push(PAPER_STYLE_NAMES[obj.card_paper_style] || obj.card_paper_style);
+        if (typeof obj.compat_mode === "boolean") parts.push(obj.compat_mode ? "兼容开" : "默认精排");
+        if (typeof obj.review_swipe_gestures === "boolean") parts.push(obj.review_swipe_gestures ? "划卡开" : "划卡关");
+        if (obj.review_stage_width && obj.review_stage_width !== "auto") {
+          parts.push(STAGE_WIDTH_SHORT[obj.review_stage_width] || obj.review_stage_width);
+        }
+        if (typeof obj.review_content_scale === "number" && obj.review_content_scale !== 100) {
+          parts.push(obj.review_content_scale + "%");
+        }
+        if (obj.review_font_family && obj.review_font_family !== "default") {
+          parts.push(FONT_FAMILY_SHORT[obj.review_font_family] || obj.review_font_family);
+        }
+        if (obj.review_feedback_sound === true) parts.push("音效开");
+        if (obj.show_review_milestones === false) parts.push("里程碑关");
+        if (obj.zen_ambience && obj.zen_ambience !== "silent") {
+          parts.push(ZEN_AMBIENCE_SHORT[obj.zen_ambience] || obj.zen_ambience);
+        }
+        if (obj.sidebar_collapsed === true) parts.push("侧栏收起");
         return parts.length ? parts.join(" · ") : raw;
       } catch {
         return raw;
@@ -1668,12 +1915,66 @@ const DASHBOARD_HTML = `<!doctype html>
         return \`<div class="bar-row">
           <div class="bar-head">
             <span class="bar-name" style="display:inline-flex;align-items:center;gap:7px;">
-              <span style="width:9px;height:9px;border-radius:50%;background:\${esc(meta.color)};display:inline-block;flex-shrink:0;"></span>
+              <span style="width:10px;height:10px;border-radius:50%;background:\${esc(meta.color)};display:inline-block;flex-shrink:0;"></span>
               <span>\${esc(meta.name)}</span>
             </span>
             <span class="bar-num">\${val} 台 (\${share}%)</span>
           </div>
           <div class="bar-track"><div class="bar-fill" style="width:\${pctWidth}%;background:\${esc(meta.color)}"></div></div>
+        </div>\`;
+      }).join("");
+    }
+
+    function renderWaitingV111(label = "等待 v1.11+ 设备上报") {
+      return \`<div class="insight-note">\${esc(label)}</div>\`;
+    }
+
+    function renderPaperBars(items) {
+      if (!items || !items.length) return renderWaitingV111("暂无卡片纸面风格快照，等待 v1.11+ 设备上报");
+      const filtered = state.paperExcludeDefault ? items.filter((x) => x.style !== "note") : items;
+      if (!filtered.length) return '<div class="empty">当前尚无非默认（非拟真便签）纸面样本</div>';
+      const max = Math.max(1, ...filtered.map((x) => Number(x.installs || 0)));
+      const total = filtered.reduce((acc, x) => acc + Number(x.installs || 0), 0);
+      return filtered.map((item) => {
+        const meta = PAPER_META[item.style] || { name: item.style, swatchClass: "paper-clean", barColor: "var(--accent)" };
+        const val = Number(item.installs || 0);
+        const pctWidth = val > 0 ? Math.max(2, Math.round((val / max) * 100)) : 0;
+        const share = total > 0 ? Math.round((val / total) * 100) : 0;
+        return \`<div class="bar-row">
+          <div class="bar-head">
+            <span class="bar-name" style="display:inline-flex;align-items:center;gap:7px;">
+              <span class="paper-chip \${esc(meta.swatchClass)}" aria-hidden="true"></span>
+              <span>\${esc(meta.name)}</span>
+            </span>
+            <span class="bar-num">\${val} 台 (\${share}%)</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:\${pctWidth}%;background:\${esc(meta.barColor)}"></div></div>
+        </div>\`;
+      }).join("");
+    }
+
+    function renderComboBars(items) {
+      if (!items || !items.length) return renderWaitingV111("暂无配色 × 纸面搭配样本，等待 v1.11+ 设备上报");
+      const max = Math.max(1, ...items.map((x) => Number(x.installs || 0)));
+      const total = items.reduce((acc, x) => acc + Number(x.installs || 0), 0);
+      return items.map((item) => {
+        const am = ACCENT_META[item.accent_color] || { short: item.accent_color, color: "var(--accent)" };
+        const pm = PAPER_META[item.paper_style] || { short: item.paper_style, swatchClass: "paper-clean" };
+        const val = Number(item.installs || 0);
+        const pctWidth = val > 0 ? Math.max(2, Math.round((val / max) * 100)) : 0;
+        const share = total > 0 ? Math.round((val / total) * 100) : 0;
+        return \`<div class="bar-row">
+          <div class="bar-head">
+            <span class="bar-name" style="display:inline-flex;align-items:center;gap:7px;">
+              <span class="combo-swatches" aria-hidden="true">
+                <span style="width:10px;height:10px;border-radius:50%;background:\${esc(am.color)};display:inline-block;"></span>
+                <span class="paper-chip \${esc(pm.swatchClass)}"></span>
+              </span>
+              <span>\${esc(am.short)} · \${esc(pm.short)}</span>
+            </span>
+            <span class="bar-num">\${val} 台 (\${share}%)</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:\${pctWidth}%;background:\${esc(am.color)}"></div></div>
         </div>\`;
       }).join("");
     }
@@ -1834,13 +2135,167 @@ const DASHBOARD_HTML = `<!doctype html>
         <h2>
           <span>最受欢迎主题配色（8 套）</span>
           <span class="card-tools">
-            <span class="kpi-sub">\${state.accentExcludeDefault ? \`非默认配色 \${nonDefaultTotal} 台\` : \`已上报 \${appData.reported_installs || 0} 台\`}</span>
+            <span class="kpi-sub">\${state.accentExcludeDefault ? \`非默认配色 \${nonDefaultTotal} 台\` : \`已上报 \${(appData.counts && appData.counts.accent) || 0} 台\`}</span>
             <button type="button" id="toggle-accent-def" class="btn xs \${state.accentExcludeDefault ? "active-toggle" : ""}">\${state.accentExcludeDefault ? "显示全部 8 套" : "仅看非默认"}</button>
           </span>
         </h2>
         \${renderAccentBars(allAccents)}\`;
       const btn = box.querySelector("#toggle-accent-def");
       if (btn) btn.addEventListener("click", () => { state.accentExcludeDefault = !state.accentExcludeDefault; renderAccentCard(); });
+    }
+
+    function renderPaperCard() {
+      const box = document.getElementById("paper-card");
+      if (!box || !state.data) return;
+      const appData = state.data.appearance || {};
+      const allPapers = appData.paper_styles || [];
+      const nonDefaultTotal = allPapers.filter((x) => x.style !== "note").reduce((a, b) => a + Number(b.installs || 0), 0);
+      box.innerHTML = \`
+        <h2>
+          <span>最受欢迎卡片背景 / 纸面材质（4 套 · v1.11+）</span>
+          <span class="card-tools">
+            <span class="kpi-sub">\${state.paperExcludeDefault ? \`非默认纸面 \${nonDefaultTotal} 台\` : \`已上报 \${(appData.counts && appData.counts.paper_style) || 0} 台\`}</span>
+            \${allPapers.length ? \`<button type="button" id="toggle-paper-def" class="btn xs \${state.paperExcludeDefault ? "active-toggle" : ""}">\${state.paperExcludeDefault ? "显示全部 4 套" : "仅看非默认"}</button>\` : ""}
+          </span>
+        </h2>
+        \${renderPaperBars(allPapers)}\`;
+      const btn = box.querySelector("#toggle-paper-def");
+      if (btn) btn.addEventListener("click", () => { state.paperExcludeDefault = !state.paperExcludeDefault; renderPaperCard(); });
+    }
+
+    function renderInsightsView(d, rangeLbl) {
+      const s = d.summary || {};
+      const appData = d.appearance || {};
+      const c = appData.counts || {};
+      const reported = Number(appData.reported_installs || 0);
+      const customized = Number(appData.customized_installs || 0);
+      const activeDenom = Math.max(1, Number(s.active_in_range || 0));
+      const coverPct = reported > 0 ? Math.min(100, Math.round((reported / activeDenom) * 100)) : 0;
+      const customPct = reported > 0 ? Math.round((customized / reported) * 100) : 0;
+
+      const accents = appData.accent_colors || [];
+      const accentTotal = accents.reduce((a, b) => a + Number(b.installs || 0), 0);
+      const topAccent = accents[0];
+      const topAccentMeta = topAccent ? (ACCENT_META[topAccent.accent_color] || { short: topAccent.accent_color, color: "var(--accent)" }) : null;
+      const nonDefaultAccent = accents.filter((x) => x.accent_color !== "indigo").reduce((a, b) => a + Number(b.installs || 0), 0);
+
+      const papers = appData.paper_styles || [];
+      const paperTotal = papers.reduce((a, b) => a + Number(b.installs || 0), 0);
+      const topPaper = papers[0];
+      const topPaperMeta = topPaper ? (PAPER_META[topPaper.style] || { short: topPaper.style, swatchClass: "paper-clean" }) : null;
+
+      const themes = appData.themes || [];
+      const themeTotal = themes.reduce((a, b) => a + Number(b.installs || 0), 0);
+      const topTheme = themes[0];
+      const darkCount = (themes.find((x) => x.theme === "dark") || {}).installs || 0;
+
+      const modes = appData.answer_modes || [];
+      const modeTotal = modes.reduce((a, b) => a + Number(b.installs || 0), 0);
+      const fourCount = (modes.find((x) => x.mode === "four") || {}).installs || 0;
+      const binaryCount = (modes.find((x) => x.mode === "binary") || {}).installs || 0;
+
+      const sortedScales = [...(appData.content_scales || [])].sort((a, b) => {
+        const ia = SCALE_ORDER.indexOf(String(a.scale));
+        const ib = SCALE_ORDER.indexOf(String(b.scale));
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      });
+
+      return \`
+        <section class="kpis" aria-label="偏好洞察核心摘要">
+          <div class="card">
+            <div class="kpi-label">偏好采样覆盖（\${esc(rangeLbl)}）</div>
+            <div class="kpi-val">\${reported}</div>
+            <div class="kpi-sub">\${reported ? \`占时段活跃 \${coverPct}%（\${s.active_in_range || 0} 台）\` : "等待 daily_active 偏好快照"}</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">最受欢迎主题色</div>
+            <div class="kpi-val" style="font-size:21px;display:flex;align-items:center;gap:8px;min-height:36px;">
+              \${topAccentMeta ? \`<span style="width:12px;height:12px;border-radius:50%;background:\${esc(topAccentMeta.color)};display:inline-block;flex-shrink:0;"></span><span>\${esc(topAccentMeta.short)}</span>\` : "—"}
+            </div>
+            <div class="kpi-sub">\${topAccent && accentTotal ? \`占 \${pct(topAccent.installs, accentTotal)}% · 非默认 \${pct(nonDefaultAccent, accentTotal)}%\` : "暂无配色数据"}</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">最受欢迎卡片背景</div>
+            <div class="kpi-val" style="font-size:21px;display:flex;align-items:center;gap:8px;min-height:36px;">
+              \${topPaperMeta ? \`<span class="paper-chip \${esc(topPaperMeta.swatchClass)}" aria-hidden="true"></span><span>\${esc(topPaperMeta.short)}</span>\` : "待 v1.11+"}
+            </div>
+            <div class="kpi-sub">\${topPaper && paperTotal ? \`占 \${pct(topPaper.installs, paperTotal)}%（共 \${paperTotal} 台）\` : "随 v1.11.0 推送后展示"}</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">明暗模式倾向</div>
+            <div class="kpi-val" style="font-size:21px;min-height:36px;display:flex;align-items:center;">\${topTheme ? esc(THEME_NAMES[topTheme.theme] || topTheme.theme) : "—"}</div>
+            <div class="kpi-sub">\${themeTotal ? \`深色占比 \${pct(darkCount, themeTotal)}%（\${darkCount}/\${themeTotal}）\` : "暂无模式数据"}</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">评分按键偏好</div>
+            <div class="kpi-val" style="font-size:21px;min-height:36px;display:flex;align-items:center;">\${modeTotal ? (fourCount > binaryCount ? "四按钮" : "双按钮") : "待 v1.9.2+"}</div>
+            <div class="kpi-sub">\${modeTotal ? \`四键 \${pct(fourCount, modeTotal)}% · 双键 \${pct(binaryCount, modeTotal)}%\` : "暂无按键数据"}</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">个性化定制率</div>
+            <div class="kpi-val" style="color:var(--green)">\${reported ? customPct + "%" : "—"}</div>
+            <div class="kpi-sub">\${reported ? \`\${customized}/\${reported} 台修改过核心偏好\` : "配色/纸面/明暗/按键/插画"}</div>
+          </div>
+        </section>
+
+        <div class="row-2">
+          <section id="accent-card" class="card"></section>
+          <section id="paper-card" class="card"></section>
+        </div>
+
+        <div class="row-2">
+          <section class="card">
+            <h2><span>明暗模式 & 伴读插画 Coco</span><span class="kpi-sub">按设备最新偏好去重</span></h2>
+            <div class="sub-h first"><span>明暗模式</span><span>\${c.theme || 0} 台</span></div>
+            \${renderBars(themes, (x) => THEME_NAMES[x.theme] || x.theme)}
+            <div class="sub-h"><span>伴读插画开关</span><span>\${c.illustrations || 0} 台</span></div>
+            \${renderIllustrations(appData.illustrations)}
+          </section>
+          <section class="card">
+            <h2><span>热门「配色 × 卡片背景」搭配（Top 8 · v1.11+）</span><span class="kpi-sub">\${c.combos || 0} 台</span></h2>
+            \${renderComboBars(appData.theme_paper_combos || [])}
+          </section>
+        </div>
+
+        <div class="row-2">
+          <section class="card">
+            <h2><span>刷卡交互与渲染兼容</span><span class="kpi-sub">按设备最新偏好去重</span></h2>
+            <div class="sub-h first"><span>答题按键模式（v1.9.2+）</span><span>\${c.answer_mode || 0} 台</span></div>
+            \${modes.length ? renderBars(modes, (x) => ANSWER_MODE_NAMES[x.mode] || x.mode) : renderWaitingV111("等待 v1.9.2+ 设备上报")}
+            <div class="sub-h"><span>复习控制栏位置</span><span>\${c.dock || 0} 台</span></div>
+            \${renderBars(appData.dock_positions || [], (x) => DOCK_NAMES[x.position] || x.position)}
+            <div class="sub-h"><span>触控板滑动手势（v1.11+）</span><span>\${c.swipe_gesture || 0} 台</span></div>
+            \${(appData.swipe_gestures || []).length ? renderBars(appData.swipe_gestures, (x) => BOOL_STATE_NAMES[x.state] || x.state) : renderWaitingV111()}
+            <div class="sub-h"><span>卡片渲染兼容模式（v1.11+）</span><span>\${c.compat_mode || 0} 台</span></div>
+            \${(appData.compat_modes || []).length ? renderBars(appData.compat_modes, (x) => x.state === "on" ? "兼容模式" : "默认精排", "installs", null, "amber") : renderWaitingV111()}
+          </section>
+          <section class="card">
+            <h2><span>复习舞台与文字排版（v1.11+）</span><span class="kpi-sub">按设备最新偏好去重</span></h2>
+            <div class="sub-h first"><span>卡片画幅宽度</span><span>\${c.stage_width || 0} 台</span></div>
+            \${(appData.stage_widths || []).length ? renderBars(appData.stage_widths, (x) => STAGE_WIDTH_NAMES[x.width] || x.width) : renderWaitingV111()}
+            <div class="sub-h"><span>内容缩放比例</span><span>\${c.content_scale || 0} 台</span></div>
+            \${sortedScales.length ? renderBars(sortedScales, (x) => String(x.scale) + "%" + (String(x.scale) === "100" ? "（默认）" : "")) : renderWaitingV111()}
+            <div class="sub-h"><span>卡片字体风格</span><span>\${c.font_family || 0} 台</span></div>
+            \${(appData.font_families || []).length ? renderBars(appData.font_families, (x) => FONT_FAMILY_NAMES[x.font] || x.font) : renderWaitingV111()}
+          </section>
+        </div>
+
+        <div class="row-2">
+          <section class="card">
+            <h2><span>听觉反馈与禅模式白噪音（v1.11+）</span><span class="kpi-sub">按设备最新偏好去重</span></h2>
+            <div class="sub-h first"><span>答题反馈音效</span><span>\${c.feedback_sound || 0} 台</span></div>
+            \${(appData.feedback_sounds || []).length ? renderBars(appData.feedback_sounds, (x) => BOOL_STATE_NAMES[x.state] || x.state, "installs", null, "green") : renderWaitingV111()}
+            <div class="sub-h"><span>禅模式白噪音</span><span>\${c.zen_ambience || 0} 台</span></div>
+            \${(appData.zen_ambiences || []).length ? renderBars(appData.zen_ambiences, (x) => ZEN_AMBIENCE_NAMES[x.scene] || x.scene) : renderWaitingV111()}
+          </section>
+          <section class="card">
+            <h2><span>里程碑提醒与工作台布局（v1.11+）</span><span class="kpi-sub">按设备最新偏好去重</span></h2>
+            <div class="sub-h first"><span>复习里程碑提醒</span><span>\${c.review_milestones || 0} 台</span></div>
+            \${(appData.review_milestones || []).length ? renderBars(appData.review_milestones, (x) => BOOL_STATE_NAMES[x.state] || x.state, "installs", null, "green") : renderWaitingV111()}
+            <div class="sub-h"><span>左侧边栏状态</span><span>\${c.sidebar || 0} 台</span></div>
+            \${(appData.sidebar_states || []).length ? renderBars(appData.sidebar_states, (x) => SIDEBAR_STATE_NAMES[x.state] || x.state) : renderWaitingV111()}
+          </section>
+        </div>\`;
     }
 
     function renderRecentBody() {
@@ -2031,34 +2486,11 @@ const DASHBOARD_HTML = `<!doctype html>
         const ib = BUCKET_ORDER.indexOf(b.bucket);
         return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
       });
-      const appCounts = (d.appearance && d.appearance.counts) || {};
       const activeDenom = Math.max(1, Number(s.active_in_range || 0));
+      const prefReported = Number((d.appearance && d.appearance.reported_installs) || 0);
+      const isInsights = state.view === "insights";
 
-      app.innerHTML = \`
-        <header class="topbar">
-          <h1 class="title"><span class="dot \${state.loading ? "busy" : ""}" aria-hidden="true"></span> Anki Studio 实时用户看板</h1>
-          <div class="controls">
-            <div class="seg \${state.loading ? "busy" : ""}" role="group" aria-label="统计时间范围">
-              \${[["today","今天"],["yesterday","昨天"],["7d","近 7 天"],["30d","近 30 天"],["all","90 天全量"]].map(([k, lbl]) =>
-                \`<button type="button" data-range="\${k}" aria-pressed="\${state.range === k}">\${lbl}</button>\`
-              ).join("")}
-            </div>
-            <button type="button" id="export-btn" class="btn">导出 JSON</button>
-            <button type="button" id="logout-btn" class="btn">退出</button>
-          </div>
-        </header>
-
-        <main>
-          \${state.error ? \`<div class="banner-err" role="alert"><span>⚠️ \${esc(state.error)}</span><button type="button" id="retry-btn" class="btn xs">重试</button></div>\` : ""}
-          \${meta.truncated ? \`<div class="banner-warn" role="status">⚠️ 当前查询窗口事件已达 \${Number(meta.max_scan_rows).toLocaleString()} 行上限，早期明细已截断\${meta.installs_table ? "（设备首日与累计安装仍由 installs 表精准维护）" : "（建议尽快执行 installs 汇总表迁移）"}。</div>\` : ""}
-
-          <div class="meta">
-            <span>更新于 \${esc(updated)} · \${esc(cacheText)}</span>
-            <span>时区 UTC\${d.tz_hours >= 0 ? "+" + d.tz_hours : d.tz_hours}</span>
-            \${capText ? \`<span class="cap-badge \${capClass}">\${esc(capText)}</span>\` : ""}
-            <span>保留 90 天 · 不含 IP 与卡片内容</span>
-          </div>
-
+      const overviewHtml = \`
           <section class="kpis" aria-label="核心指标">
             <div class="card">
               <div class="kpi-label">实时活跃（15 分钟）</div>
@@ -2178,21 +2610,6 @@ const DASHBOARD_HTML = `<!doctype html>
             </section>
           </div>
 
-          <div class="row-2">
-            <section id="accent-card" class="card"></section>
-            <section class="card">
-              <h2><span>插画开关 & 界面偏好</span><span class="kpi-sub">按设备最新偏好去重</span></h2>
-              <div class="sub-h first"><span>插画开关</span><span>\${appCounts.illustrations || 0} 台</span></div>
-              \${renderIllustrations(d.appearance && d.appearance.illustrations)}
-              <div class="sub-h"><span>明暗模式</span><span>\${appCounts.theme || 0} 台</span></div>
-              \${renderBars((d.appearance && d.appearance.themes) || [], (x) => THEME_NAMES[x.theme] || x.theme)}
-              <div class="sub-h"><span>复习控制栏位置</span><span>\${appCounts.dock || 0} 台</span></div>
-              \${renderBars((d.appearance && d.appearance.dock_positions) || [], (x) => DOCK_NAMES[x.position] || x.position)}
-              <div class="sub-h"><span>答题按键模式（v1.9.2+）</span><span>\${appCounts.answer_mode || 0} 台</span></div>
-              \${renderBars((d.appearance && d.appearance.answer_modes) || [], (x) => ANSWER_MODE_NAMES[x.mode] || x.mode)}
-            </section>
-          </div>
-
           <section id="recent-card" class="card" style="margin-top:12px;">
             <h2>
               <span id="recent-heading">上报明细 <span id="recent-count" class="kpi-sub"></span></span>
@@ -2226,15 +2643,61 @@ const DASHBOARD_HTML = `<!doctype html>
               </table>
             </div>
             <div id="recent-pager" class="pager"></div>
-          </section>
+          </section>\`;
+
+      app.innerHTML = \`
+        <header class="topbar">
+          <h1 class="title"><span class="dot \${state.loading ? "busy" : ""}" aria-hidden="true"></span> Anki Studio 实时用户看板</h1>
+          <div class="controls">
+            <div class="seg \${state.loading ? "busy" : ""}" role="group" aria-label="统计时间范围">
+              \${[["today","今天"],["yesterday","昨天"],["7d","近 7 天"],["30d","近 30 天"],["all","90 天全量"]].map(([k, lbl]) =>
+                \`<button type="button" data-range="\${k}" aria-pressed="\${state.range === k}">\${lbl}</button>\`
+              ).join("")}
+            </div>
+            <button type="button" id="export-btn" class="btn">导出 JSON</button>
+            <button type="button" id="logout-btn" class="btn">退出</button>
+          </div>
+        </header>
+
+        <nav class="view-nav" role="tablist" aria-label="看板视图切换">
+          <button type="button" class="view-tab" role="tab" data-view="overview" aria-selected="\${!isInsights}">运营总览</button>
+          <button type="button" class="view-tab" role="tab" data-view="insights" aria-selected="\${isInsights}">用户偏好洞察 <span class="tab-badge">\${prefReported} 台</span></button>
+        </nav>
+
+        <main>
+          \${state.error ? \`<div class="banner-err" role="alert"><span>⚠️ \${esc(state.error)}</span><button type="button" id="retry-btn" class="btn xs">重试</button></div>\` : ""}
+          \${meta.truncated ? \`<div class="banner-warn" role="status">⚠️ 当前查询窗口事件已达 \${Number(meta.max_scan_rows).toLocaleString()} 行上限，早期明细已截断\${meta.installs_table ? "（设备首日与累计安装仍由 installs 表精准维护）" : "（建议尽快执行 installs 汇总表迁移）"}。</div>\` : ""}
+
+          <div class="meta">
+            <span>更新于 \${esc(updated)} · \${esc(cacheText)}</span>
+            <span>时区 UTC\${d.tz_hours >= 0 ? "+" + d.tz_hours : d.tz_hours}</span>
+            \${capText ? \`<span class="cap-badge \${capClass}">\${esc(capText)}</span>\` : ""}
+            <span>保留 90 天 · 不含 IP 与卡片内容</span>
+          </div>
+
+          \${isInsights ? renderInsightsView(d, rangeLbl) : overviewHtml}
         </main>\`;
 
-      renderHourlyCard();
-      renderFeaturesCard();
-      renderCountriesCard();
-      renderVersionsCard();
-      renderAccentCard();
-      renderRecentBody();
+      if (isInsights) {
+        renderAccentCard();
+        renderPaperCard();
+      } else {
+        renderHourlyCard();
+        renderFeaturesCard();
+        renderCountriesCard();
+        renderVersionsCard();
+        renderRecentBody();
+      }
+
+      document.querySelectorAll("[data-view]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const next = btn.getAttribute("data-view");
+          if (!next || next === state.view) return;
+          state.view = next;
+          try { history.replaceState(null, "", "#" + next); } catch {}
+          renderDashboard();
+        });
+      });
 
       document.querySelectorAll("[data-range]").forEach((btn) => {
         btn.addEventListener("click", () => {
