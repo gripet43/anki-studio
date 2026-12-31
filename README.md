@@ -10,7 +10,7 @@
 
 > A quiet desktop workspace for Anki with paper-styled cards, Zen Mode, FSRS analytics, multi-goal pacing, and Easy Days scheduling. No mini-games, XP bars, or streak penalties — only a calm hand-drawn cat companion (Coco) you can hide in Settings. Works with official AnkiWeb sync and 16 interface languages.
 
-![Anki Studio Showcase — Today Workspace, Zen Mode & Paper Styles](docs/assets/showcase-triptych.png)
+![Anki Studio Showcase — Today Workspace, Zen Mode & Paper Styles](docs/assets/showcase-triptych.gif)
 
 [![Watch Anki Studio Zen Mode Demo on YouTube](docs/assets/zen-demo-video-card.png)](https://youtu.be/g6Fx8M_FuNA)
 
